@@ -57,6 +57,8 @@ execution-time measurement. The pre-spawn snapshot and the in-lock post-command 
 on plan hash, intent hash, and delivery fingerprint. Code tasks fingerprint every path from
 `base_commit`; managed non-code tasks fingerprint the current repository worktree.
 
+`runCommand` 將已登記 scratch 的 TEMP/TMP/TMPDIR 傳給子程序；evidence-run 的 scope 綁定 canonical task 路徑，命令完成解除 process lease，close-task／supersede 成功寫入終端狀態後才清 task scratch。pause／block 保留資料；清理 pending 與 task evidence／gate 分開，後續啟動補清。未綁 task 的 run scope 在 finally 清理。詳見 [scratch cleanup](scratch-cleanup.md)。
+
 ## Shared state
 
 `task.json` is the machine authority for lifecycle, classification, project document bookkeeping, evidence, plan revisions, waivers, and approvals. The sibling `task.md` is the human intent authority for Goal, Scope, and Completion criteria. `schemas/workflow-policy.json` selects capabilities and steps; `schemas/task.schema.json` validates persisted state.

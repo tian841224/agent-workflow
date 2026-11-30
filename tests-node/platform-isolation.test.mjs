@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
-import { after, test } from "node:test";
+import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 // Codex-only instruction sources; each must reach `<Codex root>` alone and never a shared location.
 const CODEX_SOURCES = {
   coordinator: join("adapters", "codex", "coordinator.md")
 };
 const MIN_LINE = 25;
-const created = [];
 
 // Follows links, because a platform skills directory exposes the shared skills through junctions.
 function files(directory) {
@@ -23,8 +22,7 @@ function files(directory) {
 const read = (path) => readFileSync(path, "utf8");
 
 function fixture(label) {
-  const root = join(tmpdir(), `agent-workflow-platform-isolation-${label}-${process.pid}-${Date.now()}`);
-  created.push(root);
+  const root = fixtureTemp(`agent-workflow-platform-isolation-${label}-`);
   const paths = { root, state: join(root, "state"), claude: join(root, "claude"), codex: join(root, "codex"), gemini: join(root, "gemini"), home: join(root, "home") };
   const env = { ...process.env, HOME: paths.home, USERPROFILE: paths.home };
   const run = (action, extra = []) => spawnSync(process.execPath, [join(process.cwd(), "dist", "agent-workflow.mjs"), action, "--non-interactive", "--state-root", paths.state,
@@ -63,8 +61,6 @@ function leaks(roots, lines) {
   }
   return found;
 }
-
-after(() => { for (const root of created) rmSync(root, { recursive: true, force: true }); });
 
 test("Codex-only instructions reach the Codex root alone", () => {
   const lines = codexOnlyLines();

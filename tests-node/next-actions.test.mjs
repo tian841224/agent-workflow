@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile } from "./policy-compiler.mjs";
 import { sourceModule } from "./source-module.mjs";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const { nextActions } = await sourceModule("src/lifecycle/next.ts");
 const task = join(tmpdir(), "task", "task.json");
@@ -49,8 +50,7 @@ test("a runtime step the classification cannot decide stays a proof and carries 
   const policy = JSON.parse(readFileSync("schemas/workflow-policy.json", "utf8"));
   const regression = policy.capabilities.find((capability) => capability.name === "regression_validation");
   regression.steps.push({ id: "RV9", title: "public surface smoke run", runtime_execution: "required", when: [[{ fact: "has_consumer", equals: [true] }]] });
-  const root = join(tmpdir(), `agent-workflow-next-policy-${process.pid}-${crypto.randomUUID()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-next-policy-");
   writeFileSync(join(root, "workflow-policy.json"), JSON.stringify(policy));
   const base = { managed_change: true, code_change: true, task_type: "fix", impact_scope: "multi_module", impact_effect: "contract", impact_confidence: "high", risk_flags: [], workflow_request: ["regression_validation"] };
   const undecided = compile(base, join(root, "workflow-policy.json"));

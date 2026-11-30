@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
+import { createScratch } from "../dist/agent-workflow-scratch.mjs";
 
 const hookBundle = join(process.cwd(), "dist", "agent-workflow-hook.mjs");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -32,7 +33,7 @@ setInterval(() => {}, 1000);
 
 // The hook must never run as a direct child of the test process unless it is told the session
 // continues: it would treat this test process as the agent and kill its other children.
-function sandbox(t) {
+function sandbox(t, overrides = {}) {
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-session-cleanup-"));
   const temp = join(base, "tmp");
   const state = join(base, "state");
@@ -44,9 +45,12 @@ function sandbox(t) {
     for (const pid of spawned) { try { process.kill(pid); } catch { /* already gone */ } }
     rmSync(base, { recursive: true, force: true });
   });
-  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp };
+  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...overrides };
+  let activeTemp = temp;
+  const touched = new Map();
   const box = {
     temp, state,
+    ownedTemp: () => activeTemp,
     hook: (command, platform, payload) => spawnSync(process.execPath, [hookBundle, command, "--platform", platform, "--state-root", state], { encoding: "utf8", env, input: JSON.stringify(payload) }),
     async cleanupViaAgent(platform, payload) {
       const child = spawn(process.execPath, [agent, hookBundle, state, platform, typeof payload === "string" ? payload : JSON.stringify(payload)], { env, stdio: ["ignore", "pipe", "inherit"] });
@@ -66,17 +70,55 @@ function sandbox(t) {
       spawned.push(child.pid);
       return child.pid;
     },
-    touch: (name) => writeFileSync(join(temp, name), "x"),
-    has: (name) => existsSync(join(temp, name)),
+    touch: (name) => { const path = join(activeTemp, name); touched.set(name, path); writeFileSync(path, "x"); },
+    has: (name) => existsSync(touched.get(name) || join(activeTemp, name)),
     record: (platform, id) => join(state, "sessions", `${platform}-${sha16(id)}.json`),
     lastLog() {
       const lines = readFileSync(join(state, "logs", "session-cleanup.jsonl"), "utf8").trim().split("\n");
       return JSON.parse(lines[lines.length - 1]);
     },
-    start: (platform, payload) => box.hook("session-start", platform, payload)
+    start: (platform, payload) => {
+      const result = box.hook("session-start", platform, payload);
+      const record = box.record(platform.toLowerCase(), payload.session_id || payload.conversationId);
+      if (existsSync(record)) activeTemp = JSON.parse(readFileSync(record, "utf8")).scratch?.temp || activeTemp;
+      return result;
+    }
   };
   return box;
 }
+
+test("session start retries a separate scratch registry after recording the session", (t) => {
+  const registry = mkdtempSync(join(tmpdir(), "separate-registry-"));
+  t.after(() => rmSync(registry, { recursive: true, force: true }));
+  const scope = createScratch({ root: registry, kind: "run", owner: "interrupted", pid: 0 });
+  const box = sandbox(t, { AGENT_WORKFLOW_SCRATCH_ROOT: registry });
+  assert.equal(box.start("Codex", { session_id: "separate", source: "startup" }).status, 0);
+  assert.ok(existsSync(box.record("codex", "separate")));
+  assert.equal(existsSync(scope.temp), false);
+});
+
+test("delivered end reclaims registered scope even after the session route was pruned", (t) => {
+  const box = sandbox(t), id = "pruned-route";
+  assert.equal(box.start("Claude", { session_id: id, source: "startup" }).status, 0);
+  const temp = box.ownedTemp();
+  rmSync(box.record("claude", id));
+  assert.equal(box.hook("session-cleanup", "Claude", { session_id: id, reason: "clear" }).status, 0);
+  assert.equal(existsSync(temp), false);
+});
+
+test("start with retained routing creates a fresh UUID after deferred prior end", (t) => {
+  const box = sandbox(t), id = "retained-route";
+  const payload = { conversationId: id, invocationNum: 0 };
+  assert.equal(box.start("Antigravity", payload).status, 0);
+  const oldTemp = box.ownedTemp();
+  const record = JSON.parse(readFileSync(box.record("antigravity", id), "utf8"));
+  writeFileSync(join(box.state, "scratch", `${record.scratch.id}.ended`), "");
+  assert.equal(box.start("Antigravity", payload).status, 0);
+  const current = JSON.parse(readFileSync(box.record("antigravity", id), "utf8"));
+  assert.notEqual(current.scratch.id, record.scratch.id);
+  assert.ok(existsSync(current.scratch.temp));
+  assert.equal(existsSync(oldTemp), false);
+});
 
 test("AC1 session end kills the agent's descendants and leaves other processes alone", async (t) => {
   const box = sandbox(t);
@@ -105,7 +147,7 @@ test("AC2 clear and resume keep processes running but still sweep temp files", a
   }
 });
 
-test("AC3 only entries created since the session started are deleted, plus the session's own markers", async (t) => {
+test("AC3 only the registered session scratch and known markers are deleted", async (t) => {
   const box = sandbox(t);
   const hash = sha16("s3");
   box.touch("old.txt");
@@ -115,15 +157,17 @@ test("AC3 only entries created since the session started are deleted, plus the s
   box.start("Claude", { session_id: "s3", source: "startup" });
   await sleep(80);
   box.touch("new.txt");
-  mkdirSync(join(box.temp, "new-dir"));
-  writeFileSync(join(box.temp, "new-dir", "inner.txt"), "x");
+  mkdirSync(join(box.ownedTemp(), "new-dir"));
+  writeFileSync(join(box.ownedTemp(), "new-dir", "inner.txt"), "x");
+  writeFileSync(join(box.temp, "unrelated-new.txt"), "keep");
   const ended = box.hook("session-cleanup", "Claude", { session_id: "s3", reason: "clear" });
+  assert.ok(existsSync(join(box.temp, "unrelated-new.txt")), "a new shared Temp file belongs to no registered owner");
   assert.equal(ended.status, 0, ended.stderr);
   assert.ok(box.has("old.txt"), "an existing entry survives");
   assert.ok(!box.has("new.txt") && !box.has("new-dir"), "files and folders created during the session are removed");
   assert.ok(!box.has(`agent-workflow-locale-${hash}`) && !box.has(`agent-workflow-memory-${hash}.json`), "markers from before a resume are removed with the session");
   assert.ok(!existsSync(box.record("claude", "s3")), "the session record is removed");
-  assert.equal(box.lastLog().deleted_count, 2);
+  assert.equal(box.lastLog().deleted_count, 1);
 });
 
 test("AC4 an entry created while another session was running is kept", async (t) => {
@@ -184,7 +228,7 @@ syncBuiltinESMExports();
   const payload = { session_id: "slow-codex-end", hook_event_name: "SessionEnd", reason: "other" };
   assert.equal(box.start("Codex", { ...payload, source: "startup" }).status, 0);
   const marker = `agent-workflow-memory-${sha16(payload.session_id)}.json`;
-  box.touch(marker);
+  writeFileSync(join(box.temp, marker), "x");
   mkdirSync(join(box.temp, "unowned"));
   writeFileSync(join(box.temp, "unowned", "keep.txt"), "x");
   const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, hookBundle,
@@ -199,9 +243,10 @@ syncBuiltinESMExports();
   assert.equal(report.platform, "codex");
   assert.equal(report.session, sha16(payload.session_id));
   assert.match(report.notes.join(" "), /shared Codex processes and temp files preserved/);
-  assert.ok(!box.has(marker), "the ending session's marker is removed");
+  assert.ok(!existsSync(join(box.temp, marker)), "the ending session's marker is removed");
+  assert.equal(report.deleted_count, 1, "the ending session's registered scratch is removed");
   assert.ok(!existsSync(box.record("codex", payload.session_id)), "the ending session's record is removed");
-  assert.ok(box.has("unowned"), "a temporary folder created during the session is preserved");
+  assert.ok(existsSync(join(box.temp, "unowned", "keep.txt")), "a temporary folder created during the session is preserved");
 });
 
 test("AC5 Antigravity Stop sweeps temp files, never kills, and waits for background tasks", async (t) => {
@@ -229,11 +274,11 @@ test("AC6 a missing record or unreadable payload still exits 0 and logs why", as
   box.touch("keep.txt");
   const unreadable = await box.cleanupViaAgent("Claude", "not json");
   assert.equal(unreadable.status, 0);
-  assert.ok(box.lastLog().notes.some((note) => /no session record/.test(note)));
+  assert.ok(box.lastLog().notes.some((note) => /no session id/.test(note)));
   const unknown = await box.cleanupViaAgent("Claude", { session_id: "never-started", reason: "other" });
   assert.equal(unknown.status, 0);
-  assert.ok(box.lastLog().notes.some((note) => /no session record/.test(note)));
-  assert.ok(box.has("keep.txt"), "without a start time nothing is swept");
+  assert.ok(box.lastLog().notes.some((note) => /no registered session scratch/.test(note)));
+  assert.ok(box.has("keep.txt"), "unregistered shared temp data is never swept");
 });
 
 test("agentDescendants spares the hook's own chain and rejects a child that predates its parent", async (t) => {

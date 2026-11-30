@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 
 test("startup navigation and prompt retrieval keep task selection bounded and refresh on each prompt", () => {
-  const root = join(tmpdir(), `agent-workflow-prompt-memory-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-prompt-memory-");
   const dir = join(root, "knowledge", "global", "entries");
   mkdirSync(dir, { recursive: true });
   const entry = (name, body, extra = "") => writeFileSync(join(dir, `${name}.md`), `---\ntopic: ${name}\nstatus: verified\nupdated_at: 2026-09-15T00:00:00Z\n${extra}\n---\n${body}`);
@@ -39,7 +39,7 @@ test("startup navigation and prompt retrieval keep task selection bounded and re
 });
 
 test("memory-context for one project never includes a knowledge entry written under a different project id", () => {
-  const root = join(tmpdir(), `agent-workflow-knowledge-isolation-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-knowledge-isolation-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   const git = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
@@ -66,7 +66,7 @@ test("memory-context for one project never includes a knowledge entry written un
 });
 
 test("automatic memory-context never falls back to project or recency when relevance is unknown", () => {
-  const root = join(tmpdir(), `agent-workflow-auto-memory-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-auto-memory-");
   const entries = join(root, "knowledge", "global", "entries");
   mkdirSync(entries, { recursive: true });
   writeFileSync(join(entries, "redis.md"), [
@@ -85,7 +85,7 @@ test("automatic memory-context never falls back to project or recency when relev
 });
 
 test("memory selection skips stale sources and fills the six-entry budget in relevance order", () => {
-  const root = join(tmpdir(), `agent-workflow-ranked-memory-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-ranked-memory-");
   const entries = join(root, "knowledge", "global", "entries");
   mkdirSync(entries, { recursive: true });
   const source = join(root, "source.txt");

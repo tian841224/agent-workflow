@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile, loadPolicy, stepIds } from "./policy-compiler.mjs";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 function withPolicy(mutate) {
   const policy = JSON.parse(readFileSync("schemas/workflow-policy.json", "utf8"));
   mutate(policy);
-  const root = join(tmpdir(), `agent-workflow-policy-${process.pid}-${Date.now()}-${crypto.randomUUID()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-policy-");
   const path = join(root, "workflow-policy.json");
   writeFileSync(path, JSON.stringify(policy));
   return path;

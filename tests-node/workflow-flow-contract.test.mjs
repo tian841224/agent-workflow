@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 function sourceFiles(directory) {
   const result = [];
@@ -86,7 +86,7 @@ test("removed evidence CLI flags are rejected by the active parser", () => {
 });
 
 test("v4 execution evidence migrates to the latest schema once and preserves the original backup", () => {
-  const stateRoot = join(tmpdir(), `agent-workflow-flow-migration-${process.pid}-${Date.now()}`);
+  const stateRoot = fixtureTemp("agent-workflow-flow-migration-");
   const task = join(stateRoot, "projects", "project", "tasks", "timed");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Migration\n\n## Goal\n\nMigrate evidence.\n\n## Scope\n\nFixture.\n\n## Completion criteria\n\n- [ ] migrated\n");

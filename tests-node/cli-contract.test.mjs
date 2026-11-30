@@ -4,8 +4,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const require = createRequire(import.meta.url);
 const Ajv2020 = require("ajv/dist/2020.js");
@@ -24,7 +24,7 @@ function validatorFor(command) {
 // A repeated flag is the shape an agent naturally writes for a multi-value option; keeping only the
 // last value discarded half the input with no error at all.
 test("a repeated multi-value option accumulates instead of keeping only the last value", () => {
-  const root = join(tmpdir(), `agent-workflow-dup-multi-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-dup-multi-");
   const state = join(root, "state");
   const first = run(["knowledge", "--action", "Upsert", "--scope", "Global", "--approved-by-user", "--topic", "dup-a", "--content", "A", "--state-root", state]);
   const second = run(["knowledge", "--action", "Upsert", "--scope", "Global", "--approved-by-user", "--topic", "dup-b", "--content", "B", "--state-root", state]);
@@ -36,14 +36,14 @@ test("a repeated multi-value option accumulates instead of keeping only the last
 });
 
 test("a repeated single-value option is an error rather than a silent overwrite", () => {
-  const result = run(["knowledge", "--action", "Search", "--query", "a", "--query", "b", "--state-root", join(tmpdir(), `agent-workflow-dup-${process.pid}`)]);
+  const result = run(["knowledge", "--action", "Search", "--query", "a", "--query", "b", "--state-root", fixtureTemp("agent-workflow-dup-")]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /duplicate option --query/);
 });
 
 test("comma form and repeated form of a multi-value option are equivalent", () => {
   const capture = (label, tags) => {
-    const state = join(tmpdir(), `agent-workflow-multi-${label}-${process.pid}-${Date.now()}`);
+    const state = fixtureTemp(`agent-workflow-multi-${label}-`);
     const result = run(["learn", "--action", "Capture", "--scope", "Global", "--approved-by-user", "--kind", "pitfall", "--topic", "multi-value", "--content", "same content", "--state-root", state, ...tags]);
     assert.equal(result.status, 0, result.stderr);
     return readFileSync(JSON.parse(result.stdout).path, "utf8").match(/^tags:.*$/m)?.[0];
@@ -52,7 +52,7 @@ test("comma form and repeated form of a multi-value option are equivalent", () =
 });
 
 test("task-init output matches its declared shape in cli-output.schema.json", () => {
-  const task = join(tmpdir(), `agent-workflow-output-plan-${process.pid}-${Date.now()}`, "20260101-000000-output-plan");
+  const task = join(fixtureTemp("agent-workflow-output-plan-"), "20260101-000000-output-plan");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Plan\n\n## Goal\n\nCompile a plan.\n\n## Scope\n\nOne schema change.\n\n## Completion criteria\n\n- [ ] plan compiles\n");
   const result = run(["task-init", "--task-path", task], { input: JSON.stringify({ managed_change: true, code_change: false, workflow_request: ["reviewer"], risk_flags: ["schema"], task_type: "schema", impact_scope: "module", impact_effect: "schema", impact_confidence: "high" }) });
@@ -63,7 +63,7 @@ test("task-init output matches its declared shape in cli-output.schema.json", ()
 });
 
 test("task-report renders intent, compiled plan, project docs, evidence, and gate status without writing", () => {
-  const root = join(tmpdir(), `agent-workflow-task-report-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-report-");
   const task = join(root, "20260101-000000-task-report"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Report\n\n## Goal\n\nRender a report.\n\n## Scope\n\nOnly report output.\n\n## Completion criteria\n\n- [ ] report contains the current plan\n");
   const init = run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) });
@@ -83,7 +83,7 @@ test("task-report renders intent, compiled plan, project docs, evidence, and gat
 });
 
 test("review-record can attach optional cause telemetry without a separate critical-path command", () => {
-  const root = join(tmpdir(), `agent-workflow-review-cause-inline-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-review-cause-inline-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "f.txt"), "one"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]); writeFileSync(join(repo, "f.txt"), "two");
@@ -101,7 +101,7 @@ test("review-record can attach optional cause telemetry without a separate criti
 });
 
 test("review-record rejects a workspace that changed after the pre-review fingerprint", () => {
-  const root = join(tmpdir(), `agent-workflow-review-fingerprint-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-review-fingerprint-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "f.txt"), "one"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
@@ -131,7 +131,7 @@ test("review-record rejects a workspace that changed after the pre-review finger
 // unconditionally, which left `managed_change: true` + `code_change: false` + a required reviewer with
 // no way to record the role evidence its own plan required, and so no way through the gate.
 test("a required reviewer on a non-code managed task can be recorded and clears the gate", () => {
-  const root = join(tmpdir(), `agent-workflow-review-noncode-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-review-noncode-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "config.json"), "{}\n"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
@@ -152,7 +152,7 @@ test("a required reviewer on a non-code managed task can be recorded and clears 
 });
 
 test("review-record still refuses a code task whose activation never recorded a base_commit", () => {
-  const root = join(tmpdir(), `agent-workflow-review-nobase-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-review-nobase-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "f.txt"), "one"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
@@ -195,7 +195,7 @@ test("the validation runner exposes deterministic focused, affected, regression,
 });
 
 test("task-init reports a prepared task's readiness in the same result, without a second command", () => {
-  const root = join(tmpdir(), `agent-workflow-readiness-ready-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-readiness-ready-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "package.json"), JSON.stringify({ dependencies: { example: "1.0.0" } }));
@@ -212,7 +212,7 @@ test("task-init reports a prepared task's readiness in the same result, without 
 });
 
 test("task-init groups intent and dependency blockers in its readiness", () => {
-  const root = join(tmpdir(), `agent-workflow-readiness-blocked-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-readiness-blocked-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "package.json"), JSON.stringify({ dependencies: { example: "1.0.0" } }));
@@ -229,7 +229,7 @@ test("task-init groups intent and dependency blockers in its readiness", () => {
 });
 
 test("task-init readiness reports another task's active lease on the worktree", () => {
-  const root = join(tmpdir(), `agent-workflow-readiness-lease-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-readiness-lease-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
   writeFileSync(join(repo, "f.txt"), "one\n"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
@@ -251,7 +251,7 @@ test("task-init readiness reports another task's active lease on the worktree", 
 });
 
 test("project-doc Remember output matches its declared shape", () => {
-  const root = join(tmpdir(), `agent-workflow-project-doc-remember-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-project-doc-remember-");
   const task = join(root, "20260101-000000-project-doc-remember");
   mkdirSync(join(root, "docs"), { recursive: true });
   mkdirSync(task, { recursive: true });
@@ -266,7 +266,7 @@ test("project-doc Remember output matches its declared shape", () => {
 });
 
 test("a failed close-task and contract-lint output match their declared shapes", () => {
-  const root = join(tmpdir(), `agent-workflow-output-gate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-output-gate-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Shape\n\n## Goal\n\nVerify the declared output shape.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
@@ -286,8 +286,7 @@ test("a failed close-task and contract-lint output match their declared shapes",
 });
 
 test("the retired next command is not a recognized CLI command", () => {
-  const root = join(tmpdir(), `agent-workflow-output-next-retired-${process.pid}-${Date.now()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-output-next-retired-");
   const result = run(["next", "--task-path", join(root, "task.json")]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /Unknown command: next/);
@@ -333,7 +332,7 @@ test("contract-lint reports a relative Markdown link whose target does not exist
 });
 
 function lintFixture(templateLines, extraSkills = {}) {
-  const root = join(tmpdir(), `agent-workflow-lint-fixture-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const root = fixtureTemp("agent-workflow-lint-fixture-");
   mkdirSync(join(root, "schemas"), { recursive: true });
   mkdirSync(join(root, "templates"), { recursive: true });
   mkdirSync(join(root, ".agents", "skills", "workflow"), { recursive: true });

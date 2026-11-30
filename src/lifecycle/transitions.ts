@@ -11,6 +11,7 @@ import { readinessChecks, readinessSummary } from "./readiness.js";
 import { freezeRequired, schemaErrors } from "./task-schema.js";
 import { assertMutable, lifecycleOf, OPEN_STATUSES, RUNNING_STATUSES, task, taskPath } from "./task-store.js";
 import { activateCodeTask, worktreeLeasePath, writeLease } from "./worktree-lease.js";
+import { sweepScratch } from "../scratch.js";
 
 type Transition = "create" | "pause" | "block" | "resume" | "supersede" | "waive" | "close";
 const allowed: Record<string, string[]> = {
@@ -55,7 +56,9 @@ export function transitionTask(value: string, action: Transition, actor = "cli",
   if (!existsSync(path)) throw new Error(`task state is missing: ${path}`);
   if (action === "waive" && !confirmation) throw new Error("waiver requires explicit --confirmed-by-user");
   if (action === "waive" && !requirementId) throw new Error("waiver requires --requirement-id naming the requirement being waived");
-  return mutateJsonState<JsonObject>(path, (state) => applyTransition(state, path, action, actor, confirmation, requirementId));
+  const result = mutateJsonState<JsonObject>(path, (state) => applyTransition(state, path, action, actor, confirmation, requirementId));
+  if (action === "supersede") sweepScratch(undefined, { taskPath: path });
+  return result;
 }
 
 // Allowlist rather than a blocklist of runtime-managed keys: an unrecognized field (including any
@@ -283,6 +286,7 @@ export function closeTask(value: string, actor: string, confirmation: string, re
     const failedReviews = (Array.isArray(state.evidence) ? state.evidence as JsonObject[] : []).filter((entry) => entry.kind === "role" && entry.result === "fail").length;
     return { code: 0, body: { valid: true, closed: path, ...(failedReviews >= 2 ? skillHints("task-retrospective", `${failedReviews} failed review records; analyze this task from its existing records`) : {}) } as JsonObject };
   });
+  if (outcome.code === 0) sweepScratch(undefined, { taskPath: path });
   output(outcome.body);
   return outcome.code;
 }

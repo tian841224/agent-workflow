@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { createScratch, releaseScratch, runScratchCommand, sweepScratch } from "../dist/agent-workflow-scratch.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const testDir = join(root, "tests-node");
@@ -77,8 +77,16 @@ if (!files.length) {
 }
 
 console.error(`run-tests: profile=${profile} files=${files.length}`);
-// 測試預設的 state root 是家目錄；隔離到暫存目錄，避免 task-init 等測試把 lease 寫進真實資料。
-const isolatedState = mkdtempSync(join(tmpdir(), "aw-test-state-"));
-const result = spawnSync(process.execPath, ["--test", ...files], { cwd: root, stdio: "inherit", env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: isolatedState } });
-rmSync(isolatedState, { recursive: true, force: true });
-process.exit(result.status ?? 1);
+const scratchRoot = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(tmpdir(), "agent-workflow-test-state");
+sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
+const scratch = createScratch({ root: scratchRoot, kind: "run", owner: `test-run:${process.pid}` });
+let status = 1;
+try {
+  const result = runScratchCommand(scratch, { file: process.execPath, args: ["--test", ...files], cwd: root, inherit: true, env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: join(scratch.temp, "state"), AGENT_WORKFLOW_TEST_STATE_ROOT: scratchRoot, AGENT_WORKFLOW_SCRATCH_ROOT: scratchRoot } });
+  status = result.status ?? 1;
+} finally {
+  const cleaned = releaseScratch(scratch);
+  sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
+  if (cleaned.pending) { console.error(`run-tests: cleanup pending: ${cleaned.error || scratch.temp}`); if (!status) status = 1; }
+}
+process.exit(status);

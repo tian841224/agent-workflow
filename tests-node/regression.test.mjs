@@ -3,17 +3,17 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile, stepIds } from "./policy-compiler.mjs";
 import { sourceModule } from "./source-module.mjs";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
 const vcs = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
 
 test("a v2 task carrying retired fields and no transition history migrates into a writable v5 task", () => {
-  const root = join(tmpdir(), `agent-workflow-migrate-roundtrip-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-migrate-roundtrip-");
   const task = join(root, "projects", "p", "tasks", "20260101-000000-legacy");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Legacy\n\n## Goal\n\nMigrated task.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
@@ -52,7 +52,7 @@ test("evidence recency is compared as instants, not as strings", async () => {
 });
 
 test("a non-classification write leaves plan_revision alone so role evidence survives it", () => {
-  const root = join(tmpdir(), `agent-workflow-plan-revision-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-plan-revision-");
   const task = join(root, "20260101-000000-revision");
   mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
@@ -73,7 +73,7 @@ test("impact_scope_at_least matches exactly at the threshold", () => {
 });
 
 test("a waiver naming a requirement the plan does not have is refused", () => {
-  const root = join(tmpdir(), `agent-workflow-waive-unknown-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-waive-unknown-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Waiver\n\n## Goal\n\nVerify waiver ids are checked.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
@@ -91,7 +91,7 @@ test("a waiver naming a requirement the plan does not have is refused", () => {
 });
 
 test("contract-lint sees commands inside fenced blocks and honours a rule-scoped allow marker", () => {
-  const root = join(tmpdir(), `agent-workflow-lint-fence-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-lint-fence-");
   mkdirSync(join(root, "schemas"), { recursive: true });
   mkdirSync(join(root, "templates"), { recursive: true });
   mkdirSync(join(root, ".agents", "skills", "workflow"), { recursive: true });
@@ -114,7 +114,7 @@ test("contract-lint sees commands inside fenced blocks and honours a rule-scoped
 });
 
 test("the documented learn invocation round-trips into memory-context", () => {
-  const root = join(tmpdir(), `agent-workflow-learn-roundtrip-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-learn-roundtrip-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]);
@@ -131,7 +131,7 @@ test("the documented learn invocation round-trips into memory-context", () => {
 });
 
 test("concurrent task-write processes each land exactly one revision through the lock", async () => {
-  const root = join(tmpdir(), `agent-workflow-concurrent-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-concurrent-");
   const task = join(root, "20260101-000000-concurrent");
   mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
@@ -186,7 +186,7 @@ test("retro is no longer a recognized CLI command", () => {
 });
 
 test("review-cause records a regression at round 1 with a required miss_category, validating against the schema", () => {
-  const root = join(tmpdir(), `agent-workflow-review-cause-regression-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-review-cause-regression-");
   const state = join(root, "state");
   const task = join(root, "20260101-000000-regression-cause"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.json"), JSON.stringify({ id: "20260101-000000-regression-cause" }));
@@ -215,7 +215,7 @@ test("review-cause records a regression at round 1 with a required miss_category
 });
 
 test("a non-regression cause still requires round >= 2", () => {
-  const root = join(tmpdir(), `agent-workflow-review-cause-round-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-review-cause-round-");
   const state = join(root, "state");
   const task = join(root, "20260101-000000-round-cause"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.json"), JSON.stringify({ id: "20260101-000000-round-cause" }));

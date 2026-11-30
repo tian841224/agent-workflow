@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 test("CLI lists the Node command surface", () => {
   const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "--help"], {
@@ -34,8 +34,7 @@ test("task classification help shows stdin usage and schema enum values", () => 
 });
 
 test("project-resolver reproduces the legacy project_id formula for a git repo with a remote", () => {
-  const root = join(tmpdir(), `agent-workflow-project-id-${process.pid}-${Date.now()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-project-id-");
   const git = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
   git(["init", "-q"]);
   git(["config", "user.email", "test@example.com"]);

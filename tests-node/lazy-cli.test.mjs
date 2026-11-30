@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 test("help, invalid options and later Antigravity invocations do not initialize schema-owning subsystems", () => {
-  const directory = mkdtempSync(join(tmpdir(), "agent-workflow-lazy-cli-"));
+  const directory = fixtureTemp("agent-workflow-lazy-cli-");
   const preload = join(directory, "observe.mjs");
   const trace = join(directory, "trace.json");
   writeFileSync(preload, `

@@ -1,24 +1,27 @@
 import { buildSync } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 // Some runtime internals have no CLI of their own (the policy compiler's plan reaches agents only
 // through task-init/task-write), so their tests bundle the source module directly. import.meta.url
 // is pinned inside dist/ so schemaPath() resolves this checkout's schemas/, not an installed copy.
 const root = process.cwd();
 const pinned = { "import.meta.url": JSON.stringify(pathToFileURL(join(root, "dist", "source-module.mjs")).href) };
-let sequence = 0;
 export async function sourceModule(relativePath) {
-  const outfile = join(tmpdir(), `agent-workflow-source-${process.pid}-${sequence++}.mjs`);
-  buildSync({ entryPoints: [join(root, relativePath)], bundle: true, platform: "node", format: "esm", outfile, logLevel: "error", define: pinned });
+  const outfile = join(fixtureTemp("agent-workflow-source-"), "module.mjs");
+  buildSync({
+    entryPoints: [join(root, relativePath)],
+    bundle: true, platform: "node", format: "esm", outfile, logLevel: "error",
+    define: pinned
+  });
   return import(pathToFileURL(outfile).href);
 }
 
 // Read-only gate and fingerprint views over internals that no longer have a CLI command; tests call
 // them to observe the gate without closing the task.
-const probe = join(tmpdir(), `agent-workflow-probe-${process.pid}.mjs`);
+const probe = join(fixtureTemp("agent-workflow-probe-"), "probe.mjs");
 buildSync({
   stdin: {
     resolveDir: root, sourcefile: "probe.ts", loader: "ts",
