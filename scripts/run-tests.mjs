@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
@@ -76,5 +77,8 @@ if (!files.length) {
 }
 
 console.error(`run-tests: profile=${profile} files=${files.length}`);
-const result = spawnSync(process.execPath, ["--test", ...files], { cwd: root, stdio: "inherit" });
+// 測試預設的 state root 是家目錄；隔離到暫存目錄，避免 task-init 等測試把 lease 寫進真實資料。
+const isolatedState = mkdtempSync(join(tmpdir(), "aw-test-state-"));
+const result = spawnSync(process.execPath, ["--test", ...files], { cwd: root, stdio: "inherit", env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: isolatedState } });
+rmSync(isolatedState, { recursive: true, force: true });
 process.exit(result.status ?? 1);
