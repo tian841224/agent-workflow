@@ -49,7 +49,6 @@ scope 的 owner sidecar 保留到資料目錄刪除完成；鎖定與逾時會�
 - session 的 parent 可能只是短命 shell；global sweep 不因 parent 死亡便回收未收到 end release 的 session。明確 end release 後的 pending 可補清；缺失的 end event 需後續同 session 結束或人工確認。
 - SessionEnd 依精確 owner 尋找 registry，而非依賴可能已被修剪的 session record；先以 UUID 專屬 `.ended` marker 保存結束證明，owner 更新失敗或重複 start 留下多個 scope 時仍能補清。新 UUID 不繼承舊 marker，marker 在資料與 owner 移除後才刪除；沒有資料與 owner 的孤立 marker 也會補清。
 - End proof 在獨立的第一階段寫入所有已驗證的同 owner scope，再執行有 deadline 的刪除與其他 session 掃描。第一個 scope 耗盡刪除預算時，其他 scope 的結束證明仍已保存；缺乏可信擁有權或標記寫入本身失敗時保守保留並回報錯誤。
-- `createRoot: false` 要求既有可寫 root；其下的 registry、UUID 與 temp 都逐層非遞迴建立，父目錄中途被移除時失敗，不會重建已移除的 workspace。
 - 暫存是一次性資源；交付成果與要保留的失敗證據必須寫到 scope 外。正式測試輸出、任務 state 與 evidence 本身不放在待刪除 temp。
 - 刪除依賴同使用者權限下的非惡意檔案操作；不是抵抗其他同權限程序在檢查後替換路徑的 sandbox。
 

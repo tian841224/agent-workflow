@@ -158,14 +158,14 @@ export function windowsShim(argv: string[], cwd: string): { file: string; args: 
 
 // Runs a recorded command for evidence-run. Its output is hashed, never parsed, so the
 // buffer cap only has to be large enough that a verbose test run is not misreported as a failure.
-export function runCommand(argv: string[], cwd: string, context: { taskPath?: string; root?: string; createRoot?: boolean } = {}): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
+export function runCommand(argv: string[], cwd: string, context: { taskPath?: string; root?: string } = {}): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
   let shim: ReturnType<typeof windowsShim>;
   try { shim = windowsShim(argv, cwd); }
   catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String((error as Error).message)), error: error as Error }; }
   const { file, args, verbatim } = shim;
   const root = stateRoot(context.root || process.env.AGENT_WORKFLOW_SCRATCH_ROOT);
   sweepScratch(root, { deadline: Date.now() + 100 });
-  const scratch = createScratch({ root, createRoot: context.createRoot, kind: context.taskPath ? "task" : "run", owner: context.taskPath || `command:${process.pid}`, taskPath: context.taskPath });
+  const scratch = createScratch({ root, kind: context.taskPath ? "task" : "run", owner: context.taskPath || `command:${process.pid}`, taskPath: context.taskPath });
   try {
     return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim });
     } finally {

@@ -53,7 +53,7 @@ function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
-export function createScratch(options: { root?: string; createRoot?: boolean; kind: ScratchKind; owner: string; taskPath?: string; pid?: number }): Scratch {
+export function createScratch(options: { root?: string; kind: ScratchKind; owner: string; taskPath?: string; pid?: number }): Scratch {
   if (!["run", "task", "session"].includes(options.kind) || typeof options.owner !== "string" || !options.owner || (options.pid !== undefined && (!Number.isSafeInteger(options.pid) || options.pid < 0))) throw new Error("invalid scratch owner options");
   const taskPath = options.taskPath ? canonicalTask(options.taskPath) : undefined;
   if (options.kind === "task" && !taskPath) throw new Error("task scratch requires taskPath");
@@ -61,7 +61,7 @@ export function createScratch(options: { root?: string; createRoot?: boolean; ki
   const id = randomUUID();
   const scope = { root, id, temp: join(root, "scratch", id, "temp") };
   const dir = directory(scope);
-  if (options.createRoot !== false) mkdirSync(root, { recursive: true });
+  mkdirSync(root, { recursive: true });
   const mkdirChild = (path: string): void => {
     try { mkdirSync(path); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !lstatSync(path).isDirectory()) throw error; }

@@ -193,18 +193,6 @@ test("all duplicate session scopes retain end proof when first deletion consumes
   assert.deepEqual(readdirSync(join(root, "scratch")), []);
 });
 
-test("a removed existing registry is never recreated during child provisioning", (t) => {
-  const parent = box(t), root = join(parent, "worker-state"); mkdirSync(root);
-  const original = fs.mkdirSync;
-  fs.mkdirSync = (path, ...args) => {
-    if (path === join(root, "scratch")) rmSync(root, { recursive: true, force: true });
-    return original(path, ...args);
-  }; syncBuiltinESMExports();
-  try { assert.throws(() => createScratch({ root, createRoot: false, kind: "run", owner: "retired" }), /ENOENT/); }
-  finally { fs.mkdirSync = original; syncBuiltinESMExports(); }
-  assert.equal(existsSync(root), false);
-});
-
 test("legacy ownership is migrated before removal and survives failed rmdir", (t) => {
   const root = box(t), scope = createScratch({ root, kind: "run", owner: "legacy", pid: 0 });
   const sidecar = join(root, "scratch", `${scope.id}.json`), data = join(root, "scratch", scope.id);
