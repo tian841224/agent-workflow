@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { frontmatterBody, JsonObject, normalizeRepoPath, parseFrontmatter } from "./core.js";
 import { sections } from "./intent.js";
-import { entries } from "./knowledge.js";
+import { entries, sourceStillValid } from "./knowledge.js";
 import { lookupDocs } from "./project-doc.js";
 
 const MAX_MEMORY = 8;
@@ -24,7 +24,7 @@ function memoryFor(stateRoot: string, projectId: string, paths: string[]): JsonO
   return sources.flatMap((source) => entries(source)).flatMap((path) => {
     const raw = readFileSync(path, "utf8");
     const fields = parseFrontmatter(raw);
-    if (String(fields.status || "") === "superseded") return [];
+    if (String(fields.status || "") === "superseded" || !sourceStillValid(fields as unknown as JsonObject)) return [];
     const byPath = related(paths, list(fields.paths));
     const byTag = list(fields.tags).some((tag) => tokens.includes(tag.toLowerCase()));
     if (!byPath && !byTag) return [];

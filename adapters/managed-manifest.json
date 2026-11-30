@@ -33,7 +33,7 @@
       "description": "架構、跨層耦合與遷移風險審查"
     },
     "diagnosing-bugs": {
-      "required": false,
+      "required": true,
       "description": "實際行為與預期不符、原因尚未確認時的證據導向診斷"
     },
     "planning": {
@@ -81,7 +81,7 @@
       "description": "翻譯、長篇在地化與臺灣用語疑義；一般中文回覆由 AGENTS.md 常駐規則與每次提交訊息時注入的 skill 規則處理"
     },
     "operational-verification": {
-      "required": false,
+      "required": true,
       "description": "安裝、部署與外部整合的證據驗證"
     },
     "git-commit": {

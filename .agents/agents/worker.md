@@ -24,6 +24,4 @@ Report modified paths, verification commands with actual results, and remaining 
 Use a result file or particular format only when the coordinator asks. If the assignment cannot be
 completed within ownership, report the path, reason and affected acceptance.
 
-Direct native assignments do not require a packet, a separate worktree, worker-exec or a JSON result.
-Packet assignments: when the coordinator explicitly assigns a packet path, read
-[orchestration.md](../skills/workflow/orchestration.md#packet-assignments) before starting.
+Direct native assignments do not require a separate worktree or a JSON result.

@@ -1,9 +1,0 @@
-# agent-workflow Git safety policy.
-prefix_rule(pattern=["git", "push", "--force"], decision="prompt", justification="Force push can destroy remote history.")
-prefix_rule(pattern=["git", "push", "-f"], decision="prompt", justification="Force push can destroy remote history.")
-prefix_rule(pattern=["git", "reset", "--hard"], decision="prompt", justification="Hard reset can destroy local work.")
-prefix_rule(pattern=["git", "clean", "-fd"], decision="prompt", justification="Git clean can destroy untracked work.")
-prefix_rule(pattern=["git", "branch", "-D"], decision="prompt", justification="Force deleting a branch can destroy recoverable work.")
-prefix_rule(pattern=["git", "checkout", "--"], decision="prompt", justification="Discarding paths can destroy local work.")
-prefix_rule(pattern=["git", "restore", "--worktree"], decision="prompt", justification="Restoring paths can destroy local work.")
-prefix_rule(pattern=["git", "stash", "drop"], decision="prompt", justification="Dropping a stash can destroy recoverable work.")

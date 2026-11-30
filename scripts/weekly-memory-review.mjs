@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const root = process.cwd();
+const cwd = process.cwd();
+const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 
 function option(name, fallback = undefined) {
@@ -13,29 +15,33 @@ function option(name, fallback = undefined) {
 }
 
 const userRoot = process.env.USERPROFILE || process.env.HOME || "";
-const memoryPath = resolve(option("--memory-path", join(userRoot, ".codex", "memories", "MEMORY.md")));
+const explicitMemoryPath = option("--memory-path");
+const defaultCandidates = [
+  join(userRoot, ".claude", "memory", "MEMORY.md"),
+  join(userRoot, ".codex", "memories", "MEMORY.md")
+];
+const memoryPath = explicitMemoryPath ? resolve(explicitMemoryPath) : defaultCandidates.find((candidate) => existsSync(candidate));
 const outputPath = option("--output");
 const minOccurrences = option("--min-occurrences", "3");
 
-if (!existsSync(memoryPath)) {
+if (explicitMemoryPath && !existsSync(memoryPath)) {
   console.error(`Memory file not found: ${memoryPath}`);
   process.exit(2);
 }
 
-const memory = readFileSync(memoryPath, "utf8");
-const lines = memory.split(/\r?\n/).map((line, index) => ({ line, number: index + 1 }));
+const lines = memoryPath && existsSync(memoryPath)
+  ? readFileSync(memoryPath, "utf8").split(/\r?\n/).map((line, index) => ({ line, number: index + 1 }))
+  : [];
 const scan = spawnSync(process.execPath, [
-  join(root, "dist", "agent-workflow.mjs"), "skill-draft", "--action", "Scan",
-  "--cwd", root, "--min-occurrences", minOccurrences,
-], { cwd: root, encoding: "utf8" });
+  join(packageRoot, "dist", "agent-workflow.mjs"), "skill-draft", "--action", "Scan",
+  "--cwd", cwd, "--min-occurrences", minOccurrences,
+], { cwd, encoding: "utf8" });
 const scanOutput = (scan.stdout || "").trim() || "[]";
 const scanError = (scan.stderr || "").trim();
 
 const patterns = [
-  ["Exchange／Deferred Settlement recovery contract", "slotlanmainlandserver project doc", /deferred settlement|PendingSettlement|lease|settlement step|Redis.*MySQL|Exchange recovery/i],
-  ["Google Form import／export data integrity", "ltc-system project doc", /Google Form|source_key|form_columns|RideSources|dynamic.*header|advisory lock/i],
   ["Windows safe editing and encoding", "optional reusable skill", /PowerShell.*UTF-?8|BOM|LiteralPath|os error 123|Invalid pattern|exact.*patch/i],
-  ["Evidence-bound completion claims", "existing operational-verification skill or release doc", /npm whoami|npm publish|local runtime|live MySQL|live Redis|runtime proof|mock.*proof/i],
+  ["Evidence-bound completion claims", "existing operational-verification skill or release doc", /npm whoami|npm publish|local runtime|runtime proof|mock.*proof/i],
 ];
 
 const candidates = patterns.map(([name, destination, regex]) => ({
@@ -49,7 +55,7 @@ const report = [
   "# Weekly Memory Review",
   "",
   `- Generated: ${new Date().toISOString()}`,
-  `- Memory: ${memoryPath}`,
+  `- Memory: ${memoryPath || "(shared store scan only; no native MEMORY.md found)"}`,
   "- Policy: advisory only; this report never creates, promotes, or rejects a skill.",
   "",
   "## Runtime Scan",

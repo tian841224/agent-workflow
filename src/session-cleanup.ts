@@ -10,7 +10,7 @@ import { Json, JsonObject, isWithin, output, readJson, sha256, writeJson } from 
 type Platform = "claude" | "codex" | "antigravity";
 // created is the start time in epoch ms where the platform reports it cheaply (Windows).
 type ProcessInfo = { pid: number; ppid: number; name: string; created?: number };
-type SessionRecord = { platform: Platform; started_ms: number; transcript_path?: string; scratchpad_dir?: string };
+type SessionRecord = { platform: Platform; started_ms: number; idle?: boolean; transcript_path?: string; scratchpad_dir?: string };
 type Cleaned = { pid: number; name: string };
 
 // A session whose transcript (or record, when there is no transcript) is older than this is treated
@@ -36,18 +36,25 @@ function recordPath(root: string, platform: Platform, sessionId: string): string
   return join(root, "sessions", `${platform}-${sha256(sessionId).slice(0, 16)}.json`);
 }
 
+function sessionMarkers(hash: string): string[] {
+  const base = tmpdir();
+  return [join(base, `agent-workflow-locale-${hash}`), join(base, `agent-workflow-memory-${hash}.json`), join(base, `agent-workflow-reminder-${hash}.json`)];
+}
+
 export function runSessionStart(payload: JsonObject, root: string, platformName: string): void {
   const platform = platformOf(platformName);
   const invocationNum = typeof payload.invocationNum === "number" ? payload.invocationNum : undefined;
-  // PreInvocation fires on every model call, and compaction continues the same session: only the
-  // first call or a real start moves the recorded origin.
-  const skip = platform === "antigravity" ? invocationNum !== 0 : payload.source === "compact";
   const sessionId = sessionIdOf(payload);
+  const path = sessionId ? recordPath(root, platform, sessionId) : "";
+  const existing = path && platform === "antigravity" ? readRecord(path) : undefined;
+  // PreInvocation fires on every model call, and compaction continues the same session: only the
+  // first call, a new turn after an idle Stop, or a real start moves the recorded origin.
+  const skip = platform === "antigravity" ? invocationNum !== 0 && !(existing && existing.idle === true) : payload.source === "compact";
   if (!skip && sessionId) {
     try {
       const transcript = typeof payload.transcript_path === "string" ? payload.transcript_path : (typeof payload.transcriptPath === "string" ? payload.transcriptPath : undefined);
       const scratch = typeof payload.scratchpad_dir === "string" ? payload.scratchpad_dir : undefined;
-      writeJson(recordPath(root, platform, sessionId), { platform, started_ms: Date.now(), ...(transcript ? { transcript_path: transcript } : {}), ...(scratch ? { scratchpad_dir: scratch } : {}) });
+      writeJson(path, { platform, started_ms: Date.now(), ...(transcript ? { transcript_path: transcript } : {}), ...(scratch ? { scratchpad_dir: scratch } : {}) });
     } catch { /* no record only means the end event skips the temp sweep */ }
   }
   if (platform === "antigravity") output({ injectSteps: [] });
@@ -65,19 +72,33 @@ function isActive(path: string, record: SessionRecord, nowMs: number): boolean {
   try { return nowMs - statSync(probe).mtimeMs < ACTIVE_WINDOW_MS; } catch { return false; }
 }
 
-// Other sessions that are still running, with their records pruned of the ones that are not.
-function otherActiveSessions(root: string, ownFile: string, nowMs: number): SessionRecord[] {
+function pruneStaleBookkeeping(root: string, ownFile: string, nowMs: number): SessionRecord[] {
   const dir = join(root, "sessions");
   const active: SessionRecord[] = [];
   let names: string[] = [];
-  try { names = readdirSync(dir); } catch { return active; }
+  try { names = readdirSync(dir); } catch { names = []; }
   for (const name of names) {
     const path = join(dir, name);
     if (path === ownFile || !name.endsWith(".json")) continue;
     const record = readRecord(path);
-    if (record && isActive(path, record, nowMs)) active.push(record);
-    else try { rmSync(path, { force: true }); } catch { /* a stale record is only clutter */ }
+    if (record && isActive(path, record, nowMs)) {
+      // An Antigravity session that already settled its turn has no running work to protect in tmpdir.
+      if (!record.idle) active.push(record);
+    } else {
+      const hash = /^(?:claude|codex|antigravity)-([a-f0-9]{16})\.json$/.exec(name)?.[1];
+      for (const target of [path, ...(hash ? sessionMarkers(hash) : [])]) {
+        try { rmSync(target, { force: true }); } catch { /* stale bookkeeping is only clutter */ }
+      }
+    }
   }
+  try {
+    const base = tmpdir();
+    for (const name of readdirSync(base)) {
+      if (!/^agent-workflow-(?:locale|memory|reminder)-[a-f0-9]{16}(?:\.json)?$/.test(name)) continue;
+      const target = join(base, name);
+      try { if (nowMs - statSync(target).mtimeMs >= ACTIVE_WINDOW_MS) rmSync(target, { force: true }); } catch { /* ignore concurrent removal */ }
+    }
+  } catch { /* tmpdir unreadable */ }
   return active;
 }
 
@@ -192,16 +213,16 @@ export function runSessionCleanup(payload: JsonObject, root: string, platformNam
   const nowMs = Date.now();
   const entry: JsonObject = { at: new Date(nowMs).toISOString(), platform, reason, session: sessionId ? sha256(sessionId).slice(0, 16) : "", killed: [], deleted: [], deleted_count: 0, skipped: 0, notes: [] };
   const notes = entry.notes as string[];
+  const ownFile = sessionId ? recordPath(root, platform, sessionId) : "";
   try {
+    const others = pruneStaleBookkeeping(root, ownFile, nowMs);
     if (platform === "codex") {
       // The app server and OS temp are shared. Neither process ancestry nor file age identifies session ownership.
       notes.push("shared Codex processes and temp files preserved");
       return;
     }
     const deadline = nowMs + BUDGET_MS[platform];
-    const ownFile = sessionId ? recordPath(root, platform, sessionId) : "";
     const own = ownFile ? readRecord(ownFile) : undefined;
-    const others = otherActiveSessions(root, ownFile, nowMs);
     // Antigravity's Stop fires after every run, and fullyIdle=false means background work still goes on.
     const settled = platform !== "antigravity" || payload.fullyIdle !== false;
     const sessionContinues = platform === "claude" && (reason === "clear" || reason === "resume");
@@ -228,6 +249,9 @@ export function runSessionCleanup(payload: JsonObject, root: string, platformNam
         const swept = sweepTemp(own.started_ms, before, protect, deadline);
         entry.deleted = swept.deleted; entry.deleted_count = swept.deletedCount; entry.skipped = swept.skipped;
         if (swept.truncated) notes.push("time budget reached; sweep incomplete");
+        if (platform === "antigravity" && ownFile) {
+          try { writeJson(ownFile, { ...own, started_ms: Date.now(), idle: true }); } catch { /* record stays as written */ }
+        }
       }
       // The scratchpad is session-owned and holds nothing the next session needs.
       const scratch = typeof payload.scratchpad_dir === "string" ? resolve(payload.scratchpad_dir) : "";
@@ -239,7 +263,7 @@ export function runSessionCleanup(payload: JsonObject, root: string, platformNam
   finally {
     if (platform !== "antigravity" && sessionId) {
       const hash = sha256(sessionId).slice(0, 16);
-      for (const file of [recordPath(root, platform, sessionId), join(tmpdir(), `agent-workflow-locale-${hash}`), join(tmpdir(), `agent-workflow-memory-${hash}.json`), join(tmpdir(), `agent-workflow-reminder-${hash}.json`)]) {
+      for (const file of [ownFile, ...sessionMarkers(hash)]) {
         try { rmSync(file, { force: true }); } catch { notes.push(`session bookkeeping could not be removed: ${basename(file)}`); }
       }
     }

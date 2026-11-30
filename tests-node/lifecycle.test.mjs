@@ -1,3 +1,4 @@
+import { gate as runGate } from "./source-module.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -35,12 +36,12 @@ test("task-gate recomputes required evidence at gate time and a matching waiver 
   const write = (state) => writeFileSync(join(task, "task.json"), JSON.stringify(state));
   write(validTask({ workflow_request: ["reviewer"], impact_scope: "file" }));
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8" });
-  const gated = JSON.parse(run(["task-gate", "--task-path", join(task, "task.json")]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", join(task, "task.json")]).stdout);
   assert.equal(gated.valid, false);
   assert.ok(gated.errors.some((error) => error.includes("role.reviewer")));
   const waived = run(["waive", "--task", join(task, "task.json"), "--confirmed-by-user", "user said skip reviewer", "--requirement-id", "role.reviewer"]);
   assert.equal(waived.status, 0, waived.stderr);
-  const regated = JSON.parse(run(["task-gate", "--task-path", join(task, "task.json")]).stdout);
+  const regated = JSON.parse(runGate(["--task-path", join(task, "task.json")]).stdout);
   assert.ok(!regated.errors.some((error) => error.includes("role.reviewer")));
 });
 
@@ -52,7 +53,7 @@ test("task-gate is a pure read: it never writes to task.json", () => {
   writeFileSync(path, JSON.stringify(validTask()));
   const before = readFileSync(path);
   const mtimeBefore = statSync(path).mtimeMs;
-  const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-gate", "--task-path", path], { cwd: process.cwd(), encoding: "utf8" });
+  const result = runGate(["--task-path", path]);
   assert.ok(typeof JSON.parse(result.stdout).valid === "boolean", result.stderr);
   const after = readFileSync(path);
   assert.ok(before.equals(after));
@@ -69,7 +70,7 @@ test("a waiver recorded against one plan_hash does not satisfy the same requirem
   write(validTask({ workflow_request: ["reviewer"], impact_scope: "file" }));
   const waived = run(["waive", "--task", path, "--confirmed-by-user", "user said skip reviewer", "--requirement-id", "role.reviewer"]);
   assert.equal(waived.status, 0, waived.stderr);
-  const satisfied = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const satisfied = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.ok(!satisfied.errors.some((error) => error.includes("role.reviewer")));
   // plan_hash 只涵蓋 gate 要求的項目；升到 multi_module 會新增 capability 與 proof，
   // 舊 waiver 不應再滿足同一個 requirement_id（plan_revision 刻意不動，只驗 plan_hash 這一道）
@@ -78,7 +79,7 @@ test("a waiver recorded against one plan_hash does not satisfy the same requirem
   state.impact_scope = "multi_module";
   write(state);
   assert.notEqual(compile(state).plan_hash, hashBefore, "the classification change must actually shift plan_hash");
-  const regated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const regated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.ok(regated.errors.some((error) => error.includes("role.reviewer")));
 });
 
@@ -373,7 +374,7 @@ test("task-write project_docs updates preserve read/digests and return no compil
   assert.deepEqual(Object.keys(written).sort(), ["next", "state_revision", "task", "valid"]);
   const state = JSON.parse(readFileSync(path, "utf8"));
   assert.deepEqual(state.project_docs, {
-    read: ["docs/architecture.md"], updated: ["docs/workflow-runtime.md"], digests: [{ path: "docs/architecture.md", content_sha256: digest }]
+    read: ["docs/architecture.md"], updated: ["none - no document change", "docs/workflow-runtime.md"], digests: [{ path: "docs/architecture.md", content_sha256: digest }]
   });
 });
 
@@ -428,7 +429,7 @@ test("task-write, task-gate and the policy compiler compute the same plan_hash f
   writeFileSync(path, JSON.stringify(validTask({ workflow_request: ["reviewer"], impact_scope: "file" })));
   const run = (args, input) => JSON.parse(spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", input }).stdout);
   const written = run(["task-write", "--task-path", path], JSON.stringify({ workflow_request: ["reviewer"] }));
-  const gated = run(["task-gate", "--task-path", path]);
+  const gated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.equal(written.plan.plan_hash, gated.compiled.plan_hash);
   assert.equal(compile(JSON.parse(readFileSync(path, "utf8"))).plan_hash, gated.compiled.plan_hash);
 });
@@ -562,7 +563,7 @@ test("evidence-run records runtime-trusted execution evidence, and a failing com
   assert.equal(failing.status, 1, failing.stdout);
   assert.equal(JSON.parse(failing.stdout).valid, false);
   assert.equal(JSON.parse(readFileSync(path, "utf8")).evidence.at(-1).exit_code, 3);
-  const failed = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const failed = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.ok(failed.errors.some((error) => /baseline_validation\.BV2/.test(error)), failed.errors.join("; "));
 });
 
@@ -593,7 +594,7 @@ test("ticking a Completion criteria checkbox keeps recorded evidence fresh, but 
   writeFileSync(path, JSON.stringify(validTask({ code_change: false, managed_change: true, workflow_request: [], impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "medium", task_type: "fix" })));
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8" });
   assert.equal(run(["evidence-run", "--task-path", path, "--requirement-id", "baseline_validation.BV2", "--summary", "ran", "--", process.execPath, "-e", "0"]).status, 0);
-  const gateErrors = () => JSON.parse(run(["task-gate", "--task-path", path]).stdout).errors.join("\n");
+  const gateErrors = () => JSON.parse(runGate(["--task-path", path]).stdout).errors.join("\n");
   const before = gateErrors();
   writeFileSync(join(task, "task.md"), taskMd("x", "the check passes"));
   assert.equal(gateErrors(), before, "ticking the box must not change what the gate reports");
@@ -759,7 +760,7 @@ test("step evidence recorded before a classification round-trip does not satisfy
   const backToTrue = run(["reclassify", "--task-path", path, "--confirmed-by-user", "user re-assessed", "--reason", "testing round-trip"], JSON.stringify({ managed_change: true }));
   assert.equal(backToTrue.status, 0, backToTrue.stdout);
   const after = JSON.parse(readFileSync(path, "utf8"));
-  const gated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.equal(gated.compiled.plan_hash, planHashBefore, "the round-trip must actually reproduce the same plan_hash for this to be a meaningful test");
   assert.notEqual(after.plan_revision, after.evidence[0].plan_revision, "plan_revision must have moved even though plan_hash reverted");
   assert.ok(gated.errors.some((error) => /baseline_validation\.BV2/.test(error) && /plan revision/.test(error)), gated.errors.join("; "));
@@ -836,12 +837,12 @@ test("a waiver does not survive a classification round-trip that restores the sa
   const waived = run(["waive", "--task", path, "--confirmed-by-user", "user said skip reviewer", "--requirement-id", "role.reviewer"]);
   assert.equal(waived.status, 0, waived.stderr);
   const planHashBefore = JSON.parse(readFileSync(path, "utf8")).waivers.at(-1).plan_hash;
-  assert.ok(!JSON.parse(run(["task-gate", "--task-path", path]).stdout).errors.some((error) => error.includes("role.reviewer")));
+  assert.ok(!JSON.parse(runGate(["--task-path", path]).stdout).errors.some((error) => error.includes("role.reviewer")));
   for (const confidence of ["medium", "high"]) {
     const rewritten = run(["task-write", "--task-path", path], JSON.stringify({ impact_confidence: confidence }));
     assert.equal(rewritten.status, 0, rewritten.stdout);
   }
-  const regated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const regated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.equal(regated.compiled.plan_hash, planHashBefore, "the round-trip must reproduce the same plan_hash for this to be a meaningful test");
   assert.ok(regated.errors.some((error) => error.includes("role.reviewer")), regated.errors.join("; "));
 });
@@ -860,7 +861,7 @@ test("a waiver recorded without plan_revision no longer satisfies the gate", () 
   const state = JSON.parse(readFileSync(path, "utf8"));
   delete state.waivers.at(-1).plan_revision;
   writeFileSync(path, JSON.stringify(state));
-  const regated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const regated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.ok(regated.errors.some((error) => error.includes("role.reviewer")), regated.errors.join("; "));
 });
 

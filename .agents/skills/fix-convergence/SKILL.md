@@ -32,7 +32,7 @@ description: "修正後又出現新問題、同一個驗收案例或 review 再�
 把修正後的結果對照 task.md 的 Goal、Scope 與 `## Review anchors`；沒有 task 時對照使用者最初的需求。
 
 - 仍在原設計內：繼續。
-- 起因在設計本身（需求的解讀、模組邊界、資料流），或在起因處修正會改變行為、範圍或對外契約：停止修正，向使用者回報歷次修正清單、共同起因與依據、在起因處修正與繼續局部修補各自的成本與風險，以及建議做法。managed task 依 [workflow](../workflow/SKILL.md) 第 3 步重新確認。
+- 起因在設計本身（需求的解讀、模組邊界、資料流），或在起因處修正會改變行為、範圍或對外契約：停止修正，向使用者回報歷次修正清單、共同起因與依據、在起因處修正與繼續局部修補各自的成本與風險，以及建議做法。managed task 依 [workflow](../workflow/SKILL.md) 第 3 步更新 `task.md` 重新取得確認後執行 `approve-intent --confirmed-by <確認來源> --as-user`（目標根本改變才 `supersede`）。
 - 修正要改到 `## Review anchors` 以外的檔案或方法：依 [review.md](../workflow/review.md#結果回填與-freshness) 先補標記。
 
 ## 5. 回報

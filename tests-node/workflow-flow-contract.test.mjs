@@ -107,35 +107,24 @@ test("v4 execution evidence migrates to the latest schema once and preserves the
   assert.equal(readFileSync(join(task, "task.json"), "utf8"), once);
 });
 
-test("lifecycle finalization stays a single authority: only transitions.ts closes a task, orchestration never evaluates the gate", () => {
+test("lifecycle finalization stays a single authority: only transitions.ts closes a task", () => {
   const closers = sourceFiles(join(root, "src"))
     .filter((file) => file !== join(root, "src", "lifecycle", "transitions.ts"))
     .filter((file) => /applyTransition\(\s*[^)]*"close"|transitionTask\([^)]*"close"/.test(readFileSync(file, "utf8")));
   assert.deepEqual(closers, [], "only lifecycle/transitions.ts may drive the close transition");
-
-  // Orchestration may import the read-only nextForState hint (it only emits `next`), but must not
-  // evaluate the gate or close the task itself: the parent coordinator closes it after Apply.
-  const protocol = read("src/orchestration/protocol.ts");
-  const gateImports = [...protocol.matchAll(/import\s*\{([^}]*)\}\s*from\s*"[^"]*lifecycle\/task-gate(?:\.js)?"/g)].flatMap((match) => match[1].split(",").map((name) => name.trim()).filter(Boolean));
-  assert.deepEqual(gateImports.filter((name) => name !== "nextForState"), [], "orchestration may only import nextForState from the lifecycle gate");
-  assert.doesNotMatch(protocol, /\bevaluateTaskGate\b|\bcloseTask\b/, "orchestration must not re-evaluate the gate itself; the parent coordinator closes the task after Apply");
 });
 
 
 test("subagent decisions use direct assignments without a required orchestration protocol", () => {
   const workflow = read(".agents/skills/workflow/SKILL.md");
-  const orchestration = read(".agents/skills/workflow/orchestration.md");
   assert.match(workflow, /實作由主 agent 進行/);
   assert.match(workflow, /入口文件「Subagent」段落[^。]*才使用平台原生 subagent/);
   assert.match(workflow, /由主 agent 整合並驗證結果/);
   assert.doesNotMatch(workflow, /主動評估平行開發|parallel_hint/);
-  assert.doesNotMatch(orchestration, /Run Assess|follow Prepare|orchestrate --action|Protocol 3 manages/);
-  assert.match(orchestration, /Finalization/);
   const worker = read(".agents/agents/worker.md");
   assert.match(worker, /directly in the coordinator's message/);
   assert.match(worker, /Do not revert other contributors' changes/);
-  assert.match(worker, /do not require a packet, a separate worktree/);
-  assert.match(worker, /Packet assignments/);
+  assert.match(worker, /do not require a separate worktree or a JSON result/);
   for (const file of ["README.md", "docs/architecture.md"]) {
     assert.match(read(file), /平台原生 subagent/);
     assert.doesNotMatch(read(file), /parallel_hint|主動評估實際工作邊界/);
@@ -144,7 +133,5 @@ test("subagent decisions use direct assignments without a required orchestration
     assert.doesNotMatch(read(file), /orchestration\.md/, `${file} must not require a separate parallel procedure`);
   }
   const transitions = read("src/lifecycle/transitions.ts");
-  const protocol = read("src/orchestration/protocol.ts");
   assert.doesNotMatch(transitions, /parallelHint|parallel_hint/);
-  assert.doesNotMatch(protocol, /worthwhileReasons|recommendation|worthwhile/);
 });

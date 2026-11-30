@@ -755,7 +755,8 @@
         [
           {
             "task_type": [
-              "investigation"
+              "investigation",
+              "fix"
             ]
           }
         ],
@@ -1254,6 +1255,16 @@
           }
         ]
       ],
+      "suggest_when": [
+        [
+          {
+            "risk_flags": [
+              "migration"
+            ]
+          }
+        ]
+      ],
+      "suggest_reason": "任務涉及遷移或環境設定，需確認本機與目標環境的驗證邊界",
       "steps": [
         {
           "id": "OV2",

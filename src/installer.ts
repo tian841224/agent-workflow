@@ -198,7 +198,7 @@ function pruneRuntime(runtime: string, records: FileRecord[], dryRun: boolean): 
   removeEmptyDirectories(runtime);
 }
 const MANAGED_ASSET_KINDS = new Set(["canonical-skill", "platform-skill", "platform-skill-link", "canonical-template", "platform-agent", "platform-rule", "platform-entrypoint"]);
-type AgentPlatformConfig = { tools?: string; model?: string; effort?: string; sandbox_mode?: string; orchestration_writable?: boolean; model_reasoning_effort?: string; instructions_source?: string };
+type AgentPlatformConfig = { tools?: string; model?: string; effort?: string; sandbox_mode?: string; model_reasoning_effort?: string; instructions_source?: string };
 type NativeAgentDefinition = { id: string; description: string; body: string; config: AgentPlatformConfig };
 function managedSourceFile(source: string, value: Json | undefined, label: string): string {
   if (typeof value !== "string" || !value.trim() || isAbsolute(value) || /[\\:]/.test(value) || value.split("/").some((part) => part === ".." || !part)) throw new Error(`invalid ${label}: expected a repository-relative file path`);
@@ -249,10 +249,7 @@ function installAgents(definitions: NativeAgentDefinition[], platform: Platform,
       content = `---\nname: ${id}\ndescription: ${description}\n${config.tools ? `tools: ${config.tools}\n` : ""}${config.model ? `model: ${config.model}\n` : ""}${config.effort ? `effort: ${config.effort}\n` : ""}---\n\n${body}\n`;
     } else {
       destination = join(directory, `${id}.toml`);
-      // Workers write into batch worktrees under the state root, outside the parent's workspace, so
-      // that directory has to be an explicit writable root of the sandbox.
-      const writable = config.orchestration_writable ? `\n[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(join(state, "orchestration"))}]\n` : "";
-      content = `# agent-workflow managed agent\nname = ${JSON.stringify(id)}\ndescription = ${JSON.stringify(description)}\n${config.sandbox_mode ? `sandbox_mode = ${JSON.stringify(config.sandbox_mode)}\n` : ""}${config.model_reasoning_effort ? `model_reasoning_effort = ${JSON.stringify(config.model_reasoning_effort)}\n` : ""}developer_instructions = '''\n${body}\n'''\n${writable}`;
+      content = `# agent-workflow managed agent\nname = ${JSON.stringify(id)}\ndescription = ${JSON.stringify(description)}\n${config.sandbox_mode ? `sandbox_mode = ${JSON.stringify(config.sandbox_mode)}\n` : ""}${config.model_reasoning_effort ? `model_reasoning_effort = ${JSON.stringify(config.model_reasoning_effort)}\n` : ""}developer_instructions = '''\n${body}\n'''\n`;
     }
     if (!dryRun) writeAtomic(destination, content);
     records.push({ path: destination, sha256: sha256(content), kind: "platform-agent" });
@@ -268,16 +265,16 @@ function installPlatformDelegation(sourcePath: string, platformRoot: string, rec
   if (!dryRun) writeAtomic(destination, content);
   records.push({ path: destination, sha256: sha256(content), kind: "platform-rule" });
 }
-// Claude subagents may only touch the project and its additional directories; the batch worktrees
-// live under the state root, so that directory is added once and removed again by uninstall.
-function ensureClaudeOrchestrationDirectory(settingsPath: string, state: string, dryRun: boolean): string | undefined {
-  const directory = join(state, "orchestration");
-  const current = existsSync(settingsPath) ? readJson(settingsPath) : {};
-  const permissions = current.permissions && typeof current.permissions === "object" && !Array.isArray(current.permissions) ? current.permissions as JsonObject : {};
-  const listed = Array.isArray(permissions.additionalDirectories) ? permissions.additionalDirectories.map(String) : [];
-  if (listed.some((item) => resolve(item) === resolve(directory))) return directory;
-  if (!dryRun) writeJson(settingsPath, { ...current, permissions: { ...permissions, additionalDirectories: [...listed, directory] } });
-  return directory;
+function pruneClaudeOrchestrationDirectory(settingsPath: string, state: string, dryRun: boolean): void {
+  if (!existsSync(settingsPath)) return;
+  const directory = resolve(join(state, "orchestration"));
+  const current = readJson(settingsPath);
+  const permissions = current.permissions && typeof current.permissions === "object" && !Array.isArray(current.permissions) ? current.permissions as JsonObject : undefined;
+  if (!permissions || !Array.isArray(permissions.additionalDirectories)) return;
+  const filtered = permissions.additionalDirectories.filter((item) => resolve(String(item)) !== directory);
+  if (filtered.length !== permissions.additionalDirectories.length && !dryRun) {
+    writeJson(settingsPath, { ...current, permissions: { ...permissions, additionalDirectories: filtered } });
+  }
 }
 // Claude asks before it commits, pushes, rebases or merges, whatever the user's allow list says. The
 // rules this install added are recorded so uninstall removes those and leaves the user's own.
@@ -585,7 +582,7 @@ function managedEntrypoint(source: string, canonical: string, destinations: { pa
     if (instructions !== undefined) records.push({ path, sha256: sha256(block), kind: "platform-entrypoint" });
   }
 }
-const workflowFrontmatterKeys = ["project_id", "worktree_id", "code_change", "workflow_mode", "task_type", "risk_flags", "impact_scope", "impact_effect", "impact_confidence", "workflow_request", "independence"];
+const workflowFrontmatterKeys = ["project_id", "worktree_id", "code_change", "workflow_mode", "task_type", "risk_flags", "impact_scope", "impact_effect", "impact_confidence", "workflow_request"];
 function workflowFieldsFromFrontmatter(fields: Frontmatter): JsonObject {
   const result: JsonObject = {};
   for (const key of workflowFrontmatterKeys) if (fields[key] !== undefined) result[key] = fields[key] as Json;
@@ -736,6 +733,7 @@ function taskSchemaV6toV7Migration(root: string, backup: string, dryRun = false)
       mkdirSync(dirname(backupTarget), { recursive: true });
       writeAtomic(backupTarget, readFileSync(taskJson));
       delete state.execution_platform; delete state.codex_delegation;
+      for (const retired of ["independence", "subtask_role", "parent_task_id", "file_ownership", "delivery_status", "integration_status"]) delete state[retired];
       state.schema_version = 7;
       writeJson(taskJson, state);
     }
@@ -852,9 +850,16 @@ export async function install(options: InstallOptions): Promise<number> {
       if (!safe) records.push(...oldRecords);
     }
     const names = new Set(selectedSkills.filter((skill) => !Array.isArray(skillCatalog[skill].platforms) || (skillCatalog[skill].platforms as Json[]).includes(platform)));
+    const recordedLinks = new Set(
+      (Array.isArray(previous.files) ? previous.files : [])
+        .filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-skill-link" && typeof item.path === "string"))
+        .map((item) => pathKey(item.path))
+    );
     if (existsSync(skillRoot)) for (const name of readdirSync(skillRoot)) {
+      const destination = join(skillRoot, name);
+      if (recordedLinks.has(pathKey(destination))) continue;
       const allowed = skillCatalog[name]?.platforms;
-      if (!retiredSkills.includes(name) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && (!Array.isArray(allowed) || allowed.includes(platform)) && existsSync(join(skillRoot, name, "SKILL.md"))) names.add(name);
+      if (!retiredSkills.includes(name) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && (!Array.isArray(allowed) || allowed.includes(platform)) && existsSync(join(destination, "SKILL.md"))) names.add(name);
     }
     for (const name of names) {
       if (skillCatalog[name]) materializedSkills.add(name);
@@ -912,7 +917,13 @@ export async function install(options: InstallOptions): Promise<number> {
   for (const exposure of exposures) linkSkill(join(sharedSkills, exposure.name), exposure.destination, join(skillBackup, exposure.platform, exposure.name), records, options.dryRun);
   const destinations = selected.map((platform) => ({ path: join(targetRoots[platform], platforms[platform].entrypoint), instructions: platform === "Codex" ? codexInstructions : undefined }));
   const entrySource = existsSync(join(source, "AGENTS.md")) ? join(source, "AGENTS.md") : join(runtime, "AGENTS.md");
-  const presentSkills = existsSync(join(canonical, "skills")) ? readdirSync(join(canonical, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name) : [];
+  const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
+  const previousRoots = { ...targetRoots, ...Object.fromEntries(Object.entries(previousTargets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)])) };
+  const retainedPlatformSkills = (Array.isArray(previous.files) ? previous.files : [])
+    .filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-skill-link" && typeof item.path === "string"))
+    .filter((record) => !selected.some((platform) => pathKey(record.path).startsWith(pathKey(previousRoots[platform]) + sep) || pathKey(record.path).startsWith(pathKey(targetRoots[platform]) + sep)))
+    .map((record) => basename(record.path));
+  const presentSkills = [...new Set([...exposures.map((exposure) => exposure.name), ...retainedPlatformSkills])];
   // Claude and Antigravity import the canonical rules and their own delegation rule. Codex has no import
   // syntax and loads a single global file, so its block tells the agent to read the canonical file and
   // then carries only the Codex instructions.
@@ -939,13 +950,11 @@ export async function install(options: InstallOptions): Promise<number> {
     mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
     installAgents(agents[platform], platform, root, state, records, options.dryRun);
     if (platform === "Claude") {
-      ensureClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
+      pruneClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
       const rules = readJson(join(source, "adapters", "claude", "settings.permissions.json")).permissions as JsonObject;
       claudeAskRecorded = ensureClaudeAskRules(join(root, ...platforms[platform].hook), (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
     }
   }
-  const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
-  const previousRoots = { ...targetRoots, ...Object.fromEntries(Object.entries(previousTargets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)])) };
   const rewrittenSkillRoots = [...materializedSkills].map((skill) => join(sharedSkills, skill));
   pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, options.dryRun);
   // A single-platform repair must keep the other platforms visible to Verify and Uninstall.

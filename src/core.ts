@@ -155,7 +155,7 @@ export function windowsShim(argv: string[], cwd: string): { file: string; args: 
   return { file: process.env.ComSpec || "cmd.exe", args: ["/d", "/v:off", "/s", "/c", `"${[launcher, ...argv.slice(1).map(quote)].join(" ")}"`], verbatim: true };
 }
 
-// Runs a recorded command (evidence-run, worker-exec). Its output is hashed, never parsed, so the
+// Runs a recorded command for evidence-run. Its output is hashed, never parsed, so the
 // buffer cap only has to be large enough that a verbose test run is not misreported as a failure.
 export function runCommand(argv: string[], cwd: string): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
   let shim: ReturnType<typeof windowsShim>;

@@ -29,7 +29,7 @@ covers:
 
 `covers` 兩種 YAML 清單寫法都可以，行內的 `covers: ["a", "b"]` 等價於上面每行一項的寫法。
 
-`covers` 路徑文法與 `file_ownership` 相同（repo-relative、`/` 分隔、不含 `..`／`[`／`]`／反斜線）：以 `/` 結尾為目錄前綴，否則為精確檔案。`architecture.md`／`structure.md`／`dataflow.md`／`glossary.md` 的 `covers` 不參與比對（Lookup 一律附帶），可留空；`flow`、`module`、`api`、`decision` 的 `covers` 必填。
+`covers` 路徑為 repo-relative、`/` 分隔、不含 `..`／`[`／`]`／反斜線：以 `/` 結尾為目錄前綴，否則為精確檔案。`architecture.md`／`structure.md`／`dataflow.md`／`glossary.md` 的 `covers` 不參與比對（Lookup 一律附帶），可留空；`flow`、`module`、`api`、`decision` 的 `covers` 必填。
 
 ## 其他 `project-doc` action
 

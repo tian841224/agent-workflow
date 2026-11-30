@@ -70,8 +70,6 @@ task.md 的驗收案例寫法：
 
 Worker 只修改指派範圍，保留其他人的修改，回報實際驗證結果與 blocker。主 agent 整合後執行 task 的全部驗收案例與 proofs，再依 plan 完成 Reviewer 與結案；worker 的局部驗證不能取代整體證據。沒有可用原生 subagent 的平台採循序執行。
 
-Protocol 3 runtime CLI 與 state 是選用介面；指派原生 subagent 不以它們為前置條件。
-
 ### 記憶如何累積
 
 ```text

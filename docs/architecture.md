@@ -25,11 +25,11 @@ covers:
 
 `src/lifecycle/` 擁有 lifecycle 與 task-state runtime；其中 `transitions.ts` 擁有 lifecycle transition，`task-gate.ts` 擁有 contract evaluation，`evidence.ts` 擁有 evidence freshness，其他 module 分別處理 task store、schema、intent、ownership 與 worktree lease；`src/lifecycle/readiness.ts` 只做環境、intent 與驗收案例的前置檢查，結果隨 `task-init` 的 `readiness` 回傳，不寫入 task state；`src/lifecycle/next.ts` 把 gate 的缺口轉成各指令輸出的 `next`；`src/task-context.ts` 為 `task-init --paths` 組出相關的專案文件、記憶與已結案 task。
 
-`.agents/` 擁有給 agent 讀取的 procedure；`src/hooks.ts` 定義 `CanonicalHookEvent` 與 `HookDecision`；`adapters/` 只保留平台 payload／輸出格式的轉接與 hook template。Adapter 不重新解釋 workflow 語意，也不複製 schema 規則。
+`.agents/` 擁有給 agent 讀取的 procedure；`adapters/` 只保留平台設定與 hook template。Adapter 不重新解釋 workflow 語意，也不複製 schema 規則。
 
-Node.js 20 以上版本是唯一 runtime family（對應 `package.json` 的 `engines.node: ">=20"`）。`src/` 是 TypeScript source，`dist/` 有兩個可部署 ESM bundle：`agent-workflow.mjs` 是完整 CLI，`agent-workflow-hook.mjs` 只含 hook 所需的程式：`hooks.ts`、`locale-hooks.ts`、`session-cleanup.ts`、`work-reminders.ts`、`core.ts` 與 `lifecycle/task-store.ts` 的常數。
+Node.js 20 以上版本是唯一 runtime family（對應 `package.json` 的 `engines.node: ">=20"`）。`src/` 是 TypeScript source，`dist/` 有兩個可部署 ESM bundle：`agent-workflow.mjs` 是完整 CLI，`agent-workflow-hook.mjs` 只含 hook 所需的程式：`locale-hooks.ts`、`session-cleanup.ts`、`work-reminders.ts`、`core.ts` 與 `lifecycle/task-store.ts` 的常數。
 
-完整 CLI 在確認 command 與 options 後才動態載入該 subsystem；esbuild 仍輸出單一 CLI bundle，延後的是 module initialization，不需要部署額外 chunks。locale hook 與手動 git-guard 執行後者，`memory-context` 等其餘指令執行前者，避免 locale hook 載入不相關的 CLI subsystem。
+完整 CLI 在確認 command 與 options 後才動態載入該 subsystem；esbuild 仍輸出單一 CLI bundle，延後的是 module initialization，不需要部署額外 chunks。輕量 hook 事件執行 `agent-workflow-hook.mjs`，`memory-context` 等其餘指令執行 `agent-workflow.mjs`，避免每次 prompt hook 載入不相關的 CLI subsystem。
 
 已安裝的 hooks 只執行記錄在 managed state 的 Node 絕對路徑與這兩個 bundle，不依賴 repo、`node_modules` 或 npx cache。
 
@@ -53,11 +53,9 @@ Task-level Reviewer 的啟動時機由 [workflow review procedure](../.agents/sk
 
 何時派與怎麼派都只有該段落一個 owner，三個平台採用同一套規則與流程；各平台的派工規則（`adapters/claude/delegation.md`、`adapters/antigravity/delegation.md`、`adapters/codex/coordinator.md`）各自說明派工情況對應的 agent 與模型：Codex 逐項列出，Claude 與 Antigravity 交由平台原生能力決定；runtime 不記錄也不檢查是否委派。
 
-平行開發的責任分配依 [workflow](../.agents/skills/workflow/SKILL.md)，worker 契約依 [worker](../.agents/agents/worker.md)。一般指派不要求 ExecutionPacket、獨立 worktree、worker-exec 或固定結果檔格式。
+平行開發的責任分配依 [workflow](../.agents/skills/workflow/SKILL.md)，worker 契約依 [worker](../.agents/agents/worker.md)。一般指派不要求獨立 worktree 或固定結果檔格式。
 
-`execution-packet` CLI 供明確選用 packet 契約的呼叫端使用。它帶有 task intent、classification、compiled capability／step、procedure pointers、required evidence 與 plan identity；task.md／task.json 是 authority。
-
-task-init、task-write 與 ExecutionPacket 共用 procedure resolver，依探索 profile、coordinator role 與 doc_gap 加入指引。`procedure` 是工作指引；`evidence` 是完成步驟的可驗證紀錄，兩者不可互換。
+`task-init` 與 `task-write` 共用 procedure resolver，依已安裝技能、探索 profile 與 `doc_gap` 加入指引。`procedure` 是工作指引；`evidence` 是完成步驟的可驗證紀錄，兩者不可互換。
 
 ### task.md 與 task.json 的分工
 
@@ -73,13 +71,13 @@ Runtime 保護的 intent 是 Goal、Scope、Completion criteria（`code_change: 
 
 `task.json` 只能經由 runtime CLI 寫入。這是 agent 的約定，hook 不攔截直接編輯；gate 信任檔案內容，所以這條約定由指令卡、review 與 CLI 的 schema 驗證維持。
 
-寫入依欄位分工到不同 command，各自經同一檔案鎖並在寫入前對照 `task.schema.json` 驗證：建立與初始分類用 `task-init`，後續分類用 `task-write`（allowlist，非允許欄位一律拒絕）；文件完成紀錄只用 `task-write` 更新 `project_docs.updated`、`project_docs.unchanged` 與 `project_docs.not_warranted`（後兩者與既有值合併），且會保留既有 read／digest 證據；讀完 project doc 後用 `project-doc --action Remember --task-path` 寫入 `project_docs.read` 與 `project_docs.digests`，這兩個欄位不能由 task-write 自行填入，Lookup 只有 digest 和 read 路徑都相符才回報 `reusable`；`task-write` 另外拒絕兩種降級（`managed_change` true→false、移除既有 `risk_flags`），唯一入口是 `reclassify`，它要求 `--confirmed-by-user` 與 `--reason` 並把該決定記進 `workflow_decision`；`impact_confidence` 不屬於受保護的降級，調低它只會讓 gate 要求更多而非更少，屬於 agent 自己的分析狀態，可直接用 `task-write` 更新，不需要使用者確認，也不必走 `reclassify`；`intent_approval` 用 `approve-intent`，或在 `task-init` 以 `--confirmed-by` 隨 task 建立一併寫入；evidence 只有 `evidence-run` 一種寫入者（`trust_level: runtime`——runtime 實際執行該指令並記下 command、cwd、exit code、輸出 digest 與 delivery fingerprint），接受重複或逗號分隔的 `--requirement-id`（`acceptance.<ID>` 或 plan 的 `proofs`），一次執行可在同一鎖內建立多筆同批 evidence；agent 自述的分析不是 evidence，而是 plan 的 `checklist`，由實作與 Reviewer 涵蓋；`review-record`（role）可接受 transient `--expected-workspace-sha256` 來綁定 reviewer 開始時的工作樹，但 persisted reviewed scope／digest 仍由 runtime 現算；policy 上宣告 `runtime_execution` 的 step 只接受 runtime evidence，`evidence_kind: execution` 且 exit code 非 0 一律不算通過；lifecycle 轉換用 `TaskLifecycle` 指令。
+寫入依欄位分工到不同 command，各自經同一檔案鎖並在寫入前對照 `task.schema.json` 驗證：建立與初始分類用 `task-init`，後續分類用 `task-write`（allowlist，非允許欄位一律拒絕，`workflow_facts` 按鍵合併、傳 `null` 移除單鍵）；文件完成紀錄只用 `task-write` 更新 `project_docs.updated`、`project_docs.unchanged` 與 `project_docs.not_warranted`（三者皆與既有值合併），且會保留既有 read／digest 證據；讀完 project doc 後用 `project-doc --action Remember --task-path` 寫入 `project_docs.read` 與 `project_docs.digests`（同時保留既有 `updated`、`unchanged` 與 `not_warranted`），這兩個欄位不能由 task-write 自行填入，Lookup 只有 digest 和 read 路徑都相符才回報 `reusable`；`task-write` 另外拒絕兩種降級（`managed_change` true→false、移除既有 `risk_flags`），唯一入口是 `reclassify`，它要求 `--confirmed-by-user` 與 `--reason` 並把該決定記進 `workflow_decision`；`impact_confidence` 不屬於受保護的降級，調低它只會讓 gate 要求更多而非更少，屬於 agent 自己的分析狀態，可直接用 `task-write` 更新，不需要使用者確認，也不必走 `reclassify`；`intent_approval` 用 `approve-intent`，或在 `task-init` 以 `--confirmed-by` 隨 task 建立一併寫入；evidence 只有 `evidence-run` 一種寫入者（`trust_level: runtime`——runtime 實際執行該指令並記下 command、cwd、exit code、輸出 digest 與 delivery fingerprint），接受重複或逗號分隔的 `--requirement-id`（`acceptance.<ID>` 或 plan 的 `proofs`），一次執行可在同一鎖內建立多筆同批 evidence；agent 自述的分析不是 evidence，而是 plan 的 `checklist`，由實作與 Reviewer 涵蓋；`review-record`（role）可接受 transient `--expected-workspace-sha256` 來綁定 reviewer 開始時的工作樹，但 persisted reviewed scope／digest 仍由 runtime 現算；policy 上宣告 `runtime_execution` 的 step 只接受 runtime evidence，`evidence_kind: execution` 且 exit code 非 0 一律不算通過；lifecycle 轉換用 `TaskLifecycle` 指令。
 
 persisted hash／record timestamp／diff 範圍一律由 runtime 現算，不接受呼叫端傳入。hook 不攔截 `task.json`：shell 字串比對只能依名稱擋下指令，證明不了指令實際寫了什麼，還會誤擋唯讀操作；寫入規則由 workflow skill 的指令卡告知 agent，狀態正確性由 schema、檔案鎖與 gate 的重新計算保證。
 
 ### Lifecycle 與終端狀態
 
-Lifecycle transition 只能經由 `TaskLifecycle` 執行，其他層不得直接改寫其語意或狀態；`task-gate` 只讀取並回報 gate 結果，不寫入 task 狀態。`closed`／`superseded` 是終端狀態，所有 task state 寫入一律拒絕；`evidence-run`／`review-record`／`approve-intent`／`waive` 另外只接受 `in_progress`，`paused`／`blocked` 需先 `resume`。
+Lifecycle transition 只能經由 `TaskLifecycle` 執行，其他層不得直接改寫其語意或狀態；`close-task` 在結案前執行 `task-gate.ts` 的 gate 評估，未通過時不改寫狀態並回傳缺口與 `next`。`closed`／`superseded` 是終端狀態，所有 task state 寫入一律拒絕；`evidence-run`／`review-record`／`approve-intent`／`waive` 另外只接受 `in_progress`，`paused`／`blocked` 需先 `resume`。
 
 ### Plan、intent 與 waiver 的雜湊綁定
 
@@ -99,9 +97,7 @@ Waiver 必須包含明確使用者確認及 transition history，且同時綁定
 
 `evidence-run`／`review-record`／waiver 寫入時會同時記錄當下的 `plan_hash` 與 `intent_hash`；`review-record` 另外記錄每個 reviewed path 的內容 digest，讓 `pre-review --task-path` 把下一輪的範圍縮到上一輪之後有變動的路徑；runtime execution evidence 目前綁定完整 delivery fingerprint，任何交付內容變更都會使 receipt 失效並要求重新驗證，尚未提供 path-scoped execution reuse，避免未經驗證的相依性宣告讓正確性下降。
 
-實際驗證由目標專案的原生測試 command 與 `evidence-run` receipt 決定；scope 定義見 [evidence.md](../.agents/skills/workflow/evidence.md#validation-command)。`scripts/run-tests.mjs` 只執行本 repo 的 `tests-node`。migration 會清除舊 task 中殘留的 validation profile、workflow mode、model profile 欄位。
-
-`src/orchestration/protocol.ts`、`schemas/orchestration.schema.json` 與 orchestration CLI 是工作包（packet）契約的選用介面；不作為正常平行開發的必要控制層。只有明確選用該介面時，才使用其 worktree、packet、receipt、artifact、Retry 與整合 state machine。
+實際驗證由目標專案的原生測試 command 與 `evidence-run` receipt 決定；scope 定義見 [evidence.md](../.agents/skills/workflow/evidence.md#validation-command)。`scripts/run-tests.mjs` 只執行本 repo 的 `tests-node`。migration 會清除舊 task 中殘留的 validation profile、workflow mode、model profile 與退役子任務欄位。
 
 原生指派直接使用平台工具，整合後回到 [Finalization](../.agents/skills/workflow/evidence.md#finalization)：主 agent 執行整體驗收與 proofs，再做 task-level Reviewer 與 close-task。
 
@@ -111,20 +107,18 @@ Claude 的設定由 [Claude adapter](../adapters/claude/managed-config.json) 擁
 
 只適用單一平台的設定與規則放在 `adapters/<platform>/` 並只安裝到該平台自己的目錄，例如 hook template、原生 agent 設定與派工規則；`adapters/` 的平台子目錄不複製到共用 runtime，共用位置（`~/.agents/`、`~/.agent-workflow/runtime/`）只放跨平台共用的內容，見 [managed skill installation](modules/managed-skill-installation.md)。
 
-orchestration writable root 與 Claude additionalDirectories 只供 orchestration CLI 使用，並非原生 worker 的隔離要求。沒有可用原生 subagent 的平台採循序實作。
+沒有可用原生 subagent 的平台採循序實作。
 
 ## Classification 與 confirmation 的 trust boundary
 
-兩件事本框架明確不保證，設計上以 attestation 而非 proof 處理：
+兩件事本框架明確不保證，設計上以 attestation 而非密碼學 proof 處理：
 
 - **初始分類由 AI 負責。** Runtime 無法分辨「這次真的沒有 authorization 風險」與「AI 漏判了 authorization 風險」，除非另建 static analysis 或分類驗證器。Runtime 的職責是保證**已宣告**的高風險不能被靜默繞過：`required` 不能靠少填 `workflow_request` 移除，移除 risk flag 或把 `managed_change` 改回 `false` 都必須走 `reclassify`。
-- **使用者確認是 attestation。** `task-init`／`approve-intent` 的 `--as-user` 與 `reclassify --confirmed-by-user` 都由 agent 提交，runtime 沒有 platform event bridge 可以密碼學地證明使用者真的按過確認。記錄的是「誰在什麼時間宣稱使用者確認了什麼」，不是使用者行為本身的證明。不加 `--as-user` 的 `approve-intent` 只記錄 agent attestation（`source: cli-attestation`）；gate 回報 intent 需要確認時，`next` 指示先取得使用者確認再以 `--as-user` 記錄。agent attestation 不取代 managed 開發任務依 [workflow](../.agents/skills/workflow/SKILL.md) 在 Plan mode 交付規格並取得使用者確認的 procedure。`intent_hash` 仍負責偵測核准後 Goal／Scope／Completion criteria 被改動。
+- **使用者確認是 attestation。** `task-init`／`approve-intent` 的 `--as-user` 與 `reclassify --confirmed-by-user` 都由 agent 提交，runtime 沒有 platform event bridge 可以密碼學地證明使用者真的按過確認。記錄的是「誰在什麼時間宣稱使用者確認了什麼」，不是使用者行為本身的證明。不加 `--as-user` 只記錄 agent attestation（`source: cli-attestation`），不能滿足 freeze-required 任務的結案 gate；gate 要求 `intent_approval.source === "user"`，未滿足時 `next` 指示先取得使用者確認再以 `--as-user` 記錄。`intent_hash` 同時負責偵測核准後 Goal／Scope／Completion criteria 被改動。
 
 ## Hook trust boundary
 
-自動 hook 提供 locale 與 memory context、session 結束時的資源清理，以及 Claude 的兩個一次性提醒（未結案 task、未開 task 卻累計修改多個檔案）；這些都只注入 context，不阻擋操作。平台模板不註冊 `PreToolUse` Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的行為規則管理，只有使用者明確授權才可執行受限操作，agent attestation 或平台放行不能代替使用者授權。
-
-手動 `git-guard` CLI：adapter 把 payload 正規化為 `CanonicalHookEvent`，checker 拒絕破壞性與隱藏執行 pattern。它沒有安裝為自動 hook，也不接收或證明使用者授權。選用的 Codex execpolicy rules 只對破壞性 Git 操作要求 prompt；installer 不自動安裝該 rules 檔。Claude 則由 installer 把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，讓平台自己跳出確認；非破壞性指令只需使用者在對話中同意，平台不再另外詢問。
+自動 hook 提供 locale 與 memory context、session 結束時的資源清理，以及 Claude 的兩個一次性提醒（未結案 task、未開 task 卻累計修改多個檔案）；這些都只注入 context，不阻擋操作。平台模板不註冊 `PreToolUse` Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的行為規則管理，只有使用者明確授權才可執行受限操作，agent attestation 或平台放行不能代替使用者授權。Claude 另由 installer 把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，讓平台自己跳出確認；非破壞性指令只需使用者在對話中同意，平台不再另外詢問。
 
 Session 清理 hook 與 context 注入分開。Codex 的 `SessionEnd` 清除該 session 的紀錄與 framework 標記，保留共用 app server 的程序與暫存檔。Claude 與 Antigravity 依各自的 session 事件及資源範圍清理，詳見 [platform hooks](modules/platform-hooks.md)。
 
@@ -163,7 +157,7 @@ non_goals:      本次明確不順便處理的項目
 
 新增或擴充 subsystem（例如新的 orchestration protocol、新 CLI command、新固定 hook）前，先確認它是在擴充 [Contract owner](#contract-owner) 已列出的既有 authority，還是在建立第二個 authority；後者預設不允許，除非該 subsystem本身就是該 responsibility 的唯一 owner。
 
-可選流程只能掛在既有 lifecycle 的插入點（例如 exploration、orchestration、review 都是 optional，完成後由 coordinator 執行內含 gate 的 close-task；失敗時才用 task-gate 診斷），不得自建平行的 init／gate／close。新 CLI command 需說明既有 command 為何無法擴充，避免同樣資料多一種輸出格式時仍新增一個 command，增加 agent 的判斷成本。
+可選流程只能掛在既有 lifecycle 的插入點（例如 exploration 與 review 都是依分類選入，完成後由 coordinator 執行內含 gate 的 `close-task`；未通過時 `close-task` 直接回傳缺口與 `next`），不得自建平行的 init／gate／close。新 CLI command 需說明既有 command 為何無法擴充，避免同樣資料多一種輸出格式時仍新增一個 command，增加 agent 的判斷成本。
 
 新增預設每個 task 都執行的固定成本（fixed hook、固定 step）時，需同時指出它取代了哪個既有步驟。
 

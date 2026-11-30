@@ -46,7 +46,7 @@ feedback only, with one Reviewer for the whole task; once the delivery is stable
 
 ## Finalization
 
-Runs once, after source and tests are stable:
+Runs once, after source, tests, and any repo-file updates from root-cause or learn are stable:
 
 1. Check each project doc covering the delivered paths per section 2 of
    [project-docs](../project-docs/SKILL.md): update the ones whose recorded facts no longer hold and

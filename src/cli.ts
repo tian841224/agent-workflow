@@ -12,17 +12,10 @@ const TASK_TARGET_OPTIONS = ["task-path", "task"];
 export const commandOptions: Record<string, string[]> = {
   install: INSTALL_OPTIONS, repair: INSTALL_OPTIONS, verify: INSTALL_OPTIONS, uninstall: INSTALL_OPTIONS,
   "migrate-state": ["state-root", "dry-run"],
-  "git-guard": ["platform", "event", "state-root"],
-  "locale-context": ["platform", "state-root"],
-  "session-start": ["platform", "state-root"],
-  "session-cleanup": ["platform", "state-root"],
   "memory-context": ["platform", "state-root", "query", "cwd", "auto", "event"],
-  "execution-packet": [...TASK_TARGET_OPTIONS, "repo-root"],
-  skill: ["action", "name", "from", "source", "source-type", "skill-path", "root"],
   "task-init": [...TASK_TARGET_OPTIONS, "actor", "state-root", "repo-root", "adopt-current-diff", "paths", "confirmed-by", "as-user"],
   "task-write": [...TASK_TARGET_OPTIONS, "state-root", "repo-root", "adopt-current-diff"],
   reclassify: [...TASK_TARGET_OPTIONS, "confirmed-by-user", "reason", "actor", "state-root", "repo-root"],
-  "task-gate": [...TASK_TARGET_OPTIONS, "repo-root"],
   "task-report": [...TASK_TARGET_OPTIONS, "repo-root"],
   "close-task": [...TASK_TARGET_OPTIONS, "actor", "confirmed-by-user", "repo-root"],
   pause: ["task", "actor"], block: ["task", "actor"], resume: ["task", "actor"], supersede: ["task", "actor"],
@@ -38,10 +31,6 @@ export const commandOptions: Record<string, string[]> = {
   "project-resolver": ["path", "state-root"],
   "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "task-path"],
   "pre-review": ["path", ...TASK_TARGET_OPTIONS],
-  orchestrate: ["action", "id", "protocol", "state-root", "plan-path", "repo-root", "parent-task-path", "worker-id", "run-id", "platform", "workspace", "result-path", "reason"],
-  "worker-check": ["assignment-path", "cwd"],
-  "worker-exec": ["assignment-path", "cwd", "acceptance"],
-  "worktree-fingerprint": ["path", "base", "paths"],
   "contract-lint": ["root"],
   "policy-matrix": ["policy-path", "mode", "task-type"]
 };
@@ -115,21 +104,6 @@ async function main(): Promise<void> {
   else if (command === "verify") process.exitCode = await (await import("./installer.js")).install(installOptions("Verify"));
   else if (command === "uninstall") process.exitCode = await (await import("./installer.js")).install(installOptions("Uninstall"));
   else if (command === "migrate-state") { process.stdout.write(`${JSON.stringify((await import("./installer.js")).migrateState(option(parsed.values, "state-root", stateRoot()), flag(parsed.values, "dry-run")))}\n`); }
-  else if (command === "git-guard") {
-    let payload = {}; try { payload = stdinJson(); } catch { payload = {}; }
-    const platform = option(parsed.values, "platform", "Codex");
-    const event = option(parsed.values, "event", "PreToolUse");
-    (await import("./hooks.js")).runGuard(platform, event, payload);
-  }
-  else if (command === "locale-context") {
-    let payload = {}; try { payload = stdinJson(); } catch { payload = {}; }
-    (await import("./locale-hooks.js")).runLocaleContext(payload, option(parsed.values, "state-root", stateRoot()), option(parsed.values, "platform", "Claude"));
-  }
-  else if (command === "session-start" || command === "session-cleanup") {
-    let payload = {}; try { payload = stdinJson(); } catch { payload = {}; }
-    const sessionCleanup = await import("./session-cleanup.js");
-    (command === "session-start" ? sessionCleanup.runSessionStart : sessionCleanup.runSessionCleanup)(payload, option(parsed.values, "state-root", stateRoot()), option(parsed.values, "platform", "Claude"));
-  }
   else if (command === "memory-context") {
     const platform = option(parsed.values, "platform", "Codex");
     const requestedEvent = option(parsed.values, "event");
@@ -159,13 +133,7 @@ async function main(): Promise<void> {
     );
   }
   else if (command === "knowledge") process.exitCode = (await import("./knowledge.js")).knowledge(option(parsed.values, "action", "Search"), parsed.values);
-  else if (command === "orchestrate") process.exitCode = (await import("./orchestration/protocol.js")).orchestrate(parsed.values);
-  else if (command === "worker-check") process.exitCode = (await import("./orchestration/protocol.js")).workerCheck(parsed.values);
-  else if (command === "worker-exec") process.exitCode = (await import("./orchestration/protocol.js")).workerExec(parsed.values, trailing);
-  else if (command === "execution-packet") process.exitCode = (await import("./execution/index.js")).executionPacketCommand(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "repo-root", process.cwd()));
-  else if (command === "skill") process.exitCode = (await import("./skills.js")).skillCommand(option(parsed.values, "action", "List"), option(parsed.values, "name"), option(parsed.values, "from"), option(parsed.values, "source"), option(parsed.values, "source-type"), option(parsed.values, "skill-path"), option(parsed.values, "root"));
   else if (command === "project-resolver") process.exitCode = (await import("./misc.js")).projectResolver(option(parsed.values, "path", parsed.positionals[0] || process.cwd()), option(parsed.values, "state-root", stateRoot()));
-  else if (command === "worktree-fingerprint") process.exitCode = (await import("./misc.js")).fingerprint(option(parsed.values, "path", parsed.positionals[0] || process.cwd()), option(parsed.values, "base"), optionList(parsed.values, "paths"));
   else if (command === "policy-matrix") process.exitCode = (await import("./policy-matrix.js")).policyMatrixCommand(option(parsed.values, "policy-path") || undefined, option(parsed.values, "mode", "digests"), option(parsed.values, "task-type"));
   else if (command === "contract-lint") process.exitCode = (await import("./contract-lint.js")).contractLint(option(parsed.values, "root", parsed.positionals[0] || process.cwd()), commandOptions);
   else if (command === "pre-review") process.exitCode = (await import("./misc.js")).preReview(option(parsed.values, "path", parsed.positionals[0] || process.cwd()), option(parsed.values, "task-path", option(parsed.values, "task")));
@@ -175,7 +143,6 @@ async function main(): Promise<void> {
   else if (command === "project-doc") process.exitCode = (await import("./project-doc.js")).projectDoc(parsed.values);
   else if (command === "task-init") process.exitCode = (await import("./lifecycle/index.js")).taskInit(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"), true, {}, optionList(parsed.values, "paths"), { confirmedBy: option(parsed.values, "confirmed-by"), asUser: flag(parsed.values, "as-user") });
   else if (command === "task-write") process.exitCode = (await import("./lifecycle/index.js")).taskWrite(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"));
-  else if (command === "task-gate") process.exitCode = (await import("./lifecycle/index.js")).taskGate(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "task-report") process.exitCode = (await import("./task-report.js")).taskReport(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "close-task") process.exitCode = (await import("./lifecycle/index.js")).closeTask(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "actor", "cli"), option(parsed.values, "confirmed-by-user"), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "approve-intent") process.exitCode = (await import("./lifecycle/index.js")).approveIntent(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "confirmed-by"), flag(parsed.values, "as-user"));

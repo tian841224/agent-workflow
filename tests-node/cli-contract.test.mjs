@@ -1,3 +1,4 @@
+import { gate as runGate, fingerprint as runFingerprint } from "./source-module.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -35,16 +36,19 @@ test("a repeated multi-value option accumulates instead of keeping only the last
 });
 
 test("a repeated single-value option is an error rather than a silent overwrite", () => {
-  const result = run(["worktree-fingerprint", "--path", process.cwd(), "--base", "HEAD", "--base", "HEAD~1"]);
+  const result = run(["knowledge", "--action", "Search", "--query", "a", "--query", "b", "--state-root", join(tmpdir(), `agent-workflow-dup-${process.pid}`)]);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /duplicate option --base/);
+  assert.match(result.stderr, /duplicate option --query/);
 });
 
 test("comma form and repeated form of a multi-value option are equivalent", () => {
-  const repeated = JSON.parse(run(["worktree-fingerprint", "--path", process.cwd(), "--base", "HEAD", "--paths", "src", "--paths", "schemas"]).stdout);
-  const comma = JSON.parse(run(["worktree-fingerprint", "--path", process.cwd(), "--base", "HEAD", "--paths", "src,schemas"]).stdout);
-  assert.deepEqual(repeated.reviewed_paths, comma.reviewed_paths);
-  assert.equal(repeated.reviewed_diff_sha256, comma.reviewed_diff_sha256);
+  const capture = (label, tags) => {
+    const state = join(tmpdir(), `agent-workflow-multi-${label}-${process.pid}-${Date.now()}`);
+    const result = run(["learn", "--action", "Capture", "--scope", "Global", "--approved-by-user", "--kind", "pitfall", "--topic", "multi-value", "--content", "same content", "--state-root", state, ...tags]);
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(JSON.parse(result.stdout).path, "utf8").match(/^tags:.*$/m)?.[0];
+  };
+  assert.equal(capture("repeated", ["--tags", "alpha", "--tags", "beta"]), capture("comma", ["--tags", "alpha,beta"]));
 });
 
 test("task-init output matches its declared shape in cli-output.schema.json", () => {
@@ -56,22 +60,6 @@ test("task-init output matches its declared shape in cli-output.schema.json", ()
   const validate = validatorFor("task-init");
   assert.ok(validate(body), JSON.stringify(validate.errors));
   assert.equal(body.plan.exploration_profile, "expanded");
-});
-
-test("execution-packet output matches its declared shape in cli-output.schema.json", () => {
-  const root = join(tmpdir(), `agent-workflow-output-packet-${process.pid}-${Date.now()}`);
-  const task = join(root, "20260101-000000-output-packet");
-  mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Packet shape\n\n## Goal\n\nVerify execution packet output.\n\n## Scope\n\nNo source change.\n\n## Completion criteria\n\n- [ ] output validates\n");
-  const init = run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) });
-  assert.equal(init.status, 0, init.stderr);
-  const initBody = JSON.parse(init.stdout);
-  assert.ok(initBody.plan && Array.isArray(initBody.procedures), init.stdout);
-  const result = run(["execution-packet", "--task-path", task]);
-  assert.equal(result.status, 0, result.stderr);
-  const validate = validatorFor("execution-packet");
-  assert.ok(validate(JSON.parse(result.stdout)), JSON.stringify(validate.errors));
-  assert.equal(JSON.parse(result.stdout).workflow.exploration_profile, "focused");
 });
 
 test("task-report renders intent, compiled plan, project docs, evidence, and gate status without writing", () => {
@@ -125,7 +113,7 @@ test("review-record rejects a workspace that changed after the pre-review finger
   writeFileSync(join(repo, "f.txt"), "two");
   const opened = JSON.parse(run(["pre-review", "--path", repo]).stdout);
   assert.equal(opened.valid, true);
-  assert.equal(opened.workspace_sha256, JSON.parse(run(["worktree-fingerprint", "--path", repo]).stdout).workspace_sha256);
+  assert.equal(opened.workspace_sha256, JSON.parse(runFingerprint(["--path", repo]).stdout).workspace_sha256);
   const preReview = opened.workspace_sha256;
   writeFileSync(join(repo, "f.txt"), "three");
   const stale = run(["review-record", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "pass", "--summary", "reviewed tree", "--expected-workspace-sha256", preReview]);
@@ -159,7 +147,7 @@ test("a required reviewer on a non-code managed task can be recorded and clears 
   const recorded = JSON.parse(readFileSync(join(task, "task.json"), "utf8")).evidence.at(-1);
   assert.equal(recorded.reviewed_base, head);
   assert.deepEqual(recorded.reviewed_paths, ["config.json"]);
-  const gated = JSON.parse(run(["task-gate", "--task-path", task, "--repo-root", repo]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", task, "--repo-root", repo]).stdout);
   assert.ok(!gated.errors.some((error) => error.includes("role.reviewer")), gated.errors.join("; "));
 });
 
@@ -277,7 +265,7 @@ test("project-doc Remember output matches its declared shape", () => {
   assert.ok(validate(JSON.parse(result.stdout)), JSON.stringify(validate.errors));
 });
 
-test("task-gate and contract-lint output match their declared shapes", () => {
+test("a failed close-task and contract-lint output match their declared shapes", () => {
   const root = join(tmpdir(), `agent-workflow-output-gate-${process.pid}-${Date.now()}`);
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
@@ -289,17 +277,14 @@ test("task-gate and contract-lint output match their declared shapes", () => {
     lifecycle: { status: "in_progress", transitions: [{ at: "2026-01-01T00:00:00.000Z", action: "create", from: "new", to: "in_progress", actor: "test" }] },
     evidence: [], waivers: []
   }));
-  const gateValidator = validatorFor("task-gate");
-  const gate = JSON.parse(run(["task-gate", "--task-path", join(task, "task.json")]).stdout);
-  assert.ok(gateValidator(gate), JSON.stringify(gateValidator.errors));
+  const closeValidator = validatorFor("close-task");
+  const closed = JSON.parse(run(["close-task", "--task-path", join(task, "task.json")]).stdout);
+  assert.ok(closeValidator(closed), JSON.stringify(closeValidator.errors));
   const lintValidator = validatorFor("contract-lint");
   const lint = JSON.parse(run(["contract-lint", "--root", lintFixture(["placeholder"])]).stdout);
   assert.ok(lintValidator(lint), JSON.stringify(lintValidator.errors));
 });
 
-// `next` duplicated task-gate's own evaluation as a second "what's blocking" view with no active
-// workflow caller; task-gate already returns the full errors list, and a failed close-task is the
-// one place that view is needed.
 test("the retired next command is not a recognized CLI command", () => {
   const root = join(tmpdir(), `agent-workflow-output-next-retired-${process.pid}-${Date.now()}`);
   mkdirSync(root, { recursive: true });
@@ -311,7 +296,7 @@ test("the retired next command is not a recognized CLI command", () => {
 test("contract-lint rejects a documented option the named command does not accept", () => {
   const root = lintFixture([
     "```text",
-    "agent-workflow task-gate --task-path <path> --nonexistent-flag",
+    "agent-workflow task-report --task-path <path> --nonexistent-flag",
     "```"
   ]);
   const findings = JSON.parse(run(["contract-lint", "--root", root]).stdout).findings;
@@ -326,7 +311,7 @@ test("contract-lint rejects a contract term and a step id that nothing defines",
 });
 
 test("contract-lint accepts a real field, capability, step id and option", () => {
-  const root = lintFixture(["`impact_scope` and `plan_revision` drive `execution_path_review` step EP4; run `agent-workflow task-gate --repo-root <repo>`."]);
+  const root = lintFixture(["`impact_scope` and `plan_revision` drive `execution_path_review` step EP4; run `agent-workflow task-report --repo-root <repo>`."]);
   assert.deepEqual(JSON.parse(run(["contract-lint", "--root", root]).stdout).findings, []);
 });
 

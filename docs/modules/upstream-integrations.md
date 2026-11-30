@@ -76,7 +76,7 @@ covers:
 5. 在 `tests-node/installer.test.mjs` 補一個 dry-run 測試，斷言關鍵指令；在 README 的選用整合一句補上名稱。
 6. 需要固定版本時，把 `ref` 改成 tag。
 
-不做的事：不把上游檔案複製進 `.agents/skills`，不加進 `managed-manifest.json`，不寫入 `skills-lock.json`。
+不做的事：不把上游檔案複製進 `.agents/skills`，不加進 `managed-manifest.json`。
 
 ## Shared state
 

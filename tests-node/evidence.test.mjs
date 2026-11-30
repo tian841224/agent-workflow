@@ -1,3 +1,4 @@
+import { gate as runGate, fingerprint as runFingerprint, sourceModule } from "./source-module.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -5,7 +6,6 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile } from "./policy-compiler.mjs";
-import { sourceModule } from "./source-module.mjs";
 
 const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8" });
 const vcs = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
@@ -30,67 +30,6 @@ function validTask(overrides = {}) {
   };
 }
 
-test("a delivery reaching outside file_ownership is an ownership violation, not something review may ignore", () => {
-  const root = join(tmpdir(), `agent-workflow-ownership-${process.pid}-${Date.now()}`);
-  const repo = join(root, "repo");
-  mkdirSync(repo, { recursive: true });
-  vcs(repo, ["init", "-q"]);
-  vcs(repo, ["config", "user.email", "t@e.com"]);
-  vcs(repo, ["config", "user.name", "t"]);
-  mkdirSync(join(repo, "src", "payment"), { recursive: true });
-  mkdirSync(join(repo, "src", "shared"), { recursive: true });
-  writeFileSync(join(repo, "src", "payment", "service.ts"), "one");
-  writeFileSync(join(repo, "src", "shared", "money.ts"), "one");
-  vcs(repo, ["add", "."]);
-  vcs(repo, ["commit", "-q", "-m", "init"]);
-  const head = vcs(repo, ["rev-parse", "HEAD"]).stdout.trim();
-  const task = join(root, "state", "task");
-  mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Ownership\n\n## Goal\n\nVerify the ownership boundary is enforced.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
-  const path = join(task, "task.json");
-  // managed_change: false keeps the gate focused on ownership — a managed task additionally owes
-  // baseline_validation evidence and a decidable classification for every selected step.
-  const state = validTask({ managed_change: false, workflow_request: [], impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", task_type: "fix", file_ownership: ["src/payment/"], base_commit: head, project_docs: { not_warranted: [{ path: "src/payment/service.ts", reason: "fixture" }] } });
-  writeFileSync(path, JSON.stringify(state));
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
-  writeFileSync(join(repo, "src", "payment", "service.ts"), "two");
-  assert.equal(gate().valid, true, JSON.stringify(gate().errors));
-  writeFileSync(join(repo, "src", "shared", "money.ts"), "two");
-  const violated = gate();
-  assert.equal(violated.valid, false);
-  assert.ok(violated.errors.some((error) => /ownership violation.*src\/shared\/money\.ts/.test(error)), violated.errors.join("; "));
-});
-
-test("a renamed or deleted path counts as delivered even though it is no longer on disk", () => {
-  const root = join(tmpdir(), `agent-workflow-rename-delete-${process.pid}-${Date.now()}`);
-  const repo = join(root, "repo");
-  mkdirSync(repo, { recursive: true });
-  vcs(repo, ["init", "-q"]);
-  vcs(repo, ["config", "user.email", "t@e.com"]);
-  vcs(repo, ["config", "user.name", "t"]);
-  mkdirSync(join(repo, "owned"), { recursive: true });
-  writeFileSync(join(repo, "owned", "keep.ts"), "one");
-  writeFileSync(join(repo, "moved.ts"), "one");
-  writeFileSync(join(repo, "removed.ts"), "one");
-  vcs(repo, ["add", "."]);
-  vcs(repo, ["commit", "-q", "-m", "init"]);
-  const head = vcs(repo, ["rev-parse", "HEAD"]).stdout.trim();
-  const task = join(root, "state", "task");
-  mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Rename\n\n## Goal\n\nVerify renames and deletes are delivered paths.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
-  const path = join(task, "task.json");
-  writeFileSync(path, JSON.stringify(validTask({ workflow_request: [], impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", task_type: "refactor", file_ownership: ["owned/"], base_commit: head })));
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
-  vcs(repo, ["mv", "moved.ts", join("owned", "moved.ts")]);
-  const renamed = gate();
-  // The rename's source side sits outside owned/, so it has to surface even though the file is gone.
-  assert.ok(renamed.errors.some((error) => /ownership violation.*moved\.ts/.test(error)), renamed.errors.join("; "));
-  vcs(repo, ["checkout", "--", "."]);
-  vcs(repo, ["rm", "-q", "removed.ts"]);
-  const deleted = gate();
-  assert.ok(deleted.errors.some((error) => /ownership violation.*removed\.ts/.test(error)), deleted.errors.join("; "));
-});
-
 test("role evidence survives a commit of the reviewed work and goes stale when the reviewed diff changes", () => {
   const root = join(tmpdir(), `agent-workflow-role-freshness-${process.pid}-${Date.now()}`);
   const repo = join(root, "repo");
@@ -112,7 +51,7 @@ test("role evidence survives a commit of the reviewed work and goes stale when t
   // so the only thing left to go stale is role.reviewer.
   const classification = { managed_change: true, workflow_request: ["reviewer"], impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", task_type: "fix", base_commit: head, project_docs: { not_warranted: [{ path: "reviewed.txt", reason: "fixture" }, { path: "unrelated.txt", reason: "fixture" }] } };
   const reviewedPaths = "reviewed.txt,unrelated.txt";
-  const scopedDigest = () => JSON.parse(run(["worktree-fingerprint", "--path", repo, "--base", head, "--paths", reviewedPaths]).stdout).reviewed_diff_sha256;
+  const scopedDigest = () => JSON.parse(runFingerprint(["--path", repo, "--base", head, "--paths", reviewedPaths]).stdout).reviewed_diff_sha256;
   writeFileSync(path, JSON.stringify(validTask(classification)));
   const planHash = compile(validTask(classification)).plan_hash;
   const intentHash = JSON.parse(run(["approve-intent", "--task-path", path, "--confirmed-by", "test"]).stdout).intent_hash;
@@ -122,7 +61,7 @@ test("role evidence survives a commit of the reviewed work and goes stale when t
   ];
   const waiver = { at: "2026-01-01T00:00:00.000Z", actor: "test", confirmed_by_user: "test", requirement_id: "acceptance.AC1", plan_hash: planHash, plan_revision: 1, intent_hash: intentHash };
   writeFileSync(path, JSON.stringify(validTask({ ...classification, evidence, waivers: [waiver] })));
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
+  const gate = () => JSON.parse(runGate(["--task-path", path, "--repo-root", repo]).stdout);
   assert.equal(gate().valid, true, JSON.stringify(gate().errors));
   // Committing the reviewed work leaves the tree identical to what was reviewed. A HEAD-based
   // workspace fingerprint invalidated on the commit itself; a reviewed_base digest does not.
@@ -156,12 +95,12 @@ test("role evidence that skips a delivered path is rejected even when its own di
   const planHash = compile(validTask(classification)).plan_hash;
   const intentHash = JSON.parse(run(["approve-intent", "--task-path", path, "--confirmed-by", "test"]).stdout).intent_hash;
   writeFileSync(join(repo, "skipped.txt"), "two");
-  const digest = JSON.parse(run(["worktree-fingerprint", "--path", repo, "--base", head, "--paths", "reviewed.txt"]).stdout).reviewed_diff_sha256;
+  const digest = JSON.parse(runFingerprint(["--path", repo, "--base", head, "--paths", "reviewed.txt"]).stdout).reviewed_diff_sha256;
   writeFileSync(path, JSON.stringify(validTask({
     ...classification,
     evidence: [{ kind: "role", id: "role.reviewer", result: "pass", at: "2026-01-01T00:00:00.000Z", plan_hash: planHash, intent_hash: intentHash, plan_revision: 1, reviewed_base: head, reviewed_paths: ["reviewed.txt"], reviewed_diff_sha256: digest, delivery_hash: "0".repeat(64) }]
   })));
-  const gated = JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", path, "--repo-root", repo]).stdout);
   assert.equal(gated.valid, false);
   assert.ok(gated.errors.some((error) => /does not cover every changed path.*skipped\.txt/.test(error)), gated.errors.join("; "));
 });
@@ -184,10 +123,10 @@ test("a later failing role evidence entry overrides an earlier passing one for t
   const classification = { workflow_request: ["reviewer"], impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", task_type: "fix" };
   writeFileSync(path, JSON.stringify(validTask(classification)));
   const planHash = compile(validTask(classification)).plan_hash;
-  const digest = JSON.parse(run(["worktree-fingerprint", "--path", repo, "--base", head, "--paths", "reviewed.txt"]).stdout).reviewed_diff_sha256;
+  const digest = JSON.parse(runFingerprint(["--path", repo, "--base", head, "--paths", "reviewed.txt"]).stdout).reviewed_diff_sha256;
   const role = (result, at) => ({ kind: "role", id: "role.reviewer", result, at, plan_hash: planHash, intent_hash: "1".repeat(64), plan_revision: 1, reviewed_base: head, reviewed_paths: ["reviewed.txt"], reviewed_diff_sha256: digest, delivery_hash: "0".repeat(64) });
   writeFileSync(path, JSON.stringify(validTask({ ...classification, evidence: [role("pass", "2026-01-01T00:00:00.000Z"), role("fail", "2026-01-02T00:00:00.000Z")] })));
-  const gated = JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", path, "--repo-root", repo]).stdout);
   assert.ok(gated.errors.some((error) => error.includes("role.reviewer")), gated.errors.join("; "));
 });
 
@@ -210,7 +149,7 @@ test("runtime evidence becomes stale when the delivered worktree changes after v
   // The code task always draws the reviewer; waive it so the acceptance run is the only gate item.
   const waived = run(["waive", "--task", path, "--confirmed-by-user", "user said skip reviewer", "--requirement-id", "role.reviewer"]);
   assert.equal(waived.status, 0, waived.stderr);
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
+  const gate = () => JSON.parse(runGate(["--task-path", path, "--repo-root", repo]).stdout);
   assert.equal(gate().valid, true, JSON.stringify(gate().errors));
   writeFileSync(join(repo, "tracked.txt"), "three");
   const stale = gate();
@@ -235,7 +174,7 @@ test("a code task cannot close while a doc covering its delivery is neither upda
   writeFileSync(join(task, "task.md"), "# Doc gate\n\n## Goal\n\nVerify covering docs are settled.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
   const fresh = () => writeFileSync(path, JSON.stringify(validTask({ task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", workflow_request: [], base_commit: head })));
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
+  const gate = () => JSON.parse(runGate(["--task-path", path, "--repo-root", repo]).stdout);
   const docErrors = (result) => result.errors.filter((error) => /project doc covers delivered paths/.test(error));
   fresh();
   writeFileSync(join(repo, "src", "auth", "login.ts"), "two");
@@ -272,7 +211,7 @@ test("a code task cannot close while a delivered path has no covering doc and no
   writeFileSync(join(task, "task.md"), "# Doc gap\n\n## Goal\n\nVerify uncovered paths are settled.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
   const fresh = () => writeFileSync(path, JSON.stringify(validTask({ task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", workflow_request: [], base_commit: head })));
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", path, "--repo-root", repo]).stdout);
+  const gate = () => JSON.parse(runGate(["--task-path", path, "--repo-root", repo]).stdout);
   const gapErrors = (result) => result.errors.filter((error) => /delivered path has no project doc/.test(error));
   const write = (patch) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-write", "--task-path", path, "--repo-root", repo], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(patch) });
   fresh();
@@ -366,7 +305,7 @@ test("task-gate rejects a task.json whose evidence entry does not match any evid
   writeFileSync(join(task, "task.md"), "# Shape\n\n## Goal\n\nVerify a malformed evidence entry fails schema at gate time.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
   writeFileSync(path, JSON.stringify(validTask({ evidence: [{ kind: "role", id: "role.reviewer", verified: true }] })));
-  const gated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.equal(gated.valid, false);
   assert.ok(gated.errors.some((error) => /task\.json/.test(error)), gated.errors.join("; "));
 });
@@ -392,7 +331,7 @@ test("task-gate blocks on an incomplete classification and names the missing fie
   writeFileSync(join(task, "task.md"), "# Incomplete\n\n## Goal\n\nVerify the gate reports incomplete classification.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
   writeFileSync(path, JSON.stringify(validTask({ task_type: "fix", impact_effect: "local_behavior", impact_confidence: "high" })));
-  const gated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const gated = JSON.parse(runGate(["--task-path", path]).stdout);
   assert.equal(gated.valid, false);
   assert.ok(gated.errors.some((error) => /classification is incomplete.*impact_scope/.test(error)), gated.errors.join("; "));
 });
@@ -440,7 +379,7 @@ test("task-path accepts task.md, gate output carries only the plan identity, and
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Compact\n\n## Goal\n\nVerify compact outputs.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   writeFileSync(join(task, "task.json"), JSON.stringify(validTask({ workflow_request: [], impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "medium", task_type: "fix", code_change: false })));
-  const gate = JSON.parse(run(["task-gate", "--task-path", join(task, "task.md")]).stdout);
+  const gate = JSON.parse(runGate(["--task-path", join(task, "task.md")]).stdout);
   assert.equal(gate.valid, false);
   assert.ok(gate.errors.some((error) => /baseline_validation\.BV2/.test(error)), gate.errors.join("; "));
   assert.deepEqual(Object.keys(gate.compiled).sort(), ["exploration_profile", "plan_hash", "policy_version"]);

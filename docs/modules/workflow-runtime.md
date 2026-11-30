@@ -7,10 +7,9 @@ covers:
   - src/project-doc.ts
   - src/task-context.ts
   - src/task-report.ts
-  - src/orchestration/
+  - src/execution/
   - scripts/run-tests.mjs
   - schemas/task.schema.json
-  - schemas/orchestration.schema.json
   - schemas/workflow-policy.json
   - schemas/cli-output.schema.json
 ---
@@ -37,14 +36,10 @@ Managed development follows the Plan mode and user specification approval proced
 
 Subagent decisions follow the `Subagent` section of [AGENTS.md](../../AGENTS.md). When it dispatches,
 the coordinator uses available platform subagent tools and assigns goals, file scopes and acceptance directly.
-Isolation and worker count are task-specific; the normal workflow requires no orchestration CLI or
-packet. After integration, the parent executes all acceptance cases and proofs before the task-level
+Isolation and worker count are task-specific. After integration, the parent executes all acceptance cases and proofs before the task-level
 Reviewer. Review timing is owned by [workflow review procedure](../../.agents/skills/workflow/review.md).
 
-The Protocol 3 runtime and packet interface are opt-in. Their snapshots, detached worktrees,
-receipts and integration actions apply only when explicitly using that interface.
-
-`task-init`、`task-write` 與 `execution-packet` 共用 procedure resolver；在本 repo checkout 執行時回傳 `.agents/skills/...` 相對路徑，已安裝的 runtime 回傳 home 目錄下 `.agents/skills/...` 的絕對路徑，讓其他專案也解析得到；只有已宣告 coordinator role 的 task 加入相容的 coordinator 指引。focused task 另取得 selected capability 的文件，expanded 或 coordinator task 才加入對應的探索與角色文件。一次 `task-gate` evaluation 對同一個 repository snapshot 只建立一份 delivery snapshot，所有 execution evidence 共用它做 freshness 檢查。
+`task-init` 與 `task-write` 共用 procedure resolver；在本 repo checkout 執行時回傳 `.agents/skills/...` 相對路徑，已安裝的 runtime 回傳 home 目錄下 `.agents/skills/...` 的絕對路徑，讓其他專案也解析得到（未安裝的選裝技能會回退至預設 `evidence.md`）。focused task 取得 selected capability 的文件，expanded task 另加入對應的探索文件，`doc_gap` 成立時加入 `project-docs`。一次 gate evaluation 對同一個 repository snapshot 只建立一份 delivery snapshot，所有 execution evidence 共用它做 freshness 檢查。
 
 `pre-review > reviewer > review-record`：`pre-review` 一次回傳 `git diff --check` 結果與該工作樹的 `workspace_sha256`；帶 `--task-path` 時另外回傳這一輪的 review brief（第一輪是完整 delivery，之後只有上一輪之後內容有變動的路徑，並附上一輪的結論、驗收案例與 checklist；每一輪都另外帶 `anchors`，內容是 task.md `## Review anchors` 的清單項目，沒有該章節時是空陣列）。`review-record` 可接受這個 transient `--expected-workspace-sha256`；若工作樹已變更就拒絕寫入，review 欄位與每個路徑的 digest 仍由 runtime 依目前 diff 計算。
 

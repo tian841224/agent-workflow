@@ -1,14 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { JsonObject, output, projectIdentity } from "../core.js";
+import { JsonObject, projectIdentity } from "../core.js";
 import { acceptanceCases, acceptanceErrors, acceptanceRequired, AcceptanceCase, intentHash } from "../intent.js";
 import { uncoveredPaths, unsettledDocs } from "../project-doc.js";
 import { compilePlanForTaskPath, CompiledWorkflowPlan } from "../workflow-policy.js";
 import { DeliveryObservation, deliverySnapshot, evidenceValidityErrors, latestEvidence } from "./evidence.js";
 import { NextAction, nextActions } from "./next.js";
-import { ownershipErrors } from "./ownership.js";
 import { freezeRequired, schemaErrors } from "./task-schema.js";
-import { lifecycleOf, RUNNING_STATUSES, task, taskPath } from "./task-store.js";
+import { lifecycleOf, RUNNING_STATUSES } from "./task-store.js";
 
 // What still has to happen before close, in a shape `next` can turn into commands. Errors keep the
 // full human-readable reasons; missing only names the actionable items.
@@ -53,6 +52,7 @@ export function evaluateTaskGate(state: JsonObject, path: string, repoRootValue:
     if (!approval || Array.isArray(approval) || typeof approval !== "object") { errors.push("intent_approval is required for a freeze-required risk flag but is missing"); missing.push({ kind: "approval" }); }
     else if (!liveIntentHash) errors.push("intent_approval cannot be verified: sibling task.md is missing or has no valid intent");
     else if (String((approval as JsonObject).intent_hash || "") !== liveIntentHash) { errors.push("intent_approval.intent_hash is stale: Goal/Scope/Completion criteria changed since approval"); missing.push({ kind: "approval" }); }
+    else if (String((approval as JsonObject).source || "") !== "user") { errors.push("intent_approval requires user confirmation (--as-user) for a freeze-required risk flag; current source is cli-attestation"); missing.push({ kind: "approval" }); }
   }
   const waivers = (Array.isArray(state.waivers) ? state.waivers : []).filter((item): item is JsonObject => !!item && !Array.isArray(item) && typeof item === "object");
   let compiled: JsonObject = {};
@@ -77,8 +77,6 @@ export function evaluateTaskGate(state: JsonObject, path: string, repoRootValue:
     // plan_hash alone can repeat after a classification round-trip; plan_revision never does, so a
     // waiver has to match both to still apply.
     const waived = new Set(waivers.filter((item) => item.confirmed_by_user && String(item.plan_hash || "") === plan!.plan_hash && Number(item.plan_revision || 0) === Number(state.plan_revision || 0) && String(item.intent_hash || "") === liveIntentHash).map((item) => String(item.requirement_id || "")));
-    const ownershipSnapshot = Array.isArray(state.file_ownership) && state.file_ownership.length ? ensureLiveDelivery().snapshot : undefined;
-    errors.push(...ownershipErrors(state, repoRoot, evidence, ownershipSnapshot?.paths));
     // Only a code task has a base_commit, so only its delivery is scoped to this task's own changes.
     const delivered = state.code_change === true ? ensureLiveDelivery().snapshot : undefined;
     if (delivered) for (const doc of unsettledDocs(repoRoot, delivered.paths, state.project_docs as JsonObject | undefined)) {
@@ -128,13 +126,4 @@ export function evaluateTaskGate(state: JsonObject, path: string, repoRootValue:
 export function nextForState(state: JsonObject, path: string, repoRoot: string): NextAction[] {
   try { return nextActions(path, repoRoot, evaluateTaskGate(state, path, repoRoot)); }
   catch { return []; }
-}
-
-export function taskGate(value: string, repoRoot = process.cwd()): number {
-  try {
-    const path = taskPath(value); const state = task(path);
-    const gate = evaluateTaskGate(state, path, repoRoot);
-    output({ valid: gate.valid, task: path, status: gate.status, compiled: gate.compiled, errors: gate.errors, next: nextActions(path, repoRoot, gate) });
-    return gate.valid ? 0 : 1;
-  } catch (error) { output({ valid: false, errors: [String(error)] }); return 1; }
 }

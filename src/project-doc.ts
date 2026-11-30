@@ -140,9 +140,11 @@ function remember(options: Options): number {
     if (typeof entry.path === "string" && typeof entry.content_sha256 === "string") digestMap.set(entry.path.replaceAll("\\", "/"), entry.content_sha256);
   }
   for (const item of remembered) { read.add(String(item.path)); digestMap.set(String(item.path), String(item.content_sha256)); }
-  const nextProject = {
+  const nextProject: JsonObject = {
     read: [...read].sort(),
-    updated: (Array.isArray(current.updated) ? current.updated : []).map(String).sort(),
+    ...(Array.isArray(current.updated) ? { updated: current.updated.map(String).sort() } : {}),
+    ...(Array.isArray(current.unchanged) ? { unchanged: current.unchanged } : {}),
+    ...(Array.isArray(current.not_warranted) ? { not_warranted: current.not_warranted } : {}),
     digests: [...digestMap.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([path, content_sha256]) => ({ path, content_sha256 }))
   };
   const previous = JSON.stringify(current); const next = JSON.stringify(nextProject);

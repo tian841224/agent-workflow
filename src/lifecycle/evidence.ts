@@ -40,9 +40,7 @@ export function roleFreshnessErrors(item: JsonObject, key: string, repoRoot: str
   try {
     // A digest over a scope the reviewer chose freely proves nothing on its own: pointing
     // reviewed_paths at an untouched file yields a constant digest that never goes stale, so the
-    // review has to cover every path this task delivers. Nothing is filtered out by ownership here —
-    // a change outside file_ownership is an ownership violation reported by the gate itself, never a
-    // path the reviewer is allowed to ignore.
+    // review has to cover every path this task delivers.
     const livePaths = liveSnapshot && String(liveSnapshot.base || "") === base ? liveSnapshot.paths : changedPaths(repoRoot, base);
     const uncovered = livePaths.filter((changed) => !covers(paths, changed));
     if (uncovered.length) return [`role evidence does not cover every changed path (${uncovered.slice(0, 3).join(", ")}${uncovered.length > 3 ? `, +${uncovered.length - 3} more` : ""}), re-review required: ${key}`];

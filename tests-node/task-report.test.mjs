@@ -1,3 +1,4 @@
+import { gate as runGate, fingerprint as runFingerprint } from "./source-module.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -37,7 +38,7 @@ function fixture() {
     assert.equal(readFileSync(join(task, "task.json"), "utf8"), before);
     return result.stdout;
   };
-  const gate = () => JSON.parse(run(["task-gate", "--task-path", task]).stdout);
+  const gate = () => JSON.parse(runGate(["--task-path", task, "--repo-root", repo]).stdout);
   return { root, repo, task, run, receipt, report, gate, md };
 }
 
@@ -163,7 +164,7 @@ for (const observation of ["missing", "failed", "old intent"]) {
       };
       syncBuiltinESMExports();
       process.on('exit', () => console.error('DELIVERY_SCANS:' + scans));
-      process.argv = [process.execPath, ${JSON.stringify(cli)}, 'task-gate', '--task-path', ${JSON.stringify(f.task)}, '--repo-root', ${JSON.stringify(f.repo)}];
+      process.argv = [process.execPath, ${JSON.stringify(cli)}, 'close-task', '--task-path', ${JSON.stringify(f.task)}, '--repo-root', ${JSON.stringify(f.repo)}];
       await import(pathToFileURL(${JSON.stringify(cli)}).href);
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: f.repo, encoding: "utf8" });

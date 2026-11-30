@@ -1,3 +1,4 @@
+import { gate, fingerprint } from "./source-module.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,12 +26,12 @@ test("managed_change=true with an incomplete classification fails the gate; mana
   const path = join(task, "task.json");
   const base = { schema_version: 7, id: "20260101-000000-completeness", project_id: "0123456789abcdef", worktree_id: "0123456789abcdef", code_change: false, risk_flags: [], created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", state_revision: 1, plan_revision: 1, lifecycle: { status: "in_progress", transitions: [{ at: "2026-01-01T00:00:00.000Z", action: "create", from: "new", to: "in_progress", actor: "test" }] }, evidence: [], waivers: [], impact_scope: "cross_project" };
   writeFileSync(path, JSON.stringify({ ...base, managed_change: true }));
-  const managedGated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const managedGated = JSON.parse(gate(["--task-path", path]).stdout);
   assert.equal(managedGated.valid, false);
   assert.ok(managedGated.errors.some((error) => /workflow classification is incomplete/.test(error)), managedGated.errors.join("; "));
 
   writeFileSync(path, JSON.stringify({ ...base, managed_change: false }));
-  const unmanagedGated = JSON.parse(run(["task-gate", "--task-path", path]).stdout);
+  const unmanagedGated = JSON.parse(gate(["--task-path", path]).stdout);
   assert.ok(!unmanagedGated.errors.some((error) => /workflow classification is incomplete/.test(error)), unmanagedGated.errors.join("; "));
 });
 

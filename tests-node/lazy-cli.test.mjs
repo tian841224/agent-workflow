@@ -25,8 +25,7 @@ test("help, invalid options and later Antigravity invocations do not initialize 
   for (const [args, payload, expectedStatus] of [
     [["--help"], {}, 0],
     [["task-init", "--unknown-option"], {}, 2],
-    [["memory-context", "--platform", "Antigravity"], { invocationNum: 3 }, 0],
-    [["git-guard", "--platform", "Codex"], { tool_name: "read_file", tool_input: { file_path: "README.md" } }, 0]
+    [["memory-context", "--platform", "Antigravity"], { invocationNum: 3 }, 0]
   ]) {
     const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, "dist/agent-workflow.mjs", ...args], {
       encoding: "utf8", input: JSON.stringify(payload), env: { ...process.env, LAZY_TRACE: trace }

@@ -64,9 +64,7 @@ const TASK_INIT_WRITABLE_FIELDS = new Set([
   "code_change", "managed_change", "task_type",
   "impact_scope", "impact_effect", "impact_confidence", "risk_flags",
   "workflow_facts", "workflow_request", "workflow_decision",
-  "project_docs",
-  "independence", "subtask_role", "parent_task_id", "file_ownership",
-  "delivery_status", "integration_status"
+  "project_docs"
 ]);
 // The runtime records an agent attestation as soon as a task is (or becomes) freeze-required; it
 // adds no trust, only the hash. An existing approval is never refreshed here: a stale hash is
@@ -172,14 +170,14 @@ function downgradeErrors(before: JsonObject, patch: JsonObject): string[] {
   return errors;
 }
 
-const TASK_WRITABLE_FIELDS = new Set(["code_change", "managed_change", "task_type", "impact_scope", "impact_effect", "impact_confidence", "risk_flags", "workflow_facts", "workflow_request", "workflow_decision", "project_docs", "independence"]);
+const TASK_WRITABLE_FIELDS = new Set(["code_change", "managed_change", "task_type", "impact_scope", "impact_effect", "impact_confidence", "risk_flags", "workflow_facts", "workflow_request", "workflow_decision", "project_docs"]);
 const CLASSIFICATION_KEYS = new Set(["code_change", "managed_change", "task_type", "impact_scope", "impact_effect", "impact_confidence", "risk_flags", "workflow_facts", "workflow_request"]);
 export function taskWrite(value: string, patch: JsonObject, stateRootValue?: string, repoRootValue = process.cwd(), adoptCurrentDiff = false, reclassification?: { confirmedByUser: string; reason: string; actor: string }, emitOutput = true, allowProjectDocEvidence = false): number {
   const path = taskPath(value);
   if (!existsSync(path)) { if (emitOutput) output({ valid: false, errors: [`task state is missing: ${path}`] }); return 1; }
   try {
     const disallowed = Object.keys(patch).filter((key) => !TASK_WRITABLE_FIELDS.has(key));
-    if (disallowed.length) throw new Error(`task-write: field(s) are not writable via task-write: ${disallowed.join(", ")} (evidence/intent_approval/lifecycle/base_commit/file_ownership/hashes are runtime-managed — use task-init / approve-intent / evidence-run / review-record / pause / block / resume / supersede / waive / close-task instead)`);
+    if (disallowed.length) throw new Error(`task-write: field(s) are not writable via task-write: ${disallowed.join(", ")} (evidence/intent_approval/lifecycle/base_commit/hashes are runtime-managed — use task-init / approve-intent / evidence-run / review-record / pause / block / resume / supersede / waive / close-task instead)`);
     // Only project-doc Remember may replace read/digest evidence; ordinary task-write merges updated paths.
     if (!allowProjectDocEvidence) assertProjectDocsUpdateOnly(patch, "task-write");
     const before = task(path);
@@ -214,14 +212,23 @@ export function taskWrite(value: string, patch: JsonObject, stateRootValue?: str
           if (key === "project_docs" && !allowProjectDocEvidence && fieldValue && typeof fieldValue === "object" && !Array.isArray(fieldValue)) {
             const existing = current.project_docs && typeof current.project_docs === "object" && !Array.isArray(current.project_docs) ? current.project_docs as JsonObject : {};
             const incoming = fieldValue as JsonObject;
-            // `unchanged` is appended to as the gate's `next` names more docs, so it merges instead of replacing.
+            // `updated` and `unchanged` accumulate across incremental writes so settling one doc never drops an earlier one.
             // A non-array value is passed through so the schema check below rejects it.
+            const updated: JsonObject = !Object.prototype.hasOwnProperty.call(incoming, "updated") ? {}
+              : { updated: Array.isArray(incoming.updated) ? [...new Set([...(Array.isArray(existing.updated) ? existing.updated : []), ...incoming.updated])] : incoming.updated };
             const unchanged: JsonObject = !Object.prototype.hasOwnProperty.call(incoming, "unchanged") ? {}
               : { unchanged: Array.isArray(incoming.unchanged) ? [...new Set([...(Array.isArray(existing.unchanged) ? existing.unchanged : []), ...incoming.unchanged])] : incoming.unchanged };
             // not_warranted merges the same way, keyed by path so a later reason replaces an earlier one.
             const notWarranted: JsonObject = !Object.prototype.hasOwnProperty.call(incoming, "not_warranted") ? {}
               : { not_warranted: Array.isArray(incoming.not_warranted) ? [...new Map([...(Array.isArray(existing.not_warranted) ? existing.not_warranted : []), ...incoming.not_warranted].map((item) => [String((item as JsonObject)?.path), item])).values()] : incoming.not_warranted };
-            current.project_docs = { ...existing, ...(Object.prototype.hasOwnProperty.call(incoming, "updated") ? { updated: incoming.updated } : {}), ...unchanged, ...notWarranted };
+            current.project_docs = { ...existing, ...updated, ...unchanged, ...notWarranted };
+          } else if (key === "workflow_facts" && fieldValue && typeof fieldValue === "object" && !Array.isArray(fieldValue)) {
+            const existing = current.workflow_facts && typeof current.workflow_facts === "object" && !Array.isArray(current.workflow_facts) ? { ...(current.workflow_facts as JsonObject) } : {};
+            for (const [factKey, factValue] of Object.entries(fieldValue as JsonObject)) {
+              if (factValue === null) delete existing[factKey];
+              else existing[factKey] = factValue;
+            }
+            current.workflow_facts = existing;
           } else current[key] = fieldValue;
         }
         // Activation rebinds identity/base_commit here rather than trusting whatever task-init

@@ -1,23 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { changedPaths, diffFingerprint, git, JsonObject, output, projectIdentity, sha256, stateRoot, workspaceFingerprint } from "./core.js";
+import { changedPaths, git, JsonObject, output, projectIdentity, stateRoot, workspaceFingerprint } from "./core.js";
 import { acceptanceCases, reviewAnchors } from "./intent.js";
 import { latestEvidence, pathDigests } from "./lifecycle/evidence.js";
 import { task, taskPath as resolveTaskPath } from "./lifecycle/task-store.js";
 import { compilePlanForTaskPath } from "./workflow-policy.js";
 
 export function projectResolver(path: string, root?: string): number { const identity = projectIdentity(resolve(path)); const state = stateRoot(root); output({ project_id: identity.projectId, root: identity.root, state_root: state, task_root: join(state, "projects", identity.projectId, "tasks") }); return 0; }
-// With --base/--paths this also emits the reviewed_diff_sha256 a role evidence entry records, so the
-// value the gate recomputes and the value a reviewer writes down come from one implementation.
-export function fingerprint(path: string, base = "", paths: string[] = []): number {
-  const workspace = resolve(path); const head = git(workspace, ["rev-parse", "HEAD"]); const status = git(workspace, ["status", "--porcelain=v1"]);
-  const reviewedBase = base || (head.status === 0 ? head.stdout.trim() : "");
-  output({
-    workspace, head: head.status === 0 ? head.stdout.trim() : "", dirty_sha256: sha256(status.stdout), workspace_sha256: workspaceFingerprint(workspace),
-    ...(paths.length ? { reviewed_base: reviewedBase, reviewed_paths: paths, reviewed_diff_sha256: diffFingerprint(workspace, reviewedBase, paths) } : {})
-  });
-  return 0;
-}
 
 // The reviewer's brief for this round. Round 1 covers the whole delivery; a later round covers only
 // the paths whose content changed since the previous review, plus that review's findings, so a fix

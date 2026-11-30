@@ -7,8 +7,8 @@ import { DEFAULT_PROCEDURE, PROCEDURE_POINTERS, PROFILE_PROCEDURES } from "./exe
 // current contract is shaped like them any more. Each entry says what replaced it so the finding is
 // actionable without opening the git history.
 const RETIRED: { pattern: RegExp; replacement: string }[] = [
-  { pattern: /\borchestrate\.py\b/, replacement: "agent-workflow orchestrate" },
-  { pattern: /\bsplit-plan(?:\.py)?\b/, replacement: "orchestrate --protocol 3 --action Assess" },
+  { pattern: /\borchestrate\.py\b/, replacement: "platform native subagents" },
+  { pattern: /\bsplit-plan(?:\.py)?\b/, replacement: "platform native subagents" },
   { pattern: /\bpre-review\.py\b/, replacement: "agent-workflow pre-review" },
   { pattern: /\bclose-task\.py\b/, replacement: "agent-workflow close-task" },
   { pattern: /\bknowledge\.py\b/, replacement: "agent-workflow knowledge" },
@@ -21,7 +21,7 @@ const RETIRED: { pattern: RegExp; replacement: string }[] = [
   { pattern: /\broles_waived\b/, replacement: "task.json waivers[]" },
   { pattern: /\bchange_kind\b/, replacement: "task_type" },
   { pattern: /\bcomplexity_hint\b/, replacement: "workflow_facts" },
-  { pattern: /\bdiff_sha256\b/, replacement: "reviewed_diff_sha256 (role evidence) or workspace_sha256 (worktree-fingerprint)" },
+  { pattern: /\bdiff_sha256\b/, replacement: "reviewed_diff_sha256 (role evidence) or workspace_sha256 (pre-review)" },
   { pattern: /\bstale_pending\b/, replacement: "project-doc --action Stale, which reports one condition only" },
   { pattern: /\brequirements_hash\b/, replacement: "plan_hash" },
   { pattern: /\bintent_sha256\b/, replacement: "intent_approval.intent_hash, written by agent-workflow approve-intent" },
@@ -59,6 +59,8 @@ function codeSpans(text: string, insideFence: boolean): string[] {
 const VOCABULARY_ALLOWLIST = [
   "agent_workflow", "task_json", "task_md", "node_modules",
   "AGENT_WORKFLOW_STATE_ROOT", "GIT_INDEX_FILE",
+  // Output fields of project-resolver, review-cause, migrate-state and memory-review, which no schema declares.
+  "task_root", "missing_finding_files", "unrecognized_status", "last_review_at",
   "x_agent_workflow" // the annotation keyword itself; its contents are collected below
 ];
 // Every name the contract actually defines: schema properties and enum values across schemas/,

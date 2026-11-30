@@ -3,7 +3,6 @@
   "agents": {
     "worker": {
       "sandbox_mode": "workspace-write",
-      "orchestration_writable": true,
       "model_reasoning_effort": "max"
     },
     "reader": {

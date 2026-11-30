@@ -480,7 +480,7 @@ test("install and repair emit native workers that accept direct assignments", ()
       assert.match(body, /directly in the coordinator's message/);
       assert.match(body, /Do not revert other contributors' changes/);
       assert.match(body, /Use a result file or particular format only when the coordinator asks/);
-      assert.match(body, /Direct native assignments do not require a packet/);
+      assert.match(body, /Direct native assignments do not require a separate worktree or a JSON result/);
       assert.doesNotMatch(body, /message names one|its `assignment` is your whole job/);
     }
   }

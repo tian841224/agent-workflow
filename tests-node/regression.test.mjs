@@ -10,7 +10,6 @@ import { sourceModule } from "./source-module.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
-const guard = (kind, payload) => run([kind, "--platform", "Claude"], { input: JSON.stringify(payload) });
 const vcs = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
 
 test("a v2 task carrying retired fields and no transition history migrates into a writable v5 task", () => {
@@ -41,31 +40,6 @@ test("a v2 task carrying retired fields and no transition history migrates into 
   assert.equal(wrote.status, 0, wrote.stdout);
   const superseded = run(["supersede", "--task", join(task, "task.json")]);
   assert.equal(superseded.status, 0, superseded.stderr);
-});
-
-test("git global options are consumed before the subcommand, and quoted prose is not an invocation", () => {
-  // An ordinary mutation with a global option consumed ahead of its subcommand is deferred to
-  // the platform's own approval flow, same as one without a global option.
-  for (const command of ["git --no-pager log --oneline -5", "git --git-dir=.git rev-parse HEAD", `grep -n "git push" README.md`, "git --no-pager push origin main"]) {
-    const result = guard("git-guard", { tool_name: "bash", session_id: "s1", tool_input: { command } });
-    assert.doesNotMatch(result.stdout, /permissionDecision":"deny/, command);
-  }
-});
-
-// -c can point git at an arbitrary alias, hook or pager; --exec-path relocates the helper binaries;
-// --namespace re-points ref resolution. None can be stripped and ignored, so the subcommand behind
-// them is never reached. --git-dir/--work-tree stay parseable but may not leave the project.
-test("git options that alter execution are denied outright, and a repository location outside the project is too", () => {
-  for (const command of [
-    "git -c core.pager=cat status",
-    "git -c include.path=/tmp/evil status",
-    "git --exec-path=/tmp/fake status",
-    "git --namespace=other log",
-    "git --git-dir=/tmp/elsewhere/.git status",
-    "git --work-tree /tmp/elsewhere status"
-  ]) {
-    assert.match(guard("git-guard", { tool_name: "bash", session_id: "s1", tool_input: { command } }).stdout, /permissionDecision":"deny/, command);
-  }
 });
 
 test("evidence recency is compared as instants, not as strings", async () => {

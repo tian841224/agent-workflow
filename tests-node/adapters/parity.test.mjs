@@ -4,42 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { OPERATIONS } from "./fixtures.mjs";
 
 const cli = `${process.cwd()}/dist/agent-workflow.mjs`;
 
 function run(args, payload) {
   return spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(payload) });
-}
-function runGuard(guard, platform, payload, event) {
-  return run([guard, "--platform", platform, ...(event ? ["--event", event] : [])], payload).stdout;
-}
-// Each platform is read through its own response contract rather than a shared "does the text say
-// deny" match: an empty stdout is a valid allow on Claude/Codex and an invalid response on
-// Antigravity, so treating both alike is exactly what let an Antigravity contract break pass green.
-function decisionOf(platform, stdout) {
-  if (platform === "Antigravity") {
-    const response = JSON.parse(stdout);
-    assert.ok(response.decision === "allow" || response.decision === "deny", `Antigravity PreToolUse must answer with an explicit decision, got: ${stdout}`);
-    return response.decision;
-  }
-  if (!stdout.trim()) return "allow";
-  return JSON.parse(stdout).hookSpecificOutput?.permissionDecision === "deny" ? "deny" : "allow";
-}
-
-for (const [opName, op] of Object.entries(OPERATIONS)) {
-  test(`adapter parity: ${opName} decides the same way across Claude, Codex and Antigravity payload shapes`, () => {
-    const outcomes = Object.fromEntries(Object.entries(op.payloads).map(([platform, payload]) => [platform, runGuard(op.guard, platform, payload)]));
-    const expected = op.expectDeny ? "deny" : "allow";
-    for (const [platform, stdout] of Object.entries(outcomes)) {
-      assert.equal(decisionOf(platform, stdout), expected, `${platform} (${opName}): expected ${expected}, got: ${stdout}`);
-      if (op.expectDeny && op.denyContains) assert.match(stdout, new RegExp(op.denyContains), `${platform} (${opName}) reason mismatch: ${stdout}`);
-    }
-    // Every platform must land on the same allow/deny outcome — that's the parity guarantee, not
-    // merely "each platform individually behaves as expected in isolation".
-    const decisions = new Set(Object.entries(outcomes).map(([platform, stdout]) => decisionOf(platform, stdout)));
-    assert.equal(decisions.size, 1, `${opName}: platforms disagreed on allow/deny — ${JSON.stringify(outcomes)}`);
-  });
 }
 
 test("adapter templates retain context hooks without an automatic Git guard", () => {
