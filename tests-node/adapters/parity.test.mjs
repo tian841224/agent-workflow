@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { OPERATIONS } from "./fixtures.mjs";
+import { fixtureTemp } from "../helpers/temp.mjs";
 
 const cli = `${process.cwd()}/dist/agent-workflow.mjs`;
 
@@ -121,7 +121,7 @@ test("the Antigravity adapter declares only lifecycle events the platform still 
 });
 
 test("UserPromptSubmit memory injects a session's excerpts once, and a new session gets them again", () => {
-  const state = join(tmpdir(), `agent-workflow-memory-dedupe-${process.pid}-${Date.now()}`);
+  const state = fixtureTemp("agent-workflow-memory-dedupe-");
   const entries = join(state, "knowledge", "global", "entries");
   mkdirSync(entries, { recursive: true });
   writeFileSync(join(entries, "demo.md"), "---\nid: demo\ntopic: demo-memory\nscope: global\nstatus: verified\nupdated_at: 2026-01-01T00:00:00Z\n---\n\nremembered detail\n");
@@ -133,7 +133,7 @@ test("UserPromptSubmit memory injects a session's excerpts once, and a new sessi
 });
 
 test("automatic memory context requires relevance and Antigravity still injects only on the first invocation", () => {
-  const state = join(tmpdir(), `agent-workflow-preinvocation-${process.pid}-${Date.now()}`);
+  const state = fixtureTemp("agent-workflow-preinvocation-");
   const entries = join(state, "knowledge", "global", "entries");
   mkdirSync(entries, { recursive: true });
   writeFileSync(join(entries, "demo.md"), "---\nid: demo\ntopic: demo-memory\nscope: global\nstatus: verified\nupdated_at: 2026-01-01T00:00:00Z\n---\n\nremembered detail\n");
@@ -150,11 +150,10 @@ test("automatic memory context requires relevance and Antigravity still injects 
 });
 
 test("Antigravity payload resolves workspacePaths when cwd is omitted", () => {
-  const state = join(tmpdir(), `agent-workflow-ag-payload-${process.pid}-${Date.now()}`);
-  const projectDir = join(tmpdir(), `agent-workflow-ag-project-${process.pid}-${Date.now()}`);
+  const state = fixtureTemp("agent-workflow-ag-payload-");
+  const projectDir = fixtureTemp("agent-workflow-ag-project-");
   const entries = join(state, "knowledge", "global", "entries");
   mkdirSync(entries, { recursive: true });
-  mkdirSync(projectDir, { recursive: true });
   writeFileSync(join(entries, "demo.md"), "---\nid: demo\ntopic: demo-memory\nscope: global\nstatus: verified\nupdated_at: 2026-01-01T00:00:00Z\n---\n\nremembered detail\n");
 
   const runMemory = (payload, query = "demo memory") =>

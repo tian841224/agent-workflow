@@ -37,15 +37,14 @@ Session 清理：Claude／Codex 的 `SessionStart` 執行 `session-start`、`Ses
 
 Uninstall 也只移除 `claude_permissions.ask` 記錄的規則。Uninstall 以同一個 `removeOwnHooks` 清除 `managed-runtime.json` 記錄的 Claude、Codex、Antigravity hook 檔，使用者自己的 hook 與設定保留；沒有自有 hook 時不寫檔。清除後 Claude／Codex 留下各事件的空陣列（例如 `"UserPromptSubmit": []`）加上使用者內容，Antigravity 移除 `agent-workflow-` 開頭的頂層 key。hook template 只從安裝來源讀取，不存在於共用 runtime。
 
-`session-start > write <state-root>/sessions/<platform>-<hash>.json（起點、transcript、scratchpad）`
+`session-start > create owned session scratch > write sessions/<platform>-<hash>.json（起點、transcript、scratchpad、scratch） > retry registered scratch within remaining deadline`
 
-- Codex 的 `SessionEnd` 移除該 session 的紀錄與 framework 暫存標記，再寫入 `logs/session-cleanup.jsonl`。Codex 的 app server 與系統暫存目錄可能同時由多個對話使用，因此保留共用程序與暫存檔。
-- Claude 的 `SessionEnd` 依程序關係清理存活子程序，掃描允許的暫存時間窗並寫入清理紀錄。Antigravity 的 `Stop` 只處理暫存檔。
+`session-cleanup > persist exact-owner end proof and reclaim registered session scratch > clean up Claude descendants when allowed > remove own known markers and record > append logs/session-cleanup.jsonl`
 
 - agent 程序是 hook 往上第一個非 shell 的祖先；hook 自己的祖先鏈不會被終止。
 - 子孫的判定排除 Windows 的 PID 重用：子程序的建立時間早於父程序，代表它是已結束父程序的孤兒，不是真正的子孫，不終止。終止時逐一指定 PID，不用 `taskkill /T`，避免它沿著同樣過期的父子連結走到不相干的程序。
-- Claude `SessionEnd` 的 reason 為 `clear`／`resume` 時 agent 仍在執行，只清暫存檔、不終止程序。Antigravity 永不終止程序，且 `fullyIdle: false` 時什麼都不清。
-- 暫存檔只刪建立時間不早於本 session 起點，而且早於其他每個進行中 session 起點的項目；進行中指 transcript（沒有就看紀錄檔）12 小時內有更新，過期的紀錄順手刪除。沒有本 session 的紀錄時略過暫存檔清理。包含 state root 或其他 session scratchpad 的項目不刪。
+- Claude `SessionEnd` 的 reason 為 `clear`／`resume` 時 agent 仍在執行，只清暫存檔、不終止程序。Codex 保留共用 app server 的程序與暫存檔。Antigravity 永不終止程序，且 `fullyIdle: false` 時什麼都不清。
+- 暫存只處理指定 registry 中擁有者完全相符的 session scratch；結束證明保存在 UUID 專屬 marker，session record 被修剪或有重複 start 時仍可清理。不掃描共用 Temp，也不直接刪 payload 宣告的任意 scratchpad。其他 session 與 task 的資料保留。Claude 與 Antigravity 的清理流程會修剪 12 小時未更新的 session 紀錄。完整暫存契約見 [暫存擁有權與清理](scratch-cleanup.md)。
 
 ## Shared state
 
@@ -57,7 +56,7 @@ Uninstall 也只移除 `claude_permissions.ask` 記錄的規則。Uninstall 以�
 - `permissions.ask` 以規則字串比對指令：`git -C <dir> reset --hard`、經 wrapper 或變數組出的指令不保證被比對到，bypassPermissions 模式是否仍跳出確認未實機驗證；完整防護需要手動 `git-guard` 的 pattern 檢查。
 - 自動 hooks 只注入 context 與清理 session 自己的一次性資源，不承擔 task 結案判定。
 - `session-start`／`session-cleanup` 一律 exit 0，失敗只寫進清理紀錄；Antigravity `Stop` 回覆 `{"decision":"stop"}`，不阻止停止。
-- Codex 的 `SessionEnd` 上限是 3 秒，因此執行路徑只處理當前 session 的固定檔案，省去程序查詢與暫存目錄掃描。
+- Codex 的 `SessionEnd` 上限是 3 秒，因此執行路徑只處理當前 session 的暫存登記、紀錄與標記，省去程序查詢與共用暫存目錄掃描。
 - 用 `Start-Process`、`nohup` 脫離父程序的程式，以及 session 異常中止後遺留的程序，不在清理範圍。
 - `locale-context` 每次提交訊息都注入用詞清單；核心規則同一個 session 只在第一次注入，判斷依據是 `os.tmpdir()` 的 session 標記，payload 沒有 session id 或標記寫入失敗時照常注入。
 - 手動 `git-guard` CLI 拒絕破壞性與隱藏執行 pattern；它不是必裝的自動執行步驟。

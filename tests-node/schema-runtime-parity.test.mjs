@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 // Two enforcement layers, deliberately not the same layer: task.schema.json owns the shape of what
 // lands on disk, the runtime owns the transitions between two shapes that are each valid on their
@@ -76,8 +76,7 @@ test("the classification downgrade guard lives in the runtime, not in the schema
   };
   assert.equal(validate(state), true, JSON.stringify(validate.errors));
 
-  const root = join(tmpdir(), `agent-workflow-parity-${process.pid}-${Date.now()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-parity-");
   const path = join(root, "task.json");
   writeFileSync(join(root, "task.md"), "# Parity\n\n## Goal\n\nVerify the runtime downgrade guard.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   writeFileSync(path, JSON.stringify({ ...state, code_change: false, managed_change: true }));

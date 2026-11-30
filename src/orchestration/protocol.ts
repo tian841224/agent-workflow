@@ -739,6 +739,7 @@ export function workerCheck(options: ProtocolOptions): number {
   const packet = readJson(assignmentPath) as JsonObject; const rawWorkspace = String(asObject(packet.constraints).repo_root || ""); if (!rawWorkspace) throw new Error("worker assignment has no repo_root");
   const workspace = resolve(rawWorkspace); const cwd = resolve(stringOption(options, "cwd", process.cwd()));
   if (cwd !== workspace) throw new Error(`worker cwd mismatch: expected ${workspace}, got ${cwd}`);
+  if (!existsSync(workspace) || !statSync(workspace).isDirectory()) throw new Error(`worker workspace is missing: ${workspace}`);
   const ownership = Array.isArray(asObject(packet.constraints).file_ownership) ? (asObject(packet.constraints).file_ownership as string[]).map(String) : [];
   if (!ownership.length) throw new Error("worker assignment has no file_ownership");
   output({ valid: true, assignment: assignmentPath, repo_root: workspace, file_ownership: ownership }); return 0;
@@ -750,19 +751,22 @@ export function workerExec(options: ProtocolOptions, command: string[]): number 
   const packet = readJson(assignmentPath) as JsonObject; const rawWorkspace = String(asObject(packet.constraints).repo_root || ""); if (!rawWorkspace) throw new Error("worker assignment has no repo_root");
   const workspace = resolve(rawWorkspace); const cwd = resolve(stringOption(options, "cwd", process.cwd()));
   if (cwd !== workspace) throw new Error(`worker cwd mismatch: expected ${workspace}, got ${cwd}`);
+  if (!existsSync(workspace) || !statSync(workspace).isDirectory()) throw new Error(`worker workspace is missing: ${workspace}`);
   const acceptance = [...new Set(strings(stringOption(options, "acceptance").split(",")).map((item) => item.toUpperCase()))];
   const assignedCases = asObject(packet.assignment).acceptance;
   const assigned = Array.isArray(assignedCases) ? assignedCases.map((item) => String(asObject(item).id || "")) : [];
   const foreign = acceptance.filter((item) => !assigned.includes(item));
   if (foreign.length) throw new Error(`worker-exec: ${foreign.join(", ")} is not assigned to this worker; assigned: ${assigned.join(", ") || "(none)"}`);
-  const result = runCommand(command, workspace);
-  const stdout = result.stdout.toString("utf8"); const stderr = result.stderr.toString("utf8"); const exitCode = result.status ?? 1;
+  const workerState = join(workspace, WORKER_STATE_DIRECTORY);
+  try { mkdirSync(workerState); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !lstatSync(workerState).isDirectory()) throw error; }
+  const result = runCommand(command, workspace, { root: workerState, createRoot: false });
+  const stdout = result.stdout.toString("utf8"); const stderr = result.stderr.toString("utf8"); const exitCode = result.error ? (result.status || 1) : result.status ?? 1;
   const outputDigest = sha256(`${stdout}\n${stderr}`);
   if (acceptance.length) {
     // Written inside the worktree because a sandboxed worker can write nowhere else; Collect reads it
     // and excludes the directory from the delivery.
     const receipts = join(workspace, WORKER_STATE_DIRECTORY, "receipts.jsonl");
-    mkdirSync(dirname(receipts), { recursive: true });
     appendFileSync(receipts, `${JSON.stringify({ at: now(), attempt: Number(asObject(packet.assignment).attempt || 1), acceptance, command: command.join(" "), exit_code: exitCode, output_digest: outputDigest })}\n`);
   }
   output({ valid: exitCode === 0, assignment: assignmentPath, repo_root: workspace, command, cwd: workspace, exit_code: exitCode, ...(acceptance.length ? { acceptance } : {}), stdout, stderr, output_digest: outputDigest });

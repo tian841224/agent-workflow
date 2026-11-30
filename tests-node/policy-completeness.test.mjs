@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile as plan, stepIds } from "./policy-compiler.mjs";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const run = (args, input) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", input });
 
@@ -18,7 +18,7 @@ test("an undeclared impact_effect reports an incomplete classification for a cap
 });
 
 test("managed_change=true with an incomplete classification fails the gate; managed_change=false does not require it", () => {
-  const root = join(tmpdir(), `agent-workflow-policy-completeness-gate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-policy-completeness-gate-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Completeness\n\n## Goal\n\nVerify managed_change gates on incomplete classification.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");

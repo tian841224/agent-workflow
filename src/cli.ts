@@ -1,4 +1,4 @@
-import { PRODUCT_VERSION, JsonObject, flag, option, optionList, parseArgs, stateRoot, stdinJson } from "./core.js";
+import { PRODUCT_VERSION, JsonObject, flag, option, optionList, parseArgs, runCommand, stateRoot, stdinJson } from "./core.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,7 @@ export const commandOptions: Record<string, string[]> = {
   "locale-context": ["platform", "state-root"],
   "session-start": ["platform", "state-root"],
   "session-cleanup": ["platform", "state-root"],
+  "scratch-run": [...TASK_TARGET_OPTIONS, "cwd"],
   "memory-context": ["platform", "state-root", "query", "cwd", "auto", "event"],
   "execution-packet": [...TASK_TARGET_OPTIONS, "repo-root"],
   skill: ["action", "name", "from", "source", "source-type", "skill-path", "root"],
@@ -179,6 +180,19 @@ async function main(): Promise<void> {
   else if (command === "task-report") process.exitCode = (await import("./task-report.js")).taskReport(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "close-task") process.exitCode = (await import("./lifecycle/index.js")).closeTask(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "actor", "cli"), option(parsed.values, "confirmed-by-user"), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "approve-intent") process.exitCode = (await import("./lifecycle/index.js")).approveIntent(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "confirmed-by"), flag(parsed.values, "as-user"));
+  else if (command === "scratch-run") {
+    if (!trailing.length) throw new Error("scratch-run requires a command after --");
+    const requested = option(parsed.values, "task-path", option(parsed.values, "task"));
+    let ownedTask: string | undefined;
+    if (requested) {
+      const store = await import("./lifecycle/task-store.js");
+      ownedTask = store.taskPath(requested);
+      store.assertMutable(store.task(ownedTask), "scratch-run", store.RUNNING_STATUSES);
+    }
+    const result = runCommand(trailing, option(parsed.values, "cwd", process.cwd()), { taskPath: ownedTask });
+    process.stdout.write(`${JSON.stringify({ valid: !result.error && result.status === 0, exit_code: result.status ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString(), ...(result.error ? { errors: [result.error.message] } : {}) })}\n`);
+    process.exitCode = result.error ? 1 : result.status ?? 1;
+  }
   else if (command === "evidence-run") process.exitCode = (await import("./lifecycle/index.js")).evidenceRun(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), optionList(parsed.values, "requirement-id"), option(parsed.values, "summary"), option(parsed.values, "actor", "agent"), trailing, option(parsed.values, "cwd", process.cwd()));
   else if (command === "reclassify") process.exitCode = (await import("./lifecycle/index.js")).reclassify(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "confirmed-by-user"), option(parsed.values, "reason"), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()));
   else if (command === "review-record") {

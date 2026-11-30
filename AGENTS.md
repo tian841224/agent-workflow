@@ -38,6 +38,7 @@ subagent 是主對話的工具呼叫：主對話保有與使用者的對話、�
 
 ## 進入 workflow 前的 pointers
 
+- 建立測試、建置或部署暫存時，透過 `agent-workflow scratch-run --task-path <task> --cwd <repo> -- <command>` 執行；無 task 時省略 `--task-path`，指令結束即清理。暫存使用繼承的 TEMP／TMP／TMPDIR，交付成果與驗證證據另存永久路徑。
 - 修改 `.agents/` 底下 agent 或 skill 文件 → [writing-for-agents](.agents/skills/writing-for-agents/SKILL.md)；新增 skill 的 manifest 分類也依該 skill 處理。<!-- repo-only -->
 - 使用 Plan mode 時 → 先載入 [implementation-spec](.agents/skills/implementation-spec/SKILL.md)，再依 skill 的適用範圍決定規格深度；短計畫不必擴寫成完整規格。
 - 使用者要求記住、否決或更正你的做法，或做出會影響後續任務的決定時 → 依 [learn](.agents/skills/learn/SKILL.md) 分流寫入專案文件或 `~/.agent-workflow` 共用記憶；平台原生記憶只有該平台讀得到，要跨平台共用的內容寫共用記憶。<!-- skill:learn -->

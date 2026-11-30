@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = resolve("dist/agent-workflow.mjs");
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "agent-workflow-report-"));
+  const root = fixtureTemp("agent-workflow-report-");
   const repo = join(root, "repo");
   const task = join(root, "20260101-000000-report");
   mkdirSync(repo);

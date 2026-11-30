@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile } from "./policy-compiler.mjs";
 import { sourceModule } from "./source-module.mjs";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8" });
 const vcs = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
@@ -31,7 +31,7 @@ function validTask(overrides = {}) {
 }
 
 test("a delivery reaching outside file_ownership is an ownership violation, not something review may ignore", () => {
-  const root = join(tmpdir(), `agent-workflow-ownership-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-ownership-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]);
@@ -62,7 +62,7 @@ test("a delivery reaching outside file_ownership is an ownership violation, not 
 });
 
 test("a renamed or deleted path counts as delivered even though it is no longer on disk", () => {
-  const root = join(tmpdir(), `agent-workflow-rename-delete-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-rename-delete-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]);
@@ -92,7 +92,7 @@ test("a renamed or deleted path counts as delivered even though it is no longer 
 });
 
 test("role evidence survives a commit of the reviewed work and goes stale when the reviewed diff changes", () => {
-  const root = join(tmpdir(), `agent-workflow-role-freshness-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-role-freshness-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]);
@@ -136,7 +136,7 @@ test("role evidence survives a commit of the reviewed work and goes stale when t
 });
 
 test("role evidence that skips a delivered path is rejected even when its own digest still matches", () => {
-  const root = join(tmpdir(), `agent-workflow-role-coverage-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-role-coverage-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]);
@@ -169,7 +169,7 @@ test("role evidence that skips a delivered path is rejected even when its own di
 // Role evidence carries an explicit pass/fail verdict, so it is what exercises "the newest entry for
 // a requirement wins, even when it is worse than an earlier one".
 test("a later failing role evidence entry overrides an earlier passing one for the same requirement", () => {
-  const root = join(tmpdir(), `agent-workflow-latest-evidence-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-latest-evidence-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   const vcsHere = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
@@ -192,7 +192,7 @@ test("a later failing role evidence entry overrides an earlier passing one for t
 });
 
 test("runtime evidence becomes stale when the delivered worktree changes after validation", () => {
-  const root = join(tmpdir(), `agent-workflow-delivery-freshness-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-delivery-freshness-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]); vcs(repo, ["config", "user.email", "t@e.com"]); vcs(repo, ["config", "user.name", "t"]);
@@ -221,7 +221,7 @@ test("runtime evidence becomes stale when the delivered worktree changes after v
 });
 
 test("a code task cannot close while a doc covering its delivery is neither updated nor recorded unchanged", () => {
-  const root = join(tmpdir(), `agent-workflow-doc-gate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-doc-gate-");
   const repo = join(root, "repo");
   mkdirSync(join(repo, "src", "auth"), { recursive: true });
   mkdirSync(join(repo, "docs", "modules"), { recursive: true });
@@ -259,7 +259,7 @@ test("a code task cannot close while a doc covering its delivery is neither upda
 });
 
 test("a code task cannot close while a delivered path has no covering doc and no not_warranted reason", () => {
-  const root = join(tmpdir(), `agent-workflow-doc-gap-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-doc-gap-");
   const repo = join(root, "repo");
   mkdirSync(join(repo, "src", "billing"), { recursive: true });
   mkdirSync(join(repo, "docs"), { recursive: true });
@@ -297,7 +297,7 @@ test("a code task cannot close while a delivered path has no covering doc and no
 });
 
 test("evidence-run spawn: a .cmd shim such as npm runs as typed and verbose output still records its exit code", async () => {
-  const root = join(tmpdir(), `agent-workflow-evidence-spawn-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-evidence-spawn-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]); vcs(repo, ["config", "user.email", "t@e.com"]); vcs(repo, ["config", "user.name", "t"]);
@@ -347,7 +347,7 @@ test("evidence-run spawn: a .cmd shim such as npm runs as typed and verbose outp
 });
 
 test("task-write refuses to write evidence at all — it is not a classification field", () => {
-  const root = join(tmpdir(), `agent-workflow-evidence-shape-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-evidence-shape-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
@@ -360,7 +360,7 @@ test("task-write refuses to write evidence at all — it is not a classification
 });
 
 test("task-gate rejects a task.json whose evidence entry does not match any evidence shape", () => {
-  const root = join(tmpdir(), `agent-workflow-evidence-shape-gate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-evidence-shape-gate-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Shape\n\n## Goal\n\nVerify a malformed evidence entry fails schema at gate time.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
@@ -386,7 +386,7 @@ test("a declared impact_scope that clears the threshold still forces the capabil
 });
 
 test("task-gate blocks on an incomplete classification and names the missing field", () => {
-  const root = join(tmpdir(), `agent-workflow-gate-incomplete-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-gate-incomplete-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Incomplete\n\n## Goal\n\nVerify the gate reports incomplete classification.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
@@ -398,7 +398,7 @@ test("task-gate blocks on an incomplete classification and names the missing fie
 });
 
 test("a waiver without a requirement id is refused", () => {
-  const root = join(tmpdir(), `agent-workflow-waiver-id-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-waiver-id-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Waiver\n\n## Goal\n\nVerify waivers name a requirement.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
@@ -412,7 +412,7 @@ test("a waiver without a requirement id is refused", () => {
 // A command that writes into the delivery fails the same way on every retry, so the refusal has to
 // name what moved instead of only saying "re-run required".
 test("evidence-run names the delivered paths its own command added or modified", () => {
-  const root = join(tmpdir(), `agent-workflow-delivery-change-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-delivery-change-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]); vcs(repo, ["config", "user.email", "t@e.com"]); vcs(repo, ["config", "user.name", "t"]);
@@ -435,7 +435,7 @@ test("evidence-run names the delivered paths its own command added or modified",
 });
 
 test("task-path accepts task.md, gate output carries only the plan identity, and transitions print a compact status", () => {
-  const root = join(tmpdir(), `agent-workflow-compact-output-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-compact-output-");
   const task = join(root, "task");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Compact\n\n## Goal\n\nVerify compact outputs.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");

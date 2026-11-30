@@ -1,26 +1,26 @@
-// Cleans up what an agent session leaves behind: processes it started and files it dropped into the
-// OS temp directory. SessionStart records when a session began. Codex SessionEnd removes its own
-// bookkeeping; the other platforms use the start time to bound their sweep. Cleanup errors are logged.
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+// Session hooks reclaim registered scratch and known markers without scanning shared OS temp.
+// Cleanup failures stay recorded for a later attempt and never block the platform end event.
+import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
-import { Json, JsonObject, isWithin, output, readJson, sha256, writeJson } from "./core.js";
+import { basename, join, resolve } from "node:path";
+import { Json, JsonObject, output, readJson, sha256, writeJson } from "./core.js";
+
+import { createScratch, reuseSessionScratch, sweepScratch, type Scratch } from "./scratch.js";
 
 type Platform = "claude" | "codex" | "antigravity";
 // created is the start time in epoch ms where the platform reports it cheaply (Windows).
 type ProcessInfo = { pid: number; ppid: number; name: string; created?: number };
-type SessionRecord = { platform: Platform; started_ms: number; transcript_path?: string; scratchpad_dir?: string };
+type SessionRecord = { platform: Platform; started_ms: number; transcript_path?: string; scratchpad_dir?: string; scratch?: Scratch };
 type Cleaned = { pid: number; name: string };
 
 // A session whose transcript (or record, when there is no transcript) is older than this is treated
 // as gone: its end event never ran, so it must not hold back other sessions' cleanup forever.
 const ACTIVE_WINDOW_MS = 12 * 60 * 60 * 1000;
 const LOG_ROTATE_BYTES = 1024 * 1024;
-const LOGGED_PATH_CAP = 200;
 const SHELLS = new Set(["cmd", "powershell", "pwsh", "bash", "sh", "zsh", "dash", "fish", "conhost"]);
 // Temp sweep time budgets for the platforms that use it.
-const BUDGET_MS = { claude: 20000, antigravity: 10000 };
+const BUDGET_MS = { claude: 20000, codex: 2000, antigravity: 10000 };
 
 function platformOf(value: string): Platform {
   const lower = value.toLowerCase();
@@ -43,11 +43,21 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
   // first call or a real start moves the recorded origin.
   const skip = platform === "antigravity" ? invocationNum !== 0 : payload.source === "compact";
   const sessionId = sessionIdOf(payload);
+  const deadline = Date.now() + BUDGET_MS[platform];
   if (!skip && sessionId) {
     try {
       const transcript = typeof payload.transcript_path === "string" ? payload.transcript_path : (typeof payload.transcriptPath === "string" ? payload.transcriptPath : undefined);
       const scratch = typeof payload.scratchpad_dir === "string" ? payload.scratchpad_dir : undefined;
-      writeJson(recordPath(root, platform, sessionId), { platform, started_ms: Date.now(), ...(transcript ? { transcript_path: transcript } : {}), ...(scratch ? { scratchpad_dir: scratch } : {}) });
+      const file = recordPath(root, platform, sessionId);
+      const existing = readRecord(file);
+      let owned = existing?.scratch ? reuseSessionScratch(existing.scratch, root, `${platform}:${sessionId}`) : undefined;
+      if (!owned || !existsSync(owned.temp)) {
+        // The direct parent is cheap to identify; never delay session registration for CIM.
+        owned = createScratch({ root, kind: "session", owner: `${platform}:${sessionId}`, pid: process.ppid });
+      }
+      writeJson(file, { platform, started_ms: existing?.started_ms ?? Date.now(), ...(transcript ? { transcript_path: transcript } : {}), ...(scratch ? { scratchpad_dir: scratch } : {}), scratch: owned });
+      sweepScratch(root, { deadline });
+      if (process.env.AGENT_WORKFLOW_SCRATCH_ROOT && resolve(process.env.AGENT_WORKFLOW_SCRATCH_ROOT) !== resolve(root)) sweepScratch(process.env.AGENT_WORKFLOW_SCRATCH_ROOT, { deadline });
     } catch { /* no record only means the end event skips the temp sweep */ }
   }
   if (platform === "antigravity") output({ injectSteps: [] });
@@ -152,30 +162,6 @@ function killTargets(targets: ProcessInfo[]): Cleaned[] {
   return targets.filter((p) => !alive(p.pid)).map((p) => ({ pid: p.pid, name: p.name }));
 }
 
-type Sweep = { deleted: string[]; deletedCount: number; skipped: number; truncated: boolean };
-
-function sweepTemp(since: number, before: number, protect: string[], deadline: number): Sweep {
-  const base = tmpdir();
-  const sweep: Sweep = { deleted: [], deletedCount: 0, skipped: 0, truncated: false };
-  let names: string[] = [];
-  try { names = readdirSync(base); } catch { return sweep; }
-  for (const name of names) {
-    if (Date.now() > deadline) { sweep.truncated = true; break; }
-    const path = join(base, name);
-    try {
-      const created = lstatSync(path).birthtimeMs;
-      if (!(created > 0)) { sweep.skipped += 1; continue; }
-      if (created < since || created >= before) continue;
-      // Something that holds the state root or another protected path is not scratch.
-      if (protect.some((keep) => isWithin(keep, path))) continue;
-      rmSync(path, { recursive: true, force: true });
-      sweep.deletedCount += 1;
-      if (sweep.deleted.length < LOGGED_PATH_CAP) sweep.deleted.push(path);
-    } catch { sweep.skipped += 1; }
-  }
-  return sweep;
-}
-
 function appendLog(root: string, entry: JsonObject): void {
   const log = join(root, "logs", "session-cleanup.jsonl");
   try {
@@ -193,21 +179,28 @@ export function runSessionCleanup(payload: JsonObject, root: string, platformNam
   const entry: JsonObject = { at: new Date(nowMs).toISOString(), platform, reason, session: sessionId ? sha256(sessionId).slice(0, 16) : "", killed: [], deleted: [], deleted_count: 0, skipped: 0, notes: [] };
   const notes = entry.notes as string[];
   try {
-    if (platform === "codex") {
-      // The app server and OS temp are shared. Neither process ancestry nor file age identifies session ownership.
-      notes.push("shared Codex processes and temp files preserved");
-      return;
-    }
     const deadline = nowMs + BUDGET_MS[platform];
     const ownFile = sessionId ? recordPath(root, platform, sessionId) : "";
-    const own = ownFile ? readRecord(ownFile) : undefined;
-    const others = otherActiveSessions(root, ownFile, nowMs);
     // Antigravity's Stop fires after every run, and fullyIdle=false means background work still goes on.
     const settled = platform !== "antigravity" || payload.fullyIdle !== false;
     const sessionContinues = platform === "claude" && (reason === "clear" || reason === "resume");
-    const mayKill = platform === "claude" && !sessionContinues;
     if (!settled) notes.push("background tasks still running; nothing cleaned");
     else {
+      // Persist end eligibility before any potentially slow process-table probe.
+      if (sessionId) {
+        const swept = sweepScratch(root, { owner: `${platform}:${sessionId}`, endSession: true, deadline });
+        entry.deleted = swept.deleted; entry.deleted_count = swept.deleted.length;
+        entry.skipped = swept.pending;
+        if (!swept.deleted.length && !swept.pending) notes.push("no registered session scratch");
+        notes.push(...swept.errors);
+        if (Date.now() >= deadline) notes.push("time budget reached; cleanup remains registered");
+      } else notes.push("no session id; owned scratch cleanup skipped");
+      if (platform === "codex") {
+        notes.push("shared Codex processes and temp files preserved");
+        return;
+      }
+      const others = otherActiveSessions(root, ownFile, nowMs);
+      const mayKill = platform === "claude" && !sessionContinues;
       if (mayKill) {
         try {
           const { agent, targets } = agentDescendants(processTable(), process.pid);
@@ -219,21 +212,7 @@ export function runSessionCleanup(payload: JsonObject, root: string, platformNam
           }
         } catch (error) { notes.push(`process cleanup failed: ${(error as Error).message}`); }
       } else notes.push(platform === "antigravity" ? "antigravity: processes are never killed" : "session continues; processes left alone");
-      // Entries that hold the state root or another running session's scratchpad are not scratch of ours.
-      const protect = [root, ...others.flatMap((other) => other.scratchpad_dir ? [other.scratchpad_dir] : [])];
-      if (others.length) notes.push(`${others.length} other active session(s) limit the sweep`);
-      if (!own) notes.push("no session record; temp sweep skipped");
-      else {
-        const before = Math.min(Infinity, ...others.map((other) => other.started_ms));
-        const swept = sweepTemp(own.started_ms, before, protect, deadline);
-        entry.deleted = swept.deleted; entry.deleted_count = swept.deletedCount; entry.skipped = swept.skipped;
-        if (swept.truncated) notes.push("time budget reached; sweep incomplete");
-      }
-      // The scratchpad is session-owned and holds nothing the next session needs.
-      const scratch = typeof payload.scratchpad_dir === "string" ? resolve(payload.scratchpad_dir) : "";
-      if (scratch && isAbsolute(scratch) && scratch !== resolve(tmpdir()) && isWithin(scratch, resolve(tmpdir()))) {
-        try { rmSync(scratch, { recursive: true, force: true }); (entry.deleted as string[]).push(scratch); entry.deleted_count = (entry.deleted_count as number) + 1; } catch { entry.skipped = (entry.skipped as number) + 1; }
-      }
+      if (others.length) notes.push(`${others.length} other active session(s) remain protected`);
     }
   } catch (error) { notes.push(`cleanup failed: ${(error as Error).message}`); }
   finally {

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 // Canonical skills always land under the user's home, so every install gets its own home.
 const isolatedHome = (root) => ({ ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home") });
@@ -17,7 +17,7 @@ const ANTIGRAVITY_ONLY = longLines(RULE_SOURCE).filter((line) => !OTHER_SOURCES.
 
 // `source` is the checkout the installer runs from; a sandbox copy lets a test change the source.
 function fixture(label, source = process.cwd()) {
-  const root = join(tmpdir(), `agent-workflow-antigravity-delegation-${label}-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp(`agent-workflow-antigravity-delegation-${label}-`);
   const paths = { root, state: join(root, "state"), claude: join(root, "claude"), codex: join(root, "codex"), gemini: join(root, "gemini"), canonical: join(root, "home", ".agents") };
   const run = (action, extra = [], gemini = paths.gemini) => spawnSync(process.execPath, [join(source, "dist", "agent-workflow.mjs"), action, "--non-interactive", "--state-root", paths.state,
     "--claude-target", paths.claude, "--codex-target", paths.codex, "--antigravity-target", gemini, ...extra],
@@ -25,7 +25,7 @@ function fixture(label, source = process.cwd()) {
   return { ...paths, run, rule: join(paths.gemini, "agent-workflow", "delegation.md"), entry: join(paths.gemini, "GEMINI.md") };
 }
 function sandboxSource(label) {
-  const source = join(tmpdir(), `agent-workflow-antigravity-delegation-source-${label}-${process.pid}-${Date.now()}`);
+  const source = fixtureTemp(`agent-workflow-antigravity-delegation-source-${label}-`);
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
   for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });

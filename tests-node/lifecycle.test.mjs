@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { compile } from "./policy-compiler.mjs";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 // task.schema.json requires a fully-populated v3 shape (project_id/worktree_id as 16-hex ids,
 // id matching the task-id pattern, no unknown top-level keys) before task-gate will validate it.
@@ -29,7 +29,7 @@ function validTask(overrides = {}) {
 }
 
 test("task-gate recomputes required evidence at gate time and a matching waiver satisfies one requirement", () => {
-  const root = join(tmpdir(), `agent-workflow-gate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-gate-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Gate test\n\n## Goal\n\nVerify runtime-compiled required evidence.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const write = (state) => writeFileSync(join(task, "task.json"), JSON.stringify(state));
@@ -45,7 +45,7 @@ test("task-gate recomputes required evidence at gate time and a matching waiver 
 });
 
 test("task-gate is a pure read: it never writes to task.json", () => {
-  const root = join(tmpdir(), `agent-workflow-gate-pure-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-gate-pure-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Gate purity\n\n## Goal\n\nVerify task-gate never mutates task.json.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -60,7 +60,7 @@ test("task-gate is a pure read: it never writes to task.json", () => {
 });
 
 test("a waiver recorded against one plan_hash does not satisfy the same requirement_id after the hash shifts", () => {
-  const root = join(tmpdir(), `agent-workflow-gate-stale-waiver-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-gate-stale-waiver-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Stale waiver\n\n## Goal\n\nVerify a waiver does not survive a plan_hash shift.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -83,7 +83,7 @@ test("a waiver recorded against one plan_hash does not satisfy the same requirem
 });
 
 test("task-init creates a schema-valid task.json and refuses to overwrite an existing one", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -104,7 +104,7 @@ test("task-init creates a schema-valid task.json and refuses to overwrite an exi
 });
 
 test("task-init refuses a dirty worktree for a code task unless --adopt-current-diff is passed", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-dirty-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-dirty-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -123,7 +123,7 @@ test("task-init refuses a dirty worktree for a code task unless --adopt-current-
 });
 
 test("task-init refuses a second active code task in the same worktree", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-lease-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-lease-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -148,7 +148,7 @@ test("task-init refuses a second active code task in the same worktree", () => {
 // lease bound to the wrong worktree, a task_id mismatch, or an unrecognized lifecycle.status must
 // all block a new code task rather than silently letting it activate.
 test("worktree lease fails closed on corruption/mismatch, and only reclaims a provably stale lease", () => {
-  const root = join(tmpdir(), `agent-workflow-lease-fail-closed-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-lease-fail-closed-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -213,7 +213,7 @@ test("worktree lease fails closed on corruption/mismatch, and only reclaims a pr
 });
 
 test("concurrent task-init calls on the same worktree never let two code tasks both acquire the lease", async () => {
-  const root = join(tmpdir(), `agent-workflow-lease-race-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-lease-race-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -251,7 +251,7 @@ test("concurrent task-init calls on the same worktree never let two code tasks b
 });
 
 test("task-init rejects a runtime-managed field and a patch that fails schema", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-invalid-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-invalid-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   const run = (input) => JSON.parse(spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--task-path", path], { cwd: process.cwd(), encoding: "utf8", input }).stdout);
@@ -269,7 +269,7 @@ test("task-init rejects a runtime-managed field and a patch that fails schema", 
 });
 
 test("task-init reports schema enum values, including array item enums", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-enum-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-enum-");
   const run = (patch) => {
     const task = join(root, `task-${Math.random().toString(36).slice(2)}`); mkdirSync(task, { recursive: true });
     const path = join(task, "task.json");
@@ -287,7 +287,7 @@ test("task-init reports schema enum values, including array item enums", () => {
 // specifically because the blocklist missed these four fields: a caller could otherwise plant a fake
 // task id, forge runtime/attested evidence, or forge an intent_approval it never actually obtained.
 test("task-init rejects injected id, evidence, intent_approval, and model_profile", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-forge-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-forge-");
   const run = (input) => {
     const task = join(root, `task-${Math.random().toString(36).slice(2)}`); mkdirSync(task, { recursive: true });
     const path = join(task, "task.json");
@@ -308,7 +308,7 @@ test("task-init rejects injected id, evidence, intent_approval, and model_profil
 });
 
 test("task-init still accepts legitimate worker/classification metadata", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-legit-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-legit-");
   const task = join(root, "20260101-000000-legit-task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--task-path", path], {
@@ -328,7 +328,7 @@ test("task-init still accepts legitimate worker/classification metadata", () => 
 });
 
 test("task-init rejects project_docs read and digest writes outside Remember", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-project-docs-boundary-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-project-docs-boundary-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--task-path", path], {
@@ -339,7 +339,7 @@ test("task-init rejects project_docs read and digest writes outside Remember", (
 });
 
 test("task-write merges fields through the lock, bumps plan_revision on a classification change, and rejects lifecycle edits", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   const run = (args, input) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", input });
@@ -357,7 +357,7 @@ test("task-write merges fields through the lock, bumps plan_revision on a classi
 });
 
 test("task-write project_docs updates preserve read/digests and return no compiled plan", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-project-docs-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-project-docs-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   const digest = "a".repeat(64);
@@ -378,7 +378,7 @@ test("task-write project_docs updates preserve read/digests and return no compil
 });
 
 test("task-write rejects direct project_docs read and digest updates", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-project-docs-boundary-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-project-docs-boundary-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   writeFileSync(path, JSON.stringify(validTask()));
@@ -392,7 +392,7 @@ test("task-write rejects direct project_docs read and digest updates", () => {
 // plan_hash covers only what the gate demands, so managed_change reaches it whenever the
 // classification selects any capability: turning it on brings those gate items into force.
 test("managed_change is part of plan identity: flipping it changes plan_hash and bumps plan_revision", () => {
-  const root = join(tmpdir(), `agent-workflow-managed-change-plan-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-managed-change-plan-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Managed change\n\n## Goal\n\nVerify managed_change reaches plan_hash.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -410,7 +410,7 @@ test("managed_change is part of plan identity: flipping it changes plan_hash and
 });
 
 test("task-write refuses a patch that would make task.json fail schema", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-invalid-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-invalid-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   writeFileSync(path, JSON.stringify(validTask()));
@@ -421,7 +421,7 @@ test("task-write refuses a patch that would make task.json fail schema", () => {
 });
 
 test("task-write, task-gate and the policy compiler compute the same plan_hash for the same task.json", () => {
-  const root = join(tmpdir(), `agent-workflow-gate-hash-parity-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-gate-hash-parity-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Hash parity\n\n## Goal\n\nVerify plan_hash matches across commands.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -434,7 +434,7 @@ test("task-write, task-gate and the policy compiler compute the same plan_hash f
 });
 
 test("concurrent transitions against the same task.json never lose an update (lock contention integrity)", async () => {
-  const root = join(tmpdir(), `agent-workflow-lock-contention-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-lock-contention-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   writeFileSync(path, JSON.stringify(validTask()));
@@ -455,7 +455,7 @@ test("concurrent transitions against the same task.json never lose an update (lo
 });
 
 test("task-write activates a code task on false -> true: dirty tree is refused, --adopt-current-diff records base_commit", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-activate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-activate-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -477,7 +477,7 @@ test("task-write activates a code task on false -> true: dirty tree is refused, 
 });
 
 test("task-write backfills base_commit for a legacy code task created without one", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-backfill-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-backfill-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -494,7 +494,7 @@ test("task-write backfills base_commit for a legacy code task created without on
 });
 
 test("task-write refuses code_change true -> false", () => {
-  const root = join(tmpdir(), `agent-workflow-task-write-no-deactivate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-write-no-deactivate-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const path = join(task, "task.json");
   writeFileSync(path, JSON.stringify(validTask({ base_commit: "0".repeat(40) })));
@@ -507,7 +507,7 @@ test("task-write refuses code_change true -> false", () => {
 // A downgrade shrinks what the gate can demand, so it must never be an ordinary task-write. Only
 // reclassify performs one, and only with an explicit user confirmation and a reason on record.
 test("task-write refuses the two protected classification downgrades; reclassify performs them and records why", () => {
-  const root = join(tmpdir(), `agent-workflow-reclassify-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-reclassify-");
   const run = (args, input) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", input });
   const cases = [
     [{ managed_change: false }, /managed_change cannot transition from true back to false/],
@@ -534,7 +534,7 @@ test("task-write refuses the two protected classification downgrades; reclassify
 // The runtime runs the command and writes down what it saw, so exit_code and the output digest
 // cannot be asserted by the agent.
 test("evidence-run records runtime-trusted execution evidence, and a failing command is not satisfied evidence", () => {
-  const root = join(tmpdir(), `agent-workflow-evidence-run-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-evidence-run-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Run\n\n## Goal\n\nVerify evidence-run.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -567,7 +567,7 @@ test("evidence-run records runtime-trusted execution evidence, and a failing com
 });
 
 test("one evidence-run can satisfy a runtime proof and an acceptance case in one command", () => {
-  const root = join(tmpdir(), `agent-workflow-evidence-run-batch-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-evidence-run-batch-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Batch\n\n## Goal\n\nVerify batched evidence.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] one command records two gate items\n\n### Acceptance cases\n\n- **AC1** batch run\n  - Given a task with a proof and a case\n  - When one command proves both\n  - Then both are recorded\n  - Verify: `node -e 0`\n");
   const path = join(task, "task.json");
@@ -585,7 +585,7 @@ test("one evidence-run can satisfy a runtime proof and an acceptance case in one
 });
 
 test("ticking a Completion criteria checkbox keeps recorded evidence fresh, but rewording the criterion does not", () => {
-  const root = join(tmpdir(), `agent-workflow-intent-checkbox-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-intent-checkbox-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   const taskMd = (box, criterion) => `# Tick\n\n## Goal\n\nVerify checkbox handling.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [${box}] ${criterion}\n`;
   writeFileSync(join(task, "task.md"), taskMd(" ", "the check passes"));
@@ -606,7 +606,7 @@ test("ticking a Completion criteria checkbox keeps recorded evidence fresh, but 
 // reclassified while the command is still running must be rejected once the command finishes, not
 // silently accepted because the pre-spawn snapshot still looked fresh at that earlier moment.
 test("evidence-run rejects its own write when the task was reclassified while its command was still running", async () => {
-  const root = join(tmpdir(), `agent-workflow-evidence-run-freshness-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-evidence-run-freshness-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Freshness\n\n## Goal\n\nVerify evidence-run freshness.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -640,7 +640,7 @@ test("evidence-run rejects its own write when the task was reclassified while it
 });
 
 test("task-init binds project_id/worktree_id to the real repo, not the task's storage directory", () => {
-  const root = join(tmpdir(), `agent-workflow-task-init-identity-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-task-init-identity-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);
@@ -657,7 +657,7 @@ test("task-init binds project_id/worktree_id to the real repo, not the task's st
 });
 
 test("pause and block both resume back to in_progress", () => {
-  const root = join(tmpdir(), `agent-workflow-resume-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-resume-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8" });
   for (const [away, back] of [["pause", "resume"], ["block", "resume"]]) {
     const task = join(root, away); mkdirSync(task, { recursive: true });
@@ -678,8 +678,7 @@ test("pause and block both resume back to in_progress", () => {
 // since both agree when nothing races. This fires many task-write calls at once from the same
 // pre-race state and checks the invariant holds regardless of how the OS schedules them.
 test("concurrent task-write cannot let a stale writer undo a classification upgrade (TOCTOU regression)", async () => {
-  const root = join(tmpdir(), `agent-workflow-downgrade-race-${process.pid}-${Date.now()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-downgrade-race-");
   const path = join(root, "task.json");
   const { spawn } = await import("node:child_process");
   const runAsync = (input) => new Promise((resolvePromise) => {
@@ -721,8 +720,7 @@ test("concurrent task-write cannot let a stale writer undo a classification upgr
 // and low demand the same capabilities, so that step keeps plan_revision (and the evidence already
 // recorded against it) while high -> medium and low -> high both move it.
 test("impact_confidence is freely revisable in both directions, and plan_revision moves whenever the gate demand changes", () => {
-  const root = join(tmpdir(), `agent-workflow-confidence-${process.pid}-${Date.now()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-confidence-");
   const path = join(root, "task.json");
   writeFileSync(path, JSON.stringify(validTask({ managed_change: true, risk_flags: [], impact_confidence: "high" })));
   const run = (input) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-write", "--task-path", path], { cwd: process.cwd(), encoding: "utf8", input });
@@ -745,7 +743,7 @@ test("impact_confidence is freely revisable in both directions, and plan_revisio
 // (bumped every time plan_hash changes, never reused) must also match, exactly like role evidence
 // already requires via roleFreshnessErrors.
 test("step evidence recorded before a classification round-trip does not satisfy the gate afterward, even though plan_hash reverts", () => {
-  const root = join(tmpdir(), `agent-workflow-plan-revision-replay-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-plan-revision-replay-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Replay\n\n## Goal\n\nVerify plan_revision closes the plan_hash replay gap.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -771,7 +769,7 @@ test("step evidence recorded before a classification round-trip does not satisfy
 // ones that happen to run the transition table.
 for (const terminal of ["closed", "superseded"]) {
   test(`a ${terminal} task refuses every state mutation`, () => {
-    const root = join(tmpdir(), `agent-workflow-terminal-${terminal}-${process.pid}-${Date.now()}`);
+    const root = fixtureTemp(`agent-workflow-terminal-${terminal}-`);
     const task = join(root, "task"); mkdirSync(task, { recursive: true });
     writeFileSync(join(task, "task.md"), "# Terminal\n\n## Goal\n\nVerify terminal tasks are immutable.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
     const path = join(task, "task.json");
@@ -801,7 +799,7 @@ for (const terminal of ["closed", "superseded"]) {
 // describes a state nobody is maintaining. Classification is the deliberate exception: revising what
 // the task claims about itself is often exactly why it is blocked.
 test("a paused or blocked task accepts classification writes but no validation evidence until it resumes", () => {
-  const root = join(tmpdir(), `agent-workflow-paused-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-paused-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Paused\n\n## Goal\n\nVerify paused tasks cannot accumulate evidence.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -827,7 +825,7 @@ test("a paused or blocked task accepts classification writes but no validation e
 // classification, so a round-trip restores it exactly. Without plan_revision, a waiver the user
 // granted against one plan would silently come back to life on a plan they never saw.
 test("a waiver does not survive a classification round-trip that restores the same plan_hash", () => {
-  const root = join(tmpdir(), `agent-workflow-waiver-replay-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-waiver-replay-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Waiver replay\n\n## Goal\n\nVerify waivers cannot be revived by a plan round-trip.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -849,7 +847,7 @@ test("a waiver does not survive a classification round-trip that restores the sa
 // Waivers written before plan_revision existed cannot distinguish a plan that never moved from one
 // that moved away and back, so the gate has to treat them as stale rather than trust them.
 test("a waiver recorded without plan_revision no longer satisfies the gate", () => {
-  const root = join(tmpdir(), `agent-workflow-waiver-legacy-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-waiver-legacy-");
   const task = join(root, "task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Legacy waiver\n\n## Goal\n\nVerify pre-plan_revision waivers are stale.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const path = join(task, "task.json");
@@ -866,7 +864,7 @@ test("a waiver recorded without plan_revision no longer satisfies the gate", () 
 
 
 test("task-init records who confirmed the specification in the same call", () => {
-  const root = join(tmpdir(), `agent-workflow-init-confirmation-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-init-confirmation-");
   const run = (args, input) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", input });
   const classification = JSON.stringify({ code_change: false, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high" });
   const taskDir = (name, markdown = "# Confirmation\n\n## Goal\n\nRecord the confirmation with the task.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n") => {
@@ -900,7 +898,7 @@ test("task-init records who confirmed the specification in the same call", () =>
 });
 
 test("task-init refuses --as-user without naming where the user confirmed", () => {
-  const task = join(tmpdir(), `agent-workflow-init-as-user-${process.pid}-${Date.now()}`, "20260101-000000-as-user-only");
+  const task = join(fixtureTemp("agent-workflow-init-as-user-"), "20260101-000000-as-user-only");
   mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# As user\n\n## Goal\n\nReject an unattributed confirmation.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--task-path", task, "--as-user"], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify({ code_change: false, managed_change: true }) });
@@ -910,7 +908,7 @@ test("task-init refuses --as-user without naming where the user confirmed", () =
 });
 
 test("AC2 a task created under CODEX_THREAD_ID carries no platform marker and closes without any delegation record", () => {
-  const root = join(tmpdir(), `agent-workflow-codex-direct-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-codex-direct-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const vcs = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   vcs(["init", "-q"]); vcs(["config", "user.email", "t@e.com"]); vcs(["config", "user.name", "t"]);

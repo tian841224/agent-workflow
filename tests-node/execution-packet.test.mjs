@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
 const vcs = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
 
 test("execution-packet is the complete worker execution contract", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-");
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]);
@@ -65,14 +65,14 @@ test("execution-packet is the complete worker execution contract", () => {
 });
 
 test("execution-packet reports a missing task state instead of throwing", () => {
-  const missing = run(["execution-packet", "--task-path", join(tmpdir(), `agent-workflow-execution-packet-missing-${process.pid}-${Date.now()}`)]);
+  const missing = run(["execution-packet", "--task-path", join(fixtureTemp("agent-workflow-execution-packet-missing-"), "missing")]);
   const body = JSON.parse(missing.stdout);
   assert.equal(body.valid, false);
   assert.equal(missing.status, 1);
 });
 
 test("execution-packet skips project docs for focused file-local behavior changes", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-local-docs-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-local-docs-");
   const { repo, task } = setupPreflightTask(root);
   const result = run(["execution-packet", "--task-path", task, "--repo-root", repo]);
   assert.equal(result.status, 0, result.stdout);
@@ -82,7 +82,7 @@ test("execution-packet skips project docs for focused file-local behavior change
 });
 
 test("project-docs procedure is added by task-init only when its --paths context reports a doc_gap", () => {
-  const root = join(tmpdir(), `agent-workflow-project-docs-gap-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-project-docs-gap-");
   const repo = join(root, "repo");
   mkdirSync(join(repo, "docs", "modules"), { recursive: true });
   mkdirSync(join(repo, "src", "covered"), { recursive: true });
@@ -111,7 +111,7 @@ test("project-docs procedure is added by task-init only when its --paths context
 });
 
 test("execution-packet keeps the explicit managed_change bypass procedure-free", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-unmanaged-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-unmanaged-");
   const { repo, task } = setupPreflightTask(root);
   const reclassified = run(["reclassify", "--task-path", task, "--confirmed-by-user", "user", "--reason", "workflow bypass"] , { input: JSON.stringify({ managed_change: false }) });
   assert.equal(reclassified.status, 0, reclassified.stdout);
@@ -149,7 +149,7 @@ function setupPreflightTask(root, overrides = {}) {
 }
 
 test("execution-packet rejects a task whose lifecycle.status is not in_progress", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-preflight-status-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-preflight-status-");
   const { repo, task } = setupPreflightTask(root);
   assert.equal(run(["pause", "--task", task]).status, 0);
   const result = run(["execution-packet", "--task-path", task, "--repo-root", repo]);
@@ -158,7 +158,7 @@ test("execution-packet rejects a task whose lifecycle.status is not in_progress"
 });
 
 test("execution-packet rejects a task with an empty Goal section", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-preflight-goal-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-preflight-goal-");
   const { repo, task } = setupPreflightTask(root, { taskMd: "# Test\n\n## Goal\n\n## Scope\n\nJust this.\n\n## Completion criteria\n\n- [ ] done\n" });
   const result = run(["execution-packet", "--task-path", task, "--repo-root", repo]);
   assert.notEqual(result.status, 0);
@@ -166,7 +166,7 @@ test("execution-packet rejects a task with an empty Goal section", () => {
 });
 
 test("execution-packet rejects a task with incomplete classification", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-preflight-classification-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-preflight-classification-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   vcs(repo, ["init", "-q"]); vcs(repo, ["config", "user.email", "t@e.com"]); vcs(repo, ["config", "user.name", "t"]);
   writeFileSync(join(repo, "f.txt"), "one"); vcs(repo, ["add", "."]); vcs(repo, ["commit", "-q", "-m", "init"]);
@@ -186,7 +186,7 @@ test("execution-packet rejects a task with incomplete classification", () => {
 });
 
 test("task-init attests intent for a freeze-required flag automatically, and a later edit goes stale", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-preflight-intent-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-preflight-intent-");
   const { repo, task } = setupPreflightTask(root, { risk_flags: ["contract"] });
   const created = JSON.parse(readFileSync(join(task, "task.json"), "utf8"));
   assert.equal(created.intent_approval.source, "cli-attestation");
@@ -204,7 +204,7 @@ test("task-init attests intent for a freeze-required flag automatically, and a l
 });
 
 test("a freeze-required flag added later by task-write is attested immediately too", () => {
-  const root = join(tmpdir(), `agent-workflow-execution-packet-preflight-intent-reclassify-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-execution-packet-preflight-intent-reclassify-");
   const { repo, task } = setupPreflightTask(root, { risk_flags: [] });
   assert.equal(JSON.parse(readFileSync(join(task, "task.json"), "utf8")).intent_approval, undefined);
   const reclassified = run(["reclassify", "--task-path", task, "--confirmed-by-user", "user", "--reason", "scoped"], { input: JSON.stringify({ risk_flags: ["contract"] }) });
@@ -216,7 +216,7 @@ test("a freeze-required flag added later by task-write is attested immediately t
 });
 
 test("an installed runtime names procedures by their canonical home path, a checkout by repo-relative path", () => {
-  const root = join(tmpdir(), `agent-workflow-installed-procedures-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-installed-procedures-");
   const home = join(root, "home");
   const env = { ...process.env, HOME: home, USERPROFILE: home };
   const state = join(root, "state");

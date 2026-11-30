@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
 
 function fixture(name, files) {
-  const root = join(tmpdir(), `agent-workflow-${name}-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp(`agent-workflow-${name}-`);
   for (const [path, body] of Object.entries(files)) {
     const full = join(root, path);
     mkdirSync(full.replace(/[\\/][^\\/]+$/, ""), { recursive: true });

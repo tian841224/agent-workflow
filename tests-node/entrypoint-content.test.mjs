@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const IMPORTS = ["@~/.agents/AGENTS.md", "@agent-workflow/delegation.md"];
 const BEGIN = "<!-- agent-workflow v7 managed:start -->";
@@ -12,7 +12,7 @@ const count = (text, needle) => text.split(needle).length - 1;
 
 // Every install gets its own home, so canonical files and entry files never touch the real user home.
 function fixture(label) {
-  const root = join(tmpdir(), `agent-workflow-entrypoint-content-${label}-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp(`agent-workflow-entrypoint-content-${label}-`);
   const paths = { state: join(root, "state"), claude: join(root, "claude"), codex: join(root, "codex"), gemini: join(root, "gemini") };
   const env = { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home") };
   const run = (action, extra = []) => {

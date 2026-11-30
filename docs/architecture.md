@@ -27,7 +27,7 @@ covers:
 
 `.agents/` 擁有給 agent 讀取的 procedure；`src/hooks.ts` 定義 `CanonicalHookEvent` 與 `HookDecision`；`adapters/` 只保留平台 payload／輸出格式的轉接與 hook template。Adapter 不重新解釋 workflow 語意，也不複製 schema 規則。
 
-Node.js 20 以上版本是唯一 runtime family（對應 `package.json` 的 `engines.node: ">=20"`）。`src/` 是 TypeScript source，`dist/` 有兩個可部署 ESM bundle：`agent-workflow.mjs` 是完整 CLI，`agent-workflow-hook.mjs` 只含 hook 所需的程式：`hooks.ts`、`locale-hooks.ts`、`session-cleanup.ts`、`work-reminders.ts`、`core.ts` 與 `lifecycle/task-store.ts` 的常數。
+Node.js 20 以上版本是唯一 runtime family（對應 `package.json` 的 `engines.node: ">=20"`）。`src/` 是 TypeScript source，`dist/` 有 CLI 與 hook 兩個可部署 ESM bundle，另有供測試 runner／fixture 使用的 `agent-workflow-scratch.mjs` 共用 library：`agent-workflow.mjs` 是完整 CLI，`agent-workflow-hook.mjs` 只含 hook 所需的程式：`hooks.ts`、`locale-hooks.ts`、`session-cleanup.ts`、`work-reminders.ts`、`core.ts` 與 `lifecycle/task-store.ts` 的常數。
 
 完整 CLI 在確認 command 與 options 後才動態載入該 subsystem；esbuild 仍輸出單一 CLI bundle，延後的是 module initialization，不需要部署額外 chunks。locale hook 與手動 git-guard 執行後者，`memory-context` 等其餘指令執行前者，避免 locale hook 載入不相關的 CLI subsystem。
 
@@ -126,7 +126,7 @@ orchestration writable root 與 Claude additionalDirectories 只供 orchestratio
 
 手動 `git-guard` CLI：adapter 把 payload 正規化為 `CanonicalHookEvent`，checker 拒絕破壞性與隱藏執行 pattern。它沒有安裝為自動 hook，也不接收或證明使用者授權。選用的 Codex execpolicy rules 只對破壞性 Git 操作要求 prompt；installer 不自動安裝該 rules 檔。Claude 則由 installer 把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，讓平台自己跳出確認；非破壞性指令只需使用者在對話中同意，平台不再另外詢問。
 
-Session 清理 hook 與 context 注入分開。Codex 的 `SessionEnd` 清除該 session 的紀錄與 framework 標記，保留共用 app server 的程序與暫存檔。Claude 與 Antigravity 依各自的 session 事件及資源範圍清理，詳見 [platform hooks](modules/platform-hooks.md)。
+Session 清理 hook 與 context 注入分開：Claude／Codex 的 `SessionStart` 建立已登記的 session scratch 並補清已無使用者的紀錄，`SessionEnd` 回收自己的 scratch。Codex 保留共用 app server 的程序與暫存檔，Claude 依 session 結束原因處理子程序。Antigravity 沒有 session 事件，改在閒置的 `Stop` 清自己的 scratch、不關閉程序。`src/scratch.ts` 是 runtime、session 與測試共用的暫存擁有權及刪除 owner；task 清理沿用 close-task／supersede，不由 hook 判定結案。不依時間掃描共用 OS Temp。
 
 它只處理這個 session 自己產生的一次性資源，失敗一律放行（exit 0）並寫入 `<state-root>/logs/session-cleanup.jsonl`，不判定 task 結案，也不影響 task runtime 的 authority。`.agents/` 文件品質由 AGENTS pointer、`writing-for-agents`、review 與 contract lint 維持，不保存或驗證 session read proof，也沒有會阻擋操作的 PostToolUse guard（Claude 的 PostToolUse 只有 `edit-reminder`，它只注入提醒）。
 
@@ -194,3 +194,5 @@ managed state 記錄 package version、runtime hash、Node 路徑、platform tar
 - [使用指南](usage.md)：任務流程、驗收案例、subagent 與記憶。
 - [安裝與維護](installation.md)：環境需求、安裝選項與本機資料位置。
 - [版本演進](history.md)：完整歷史與各階段的改變。
+
+暫存擁有權、刪除邊界與失敗補清見 [暫存清理](modules/scratch-cleanup.md)。

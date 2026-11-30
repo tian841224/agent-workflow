@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8" });
@@ -23,12 +23,10 @@ test("skill verify is a no-op for unlocked framework skills", () => {
 });
 
 test("skill install/verify/remove round-trips a locally vendored skill through skills-lock.json", () => {
-  const root = join(tmpdir(), `agent-workflow-skill-pkg-${process.pid}-${Date.now()}`);
-  mkdirSync(root, { recursive: true });
+  const root = fixtureTemp("agent-workflow-skill-pkg-");
   cpSync(join(process.cwd(), "adapters"), join(root, "adapters"), { recursive: true });
   writeFileSync(join(root, "skills-lock.json"), JSON.stringify({ version: 1, skills: {} }));
-  const source = join(tmpdir(), `agent-workflow-skill-source-${process.pid}-${Date.now()}`);
-  mkdirSync(source, { recursive: true });
+  const source = fixtureTemp("agent-workflow-skill-source-");
   writeFileSync(join(source, "SKILL.md"), "---\nname: scratch\n---\n\nhello\n");
 
   const installed = JSON.parse(run(["skill", "--action", "Install", "--name", "scratch-test", "--from", source, "--source", "local/test", "--source-type", "local", "--root", root]).stdout);

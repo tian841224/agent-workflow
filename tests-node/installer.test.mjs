@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 // Install always writes canonical skills under the user's home regardless of the --*-target flags,
 // so every spawned install/repair gets its own home instead of racing on the developer's ~/.agents.
 const isolatedHome = (root) => ({ ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home") });
 
-function delegationFixture(t, copySource = false, prefix = "agent-workflow-delegation-") {
-  const root = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+function delegationFixture(copySource = false, prefix) {
+  const temp = fixtureTemp("agent-workflow-delegation-");
+  const root = prefix ? join(temp, prefix) : temp;
   const source = copySource ? join(root, "source") : process.cwd();
   if (copySource) {
     mkdirSync(join(source, "dist"), { recursive: true });
@@ -24,8 +24,8 @@ function delegationFixture(t, copySource = false, prefix = "agent-workflow-deleg
   return { root, source, run, manifestPath: join(source, "adapters", "managed-manifest.json"), codexConfigPath: join(source, "adapters", "codex", "managed-config.json"), claudeConfigPath: join(source, "adapters", "claude", "managed-config.json") };
 }
 
-test("verify identifies missing or changed Codex handlers while accepting user hooks", (t) => {
-  const { root, run } = delegationFixture(t);
+test("verify identifies missing or changed Codex handlers while accepting user hooks", () => {
+  const { root, run } = delegationFixture();
   const installed = run("install", "Codex");
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   const path = join(root, "codex", "hooks.json");
@@ -56,8 +56,8 @@ test("verify identifies missing or changed Codex handlers while accepting user h
   assert.ok(errors.some((error) => error.includes("UserPromptSubmit") && error.includes("hooks.json")), errors);
 });
 
-test("the installed Windows Codex handler passes its payload through PowerShell", { skip: process.platform !== "win32" }, (t) => {
-  const { root, run } = delegationFixture(t, false, "agent-workflow-Dev’ $& Team-");
+test("the installed Windows Codex handler passes its payload through PowerShell", { skip: process.platform !== "win32" }, () => {
+  const { root, run } = delegationFixture(false, "agent-workflow-Dev’ $& Team-");
   const installed = run("install", "Codex");
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   const hooks = JSON.parse(readFileSync(join(root, "codex", "hooks.json"), "utf8")).hooks;
@@ -72,8 +72,8 @@ test("the installed Windows Codex handler passes its payload through PowerShell"
   assert.match(context.additionalContext, /臺灣/);
 });
 
-test("verify resolves installed skill references and identifies missing targets", (t) => {
-  const { root, source, run } = delegationFixture(t, true);
+test("verify resolves installed skill references and identifies missing targets", () => {
+  const { root, source, run } = delegationFixture(true);
   const skill = join(source, ".agents", "skills", "root-cause", "SKILL.md");
   const body = readFileSync(skill, "utf8");
   writeFileSync(skill, body + "\n[Missing document](./missing-installed-reference.md)\n");
@@ -86,8 +86,8 @@ test("verify resolves installed skill references and identifies missing targets"
   assert.ok(existsSync(join(root, "state", "runtime", "schemas", "review-cause.schema.json")));
 });
 
-test("verify accepts a user-edited retired canonical skill without discarding its recovery record", (t) => {
-  const { root, run } = delegationFixture(t);
+test("verify accepts a user-edited retired canonical skill without discarding its recovery record", () => {
+  const { root, run } = delegationFixture();
   assert.equal(run("install", "Codex").status, 0);
   const statePath = join(root, "state", "managed-runtime.json");
   const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -102,9 +102,9 @@ test("verify accepts a user-edited retired canonical skill without discarding it
   assert.deepEqual(JSON.parse(readFileSync(statePath, "utf8")).files.at(-1), recovery);
 });
 
-test("Codex delegation installs two unpinned roles without changing other platform instructions", (t) => {
+test("Codex delegation installs two unpinned roles without changing other platform instructions", () => {
   for (const target of ["All", "Codex"]) {
-    const { root, run } = delegationFixture(t);
+    const { root, run } = delegationFixture();
     const entries = [join(root, "home", ".agents", "AGENTS.md"), join(root, "claude", "CLAUDE.md"), join(root, "codex", "AGENTS.md"), join(root, "gemini", "GEMINI.md")];
     for (const path of entries) {
       mkdirSync(join(path, ".."), { recursive: true });
@@ -164,8 +164,8 @@ test("Codex delegation installs two unpinned roles without changing other platfo
   }
 });
 
-test("the installed Codex routing contract defers when to dispatch to the shared rule and selects current native model capabilities", (t) => {
-  const { root, run } = delegationFixture(t);
+test("the installed Codex routing contract defers when to dispatch to the shared rule and selects current native model capabilities", () => {
+  const { root, run } = delegationFixture();
   const result = run("install", "Codex");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const body = readFileSync(join(root, "codex", "AGENTS.md"), "utf8");
@@ -181,9 +181,9 @@ test("the installed Codex routing contract defers when to dispatch to the shared
   assert.doesNotMatch(body, /gpt-\d|model_cache|resolver\.m?js/);
 });
 
-test("a native agent dropped from its platform configuration prunes only selected unchanged managed definitions", (t) => {
+test("a native agent dropped from its platform configuration prunes only selected unchanged managed definitions", () => {
   for (const edited of [false, true]) {
-    const { root, run, claudeConfigPath } = delegationFixture(t, true);
+    const { root, run, claudeConfigPath } = delegationFixture(true);
     // The shipped Claude adapter declares no agents, so the fixture declares one to have a definition to prune.
     writeFileSync(claudeConfigPath, JSON.stringify({ agents: { worker: { model: "sonnet", effort: "high" } } }));
     const installed = run("install");
@@ -205,8 +205,8 @@ test("a native agent dropped from its platform configuration prunes only selecte
   }
 });
 
-test("unsafe or missing native role sources fail before installation writes", (t) => {
-  const { root, source, run, codexConfigPath } = delegationFixture(t, true);
+test("unsafe or missing native role sources fail before installation writes", () => {
+  const { root, source, run, codexConfigPath } = delegationFixture(true);
   const original = JSON.parse(readFileSync(codexConfigPath, "utf8"));
   const cases = [
     { change: (config) => { config.agents.custom = { ...config.agents.reader, source: "adapters/codex/agents/missing.md" }; }, error: /agent source for custom is missing/ },
@@ -240,9 +240,9 @@ test("unsafe or missing native role sources fail before installation writes", (t
   assert.equal(claude.status, 0, claude.stdout + claude.stderr);
 });
 
-test("Claude install and repair ignore missing or malformed Codex configuration", (t) => {
+test("Claude install and repair ignore missing or malformed Codex configuration", () => {
   for (const value of [undefined, "invalid JSON", "null", "[]"]) {
-    const { root, run, codexConfigPath } = delegationFixture(t, true);
+    const { root, run, codexConfigPath } = delegationFixture(true);
     if (value === undefined) unlinkSync(codexConfigPath); else writeFileSync(codexConfigPath, value);
     for (const action of ["install", "repair", "verify"]) {
       const result = run(action, "Claude");
@@ -258,8 +258,8 @@ test("Claude install and repair ignore missing or malformed Codex configuration"
   }
 });
 
-test("installed runtime repairs private Codex outputs from the recorded source and prunes old shared copies", (t) => {
-  const { root, source, run } = delegationFixture(t, true);
+test("installed runtime repairs private Codex outputs from the recorded source and prunes old shared copies", () => {
+  const { root, source, run } = delegationFixture(true);
   const installed = run("install");
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   const runtime = join(root, "state", "runtime");
@@ -291,9 +291,9 @@ test("installed runtime repairs private Codex outputs from the recorded source a
   assert.equal(verified.status, 0, verified.stdout + verified.stderr);
 });
 
-test("Codex entrypoint verification ignores user text and uninstall preserves modified managed blocks", (t) => {
+test("Codex entrypoint verification ignores user text and uninstall preserves modified managed blocks", () => {
   for (const changed of [false, true]) {
-    const { root, run } = delegationFixture(t);
+    const { root, run } = delegationFixture();
     const installed = run("install", "Codex");
     assert.equal(installed.status, 0, installed.stdout + installed.stderr);
     const path = join(root, "codex", "AGENTS.md");
@@ -316,9 +316,9 @@ test("Codex entrypoint verification ignores user text and uninstall preserves mo
   }
 });
 
-test("Codex target relocation strips only unchanged old entrypoint blocks and keeps other platform records", (t) => {
+test("Codex target relocation strips only unchanged old entrypoint blocks and keeps other platform records", () => {
   for (const changed of [false, true]) {
-    const { root, source, run } = delegationFixture(t);
+    const { root, source, run } = delegationFixture();
     const oldCodex = join(root, "codex"); const newCodex = join(root, "codex-next");
     const runAt = (action, target = "Codex", extra = []) => spawnSync(process.execPath, [join(source, "dist", "agent-workflow.mjs"), action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", newCodex, "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: isolatedHome(root) });
     const installed = run("install");
@@ -360,7 +360,7 @@ test("Codex target relocation strips only unchanged old entrypoint blocks and ke
 });
 
 function retirementFixture() {
-  const root = join(tmpdir(), `agent-workflow-retirement-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-retirement-");
   const source = join(root, "source");
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
@@ -454,7 +454,7 @@ test("retirement archives unchanged legacy copies and keeps their canonical reco
 });
 
 test("install writes a standalone Node runtime and required skills", () => {
-  const root = join(tmpdir(), `agent-workflow-test-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-test-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const installed = run(["install", "--non-interactive", "--skills", "workflow", "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")]);
   assert.equal(installed.status, 0, installed.stderr);
@@ -466,7 +466,7 @@ test("install writes a standalone Node runtime and required skills", () => {
 });
 
 test("install and repair emit native workers that accept direct assignments", () => {
-  const root = join(tmpdir(), `agent-workflow-native-worker-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-native-worker-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
   const codexTarget = join(root, "codex");
@@ -487,7 +487,7 @@ test("install and repair emit native workers that accept direct assignments", ()
 });
 
 test("required implementation-spec installs on every platform on install and repair", () => {
-  const root = join(tmpdir(), `agent-workflow-platform-skills-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-platform-skills-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const targets = ["--target-agent", "All", "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   for (const action of ["install", "repair"]) {
@@ -513,7 +513,7 @@ test("required implementation-spec installs on every platform on install and rep
 });
 
 test("platform restriction repairs prune only unchanged managed files and reject invalid platforms", () => {
-  const root = join(tmpdir(), `agent-workflow-platform-repair-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-platform-repair-");
   const sandbox = join(root, "source");
   mkdirSync(join(sandbox, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(sandbox, "dist", bundle));
@@ -561,7 +561,7 @@ test("platform restriction repairs prune only unchanged managed files and reject
 });
 
 test("Ponytail native install is opt-in and dry-run only plans upstream commands", () => {
-  const root = join(tmpdir(), `agent-workflow-ponytail-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-ponytail-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const result = run(["install", "--non-interactive", "--skills", "workflow", "--ponytail", "--dry-run", "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")]);
   assert.equal(result.status, 0, result.stderr);
@@ -572,7 +572,7 @@ test("Ponytail native install is opt-in and dry-run only plans upstream commands
 });
 
 test("shared skill links migrate copies, preserve other platforms, and validate identity before uninstall", () => {
-  const root = join(tmpdir(), `agent-workflow-links-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-links-");
   const shared = join(root, "home", ".agents", "skills", "workflow");
   const claude = join(root, "claude", "skills", "workflow");
   const codex = join(root, "codex", "skills", "workflow");
@@ -623,7 +623,7 @@ test("shared skill links migrate copies, preserve other platforms, and validate 
 });
 
 test("existing extra skills share one version and conflicts or linked roots fail before writes", () => {
-  const root = join(tmpdir(), `agent-workflow-extra-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-extra-");
   const claudeRoot = join(root, "claude", "skills"); const codexRoot = join(root, "codex", "skills");
   for (const directory of [claudeRoot, codexRoot]) {
     mkdirSync(join(directory, "local-skill"), { recursive: true });
@@ -654,7 +654,7 @@ test("existing extra skills share one version and conflicts or linked roots fail
 });
 
 test("platform target relocation removes old managed links and keeps other platform records", () => {
-  const root = join(tmpdir(), `agent-workflow-relocate-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-relocate-");
   const state = join(root, "state"); const oldCodex = join(root, "codex-a"); const newCodex = join(root, "codex-b");
   const claude = join(root, "claude");
   const run = (action, platform, codex) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--state-root", state, "--target-agent", platform, "--claude-target", claude, "--codex-target", codex, "--antigravity-target", join(root, "gemini")], { encoding: "utf8", env: isolatedHome(root) });
@@ -672,7 +672,7 @@ test("platform target relocation removes old managed links and keeps other platf
 });
 
 test("equivalent shared roots are rejected before writes and Windows link target casing is equivalent", () => {
-  const root = join(tmpdir(), `agent-workflow-identity-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-identity-");
   const sharedRoot = join(root, "home", ".agents"); const state = join(root, "state");
   const run = (action, codex) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--target-agent", "Codex", "--state-root", state, "--codex-target", codex], { encoding: "utf8", env: isolatedHome(root) });
   const rejected = run("install", process.platform === "win32" ? sharedRoot.toUpperCase() : sharedRoot);
@@ -692,7 +692,7 @@ test("equivalent shared roots are rejected before writes and Windows link target
 });
 
 test("Design Lab installs Claude through the marketplace and Codex/Antigravity from a temporary clone", () => {
-  const root = join(tmpdir(), `agent-workflow-design-lab-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-design-lab-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const result = run(["install", "--non-interactive", "--skills", "workflow", "--design-and-refine", "--dry-run", "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")]);
   assert.equal(result.status, 0, result.stderr);
@@ -706,7 +706,7 @@ test("Design Lab installs Claude through the marketplace and Codex/Antigravity f
 });
 
 test("--integration installs any manifest entry, and an unknown name fails before anything is written", () => {
-  const root = join(tmpdir(), `agent-workflow-integration-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-integration-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const targets = ["--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   const known = run(["install", "--non-interactive", "--skills", "workflow", "--integration", "hallmark,ponytail", "--dry-run", ...targets]);
@@ -719,7 +719,7 @@ test("--integration installs any manifest entry, and an unknown name fails befor
 });
 
 test("Hallmark install is opt-in and plans a temporary clone, the upstream install command, and its removal", () => {
-  const root = join(tmpdir(), `agent-workflow-hallmark-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-hallmark-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const targets = ["--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   const plain = JSON.parse(run(["install", "--non-interactive", "--skills", "workflow", "--dry-run", ...targets]).stdout);
@@ -736,7 +736,7 @@ test("Hallmark install is opt-in and plans a temporary clone, the upstream insta
 });
 
 test("a cloned upstream is installed with its own command and the clone is removed afterwards, also on failure", () => {
-  const root = join(tmpdir(), `agent-workflow-hallmark-clone-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-hallmark-clone-");
   const home = join(root, "home"); const state = join(root, "state"); const upstream = join(root, "upstream-repo"); const sandbox = join(root, "sandbox");
   const git = (cwd, args) => { const result = spawnSync("git", ["-c", "user.email=t@e.com", "-c", "user.name=t", ...args], { cwd, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); };
   mkdirSync(join(upstream, "skills", "hallmark"), { recursive: true });
@@ -781,7 +781,7 @@ test("a cloned upstream is installed with its own command and the clone is remov
 });
 
 test("a global CLI shim resolves its recorded source from the managed state root", () => {
-  const root = join(tmpdir(), `agent-workflow-global-cli-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-global-cli-");
   const state = join(root, "state");
   const bin = join(root, "npm");
   mkdirSync(bin, { recursive: true });
@@ -806,7 +806,7 @@ test("a global CLI shim resolves its recorded source from the managed state root
 });
 
 test("repair removes legacy runtime files after replacing the bundle", () => {
-  const root = join(tmpdir(), `agent-workflow-repair-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-repair-");
   const state = join(root, "state");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   assert.equal(run(["install", "--non-interactive", "--state-root", state, "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")]).status, 0);
@@ -818,7 +818,7 @@ test("repair removes legacy runtime files after replacing the bundle", () => {
 });
 
 test("repeated repairs do not duplicate a platform's own managed hooks (Windows backslash paths)", () => {
-  const root = join(tmpdir(), `agent-workflow-repair-dedupe-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-repair-dedupe-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
   const targets = ["--claude-target", claudeTarget, "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
@@ -834,7 +834,7 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
 });
 
 test("session cleanup hooks install once per platform across repairs and uninstall removes them", () => {
-  const root = join(tmpdir(), `agent-workflow-session-hooks-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-session-hooks-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
   const codexTarget = join(root, "codex");
@@ -843,17 +843,15 @@ test("session cleanup hooks install once per platform across repairs and uninsta
   const run = (action) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--state-root", state, ...targets], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const files = [join(claudeTarget, "settings.json"), join(codexTarget, "hooks.json"), join(geminiTarget, "config", "hooks.json")];
   const count = (pattern) => files.map((file) => (readFileSync(file, "utf8").match(pattern) || []).length);
-  try {
-    for (const action of ["install", "repair", "repair"]) assert.equal(run(action).status, 0);
-    assert.deepEqual(count(/session-start --platform/g), [1, 1, 1]);
-    assert.deepEqual(count(/session-cleanup --platform/g), [1, 1, 1]);
-    assert.equal(run("uninstall").status, 0);
-    assert.deepEqual(count(/session-start|session-cleanup/g), [0, 0, 0]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  for (const action of ["install", "repair", "repair"]) assert.equal(run(action).status, 0);
+  assert.deepEqual(count(/session-start --platform/g), [1, 1, 1]);
+  assert.deepEqual(count(/session-cleanup --platform/g), [1, 1, 1]);
+  assert.equal(run("uninstall").status, 0);
+  assert.deepEqual(count(/session-start|session-cleanup/g), [0, 0, 0]);
 });
 
 test("repair removes retired Git guards on all platforms while preserving mixed user hooks", () => {
-  const root = join(tmpdir(), `agent-workflow-retire-git-policy-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-retire-git-policy-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
   const codexTarget = join(root, "codex");
@@ -894,7 +892,7 @@ test("repair removes retired Git guards on all platforms while preserving mixed 
 });
 
 test("install keeps clean-comments out of runtime hooks while retaining locale lint", () => {
-  const root = join(tmpdir(), `agent-workflow-clean-comments-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-clean-comments-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
   const targets = ["--claude-target", claudeTarget, "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
@@ -911,7 +909,7 @@ test("install keeps clean-comments out of runtime hooks while retaining locale l
 });
 
 test("repair preserves a platform's own Stop hook and adds none of its own", () => {
-  const root = join(tmpdir(), `agent-workflow-stop-merge-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-stop-merge-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
   const targets = ["--claude-target", claudeTarget, "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
@@ -928,7 +926,7 @@ test("repair preserves a platform's own Stop hook and adds none of its own", () 
 });
 
 test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own", () => {
-  const root = join(tmpdir(), `agent-workflow-antigravity-sweep-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-antigravity-sweep-");
   const state = join(root, "state");
   const antigravityTarget = join(root, "gemini");
   const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", antigravityTarget];
@@ -955,7 +953,7 @@ test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own
 });
 
 test("a fresh non-interactive install with no --skills selects only required skills; --skills all selects every skill", () => {
-  const root = join(tmpdir(), `agent-workflow-install-defaults-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-install-defaults-");
   const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const required = Object.entries(JSON.parse(readFileSync("adapters/managed-manifest.json", "utf8")).skills).filter(([, meta]) => meta.required === true).map(([name]) => name).sort();
@@ -972,7 +970,7 @@ test("a fresh non-interactive install with no --skills selects only required ski
 });
 
 test("a re-install with no --skills keeps the previous selection instead of dropping to required", () => {
-  const root = join(tmpdir(), `agent-workflow-install-retention-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-install-retention-");
   const state = join(root, "state");
   const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
@@ -988,7 +986,7 @@ test("a re-install with no --skills keeps the previous selection instead of drop
 });
 
 test("the installed entrypoint drops repo-only lines and points .agents links at the canonical home copy", () => {
-  const root = join(tmpdir(), `agent-workflow-entrypoint-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-entrypoint-");
   const sandbox = join(root, "source");
   mkdirSync(join(sandbox, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(sandbox, "dist", bundle));
@@ -1026,7 +1024,7 @@ test("the installed entrypoint drops repo-only lines and points .agents links at
 });
 
 test("doc-coauthoring is retired from the catalog", () => {
-  const root = join(tmpdir(), `agent-workflow-retired-doc-coauthoring-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-retired-doc-coauthoring-");
   const run = (skills) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", "install", "--non-interactive", "--skills", skills, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   assert.match(run("doc-coauthoring").stderr, /unknown skill/);
   const installed = run("all");
@@ -1039,7 +1037,7 @@ test("doc-coauthoring is retired from the catalog", () => {
 // A sandbox copy of the repository is the install source, so a test can delete a skill file from
 // the source after the first install without touching the real tree.
 function staleCanonicalFixture(label, { skillName = "workflow", relativePath = ["references", "stale.md"], target = "All", installArgs = [] } = {}) {
-  const root = join(tmpdir(), `agent-workflow-stale-canonical-${label}-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp(`agent-workflow-stale-canonical-${label}-`);
   const source = join(root, "source");
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
@@ -1135,7 +1133,7 @@ test("a dry run leaves a source-deleted canonical file and the managed state unt
 });
 
 test("Antigravity hook command assembly outputs clean node on Windows and avoids quote stripping", () => {
-  const root = join(tmpdir(), `agent-workflow-antigravity-quotes-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-antigravity-quotes-");
   const state = join(root, "state");
   const geminiTarget = join(root, "gemini");
   const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", geminiTarget];
@@ -1164,7 +1162,7 @@ test("Antigravity hook command assembly outputs clean node on Windows and avoids
 });
 
 test("canonical shared entrypoint never inherits unmanaged content from platform destinations", () => {
-  const root = join(tmpdir(), `agent-workflow-isolation-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-isolation-");
   const state = join(root, "state");
   const geminiTarget = join(root, "gemini");
   const claudeTarget = join(root, "claude");

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 // install writes canonical skills under the home directory, so each install gets its own.
@@ -11,7 +11,7 @@ const isolatedHome = (root) => ({ ...process.env, HOME: join(root, "home"), USER
 let installedRoot;
 let policy;
 test.before(() => {
-  installedRoot = join(tmpdir(), `agent-workflow-locale-hooks-${process.pid}-${Date.now()}`);
+  installedRoot = fixtureTemp("agent-workflow-locale-hooks-");
   const install = spawnSync(process.execPath, [cli, "install", "--non-interactive", "--state-root", join(installedRoot, "state"), "--claude-target", join(installedRoot, "claude"), "--codex-target", join(installedRoot, "codex"), "--antigravity-target", join(installedRoot, "gemini")], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(installedRoot) });
   assert.equal(install.status, 0, install.stderr);
   policy = JSON.parse(readFileSync(join(installedRoot, "state", "runtime", "localization-tw-policy.json"), "utf8"));
@@ -63,7 +63,7 @@ test("there is no after-reply lint: the retired locale-lint hook command is reje
 });
 
 test("locale-context is a no-op with exit 0 when no localization policy is installed", () => {
-  const root = join(tmpdir(), `agent-workflow-locale-none-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-locale-none-");
   const state = join(root, "state");
   const install = spawnSync(process.execPath, [cli, "install", "--non-interactive", "--skills", "workflow", "--state-root", state, "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   assert.equal(install.status, 0, install.stderr);

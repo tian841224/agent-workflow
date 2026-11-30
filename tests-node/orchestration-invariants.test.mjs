@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const run = (args, root) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", "orchestrate", ...args, "--id", "demo", "--state-root", root], { cwd: process.cwd(), encoding: "utf8" });
-const freshRoot = (suffix) => join(tmpdir(), `agent-workflow-orchestration-${suffix}-${process.pid}-${Date.now()}`);
+const freshRoot = (suffix) => fixtureTemp(`agent-workflow-orchestration-${suffix}-`);
 
 test("protocol 3 is the default engine when --protocol is omitted", () => {
   // A missing batch is reported by the protocol 3 state reader, not by a v2 phase tracker default.

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
 
 test("contract-lint reports a retired name, an unknown CLI command and a missing schema reference", () => {
-  const root = join(tmpdir(), `agent-workflow-lint-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-lint-");
   for (const folder of ["schemas", "templates", ".agents/skills/workflow"]) mkdirSync(join(root, folder), { recursive: true });
   for (const schema of ["workflow-policy.json", "task.schema.json"]) cpSync(join(process.cwd(), "schemas", schema), join(root, "schemas", schema));
   writeFileSync(join(root, ".agents", "skills", "workflow", "SKILL.md"), "# Fixture\n");
@@ -27,7 +27,7 @@ test("contract-lint reports a retired name, an unknown CLI command and a missing
 });
 
 test("knowledge entries are written through knowledge.schema.json and land under the resolved project id", () => {
-  const root = join(tmpdir(), `agent-workflow-knowledge-contract-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-knowledge-contract-");
   const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
   const git = (args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
   git(["init", "-q"]); git(["config", "user.email", "t@e.com"]); git(["config", "user.name", "t"]);
@@ -45,14 +45,14 @@ test("knowledge entries are written through knowledge.schema.json and land under
 });
 
 test("a knowledge entry defaults to needs_verification rather than a status outside the schema", () => {
-  const root = join(tmpdir(), `agent-workflow-knowledge-default-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-knowledge-default-");
   const captured = run(["knowledge", "--action", "Upsert", "--scope", "Global", "--approved-by-user", "--topic", "default-status", "--content", "body", "--state-root", join(root, "state")]);
   assert.equal(captured.status, 0, captured.stderr);
   assert.match(readFileSync(JSON.parse(captured.stdout).path, "utf8"), /^status: needs_verification$/m);
 });
 
 test("memory-context drops entries that match none of the query terms", () => {
-  const root = join(tmpdir(), `agent-workflow-memory-query-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-memory-query-");
   const state = join(root, "state");
   const upsert = (topic, content) => run(["knowledge", "--action", "Upsert", "--scope", "Global", "--approved-by-user", "--topic", topic, "--content", content, "--state-root", state]);
   const redis = upsert("redis-cache-keys", "REDIS_DISTINCTIVE_TEXT");

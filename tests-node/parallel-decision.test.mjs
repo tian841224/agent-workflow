@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 const cli = join(process.cwd(), "dist/agent-workflow.mjs");
 const run = (args, input) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", input });
 const ok = (result) => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "parallel-decision-"));
+  const root = fixtureTemp("parallel-decision-");
   const repo = join(root, "repo"), state = join(root, "state");
   mkdirSync(repo); mkdirSync(state);
   for (const args of [["init", "-q"], ["config", "user.name", "test"], ["config", "user.email", "test@example.invalid"]]) assert.equal(spawnSync("git", ["-C", repo, ...args]).status, 0);
@@ -31,11 +31,11 @@ function fixture() {
     ok(run(["approve-intent", "--task-path", dir, "--confirmed-by", "test"]));
     return { init, task: JSON.parse(readFileSync(plan.parent_task_path, "utf8")) };
   }
-  return { root, repo, state, plan, action, parent };
+  return { repo, state, plan, action, parent };
 }
-function withFixture(fn) { const f = fixture(); try { fn(f); } finally { rmSync(f.root, { recursive: true, force: true }); } }
 
-test("managed tasks emit no framework candidacy or mandatory subagent assessment", () => withFixture(f => {
+test("managed tasks emit no framework candidacy or mandatory subagent assessment", () => {
+  const f = fixture();
   const { init, task } = f.parent();
   assert.equal(Object.hasOwn(init, "parallel_hint"), false);
   assert.doesNotMatch(JSON.stringify(init.next), /assess independent work|parallel_hint/);
@@ -45,24 +45,27 @@ test("managed tasks emit no framework candidacy or mandatory subagent assessment
   for (const key of ["recommendation", "worthwhile", "parallel_reason"]) assert.equal(Object.hasOwn(assessed, key), false);
   assert.equal(existsSync(join(f.state, "orchestration")), false);
   assert.equal(assessed.worker_count, 2);
-}));
-test("optional legacy rationale does not select an execution mode", () => withFixture(f => {
+});
+test("optional legacy rationale does not select an execution mode", () => {
+  const f = fixture();
   assert.equal(ok(f.action("Assess", { ...f.plan, parallel_reason: "" })).eligible, true);
   const withoutReason = { ...f.plan }; delete withoutReason.parallel_reason;
   assert.equal(ok(f.action("Assess", withoutReason)).eligible, true);
   assert.equal(ok(f.action("Assess", { ...f.plan, parallel_reason: " " })).eligible, true);
   const workers = f.plan.workers.map(w => ({ ...w, completion_criteria: "" }));
   assert.equal(ok(f.action("Assess", { ...f.plan, workers })).eligible, false);
-}));
+});
 test("parent risk flags do not decide whether native subagents are used", () => {
-  for (const flag of ["schema", "migration", "irreversible", "unclear_requirements"]) withFixture(f => {
+  for (const flag of ["schema", "migration", "irreversible", "unclear_requirements"]) {
+    const f = fixture();
     const { init } = f.parent([flag]);
     assert.equal(Object.hasOwn(init, "parallel_hint"), false);
     assert.equal(ok(f.action("Assess")).eligible, true);
     assert.equal(f.action("Prepare").status, 0);
-  });
+  }
 });
-test("coordinator risk scopes reject malformed paths and ownership overlap in both directions", () => withFixture(f => {
+test("coordinator risk scopes reject malformed paths and ownership overlap in both directions", () => {
+  const f = fixture();
   f.parent(["schema"]);
   for (const risk of [
     { flag: "schema", paths: [], reason: "independent" },
@@ -86,9 +89,10 @@ test("coordinator risk scopes reject malformed paths and ownership overlap in bo
   }
   const plan = { ...f.plan, workers: f.plan.workers.map((w,i) => i ? w : { ...w, file_ownership: ["db/child"] }), coordinator_risks: [{ flag: "schema", paths: ["db"], reason: "coordinator owns ordered migration" }] };
   assert.equal(ok(f.action("Assess", plan)).eligible, false);
-}));
+});
 
-test("focused code tasks with two acceptance cases can split one-file work packages", () => withFixture(f => {
+test("focused code tasks with two acceptance cases can split one-file work packages", () => {
+  const f = fixture();
   const cases = "\n### Acceptance cases\n\n" + ["API", "UI"].map((name, index) => `- **AC${index + 1}** ${name}\n  - Given ${name}\n  - When checked\n  - Then passes\n  - Verify: \`node --version\`\n`).join("");
   const { init } = f.parent([], { code_change: true, impact_effect: "local_behavior" }, cases);
   assert.equal(init.plan.exploration_profile, "focused");
@@ -96,9 +100,10 @@ test("focused code tasks with two acceptance cases can split one-file work packa
   assert.ok(!init.procedures.some(path => path.endsWith("orchestration.md")));
   f.plan.workers.forEach((worker, index) => { worker.acceptance = [`AC${index + 1}`]; worker.planned_files = [worker.file_ownership[0]]; });
   assert.equal(ok(f.action("Assess")).eligible, true);
-}));
+});
 
-test("schema validation rejects coerced decision fields and worker parents cannot resplit", () => withFixture(f => {
+test("schema validation rejects coerced decision fields and worker parents cannot resplit", () => {
+  const f = fixture();
   assert.equal(ok(f.action("Assess", { ...f.plan, parallel_reason: 42 })).eligible, false);
   assert.equal(ok(f.action("Assess", { ...f.plan, coordinator_risks: "schema" })).eligible, false);
   for (const scope of [".", "api.txt/./child", "api.txt//child"]) {
@@ -109,9 +114,10 @@ test("schema validation rejects coerced decision fields and worker parents canno
   assert.equal(Object.hasOwn(init, "parallel_hint"), false);
   assert.ok(!init.procedures.some(path => path.endsWith("orchestration.md")));
   assert.equal(ok(f.action("Assess")).eligible, false);
-}));
+});
 
-test("completion-only legacy workers retain criteria across both Retry paths", () => withFixture(f => {
+test("completion-only legacy workers retain criteria across both Retry paths", () => {
+  const f = fixture();
   const legacyPlan = { ...f.plan };
   delete legacyPlan.parallel_reason;
   const batch = ok(f.action("Prepare", legacyPlan)).batch;
@@ -133,8 +139,9 @@ test("completion-only legacy workers retain criteria across both Retry paths", (
     const packet = JSON.parse(readFileSync(retried.workers[0].packet_path, "utf8"));
     assert.equal(packet.assignment.completion_criteria, criteria);
   }
-}));
-test("scoped risk packets prevent recursive orchestration and preserve scopes on Retry", () => withFixture(f => {
+});
+test("scoped risk packets prevent recursive orchestration and preserve scopes on Retry", () => {
+  const f = fixture();
   f.parent(["schema"], {}, "\n### Acceptance cases\n\n- **AC1** API\n  - Given API\n  - When checked\n  - Then passes\n  - Verify: `node --version`\n- **AC2** UI\n  - Given UI\n  - When checked\n  - Then passes\n  - Verify: `node --version`\n");
   f.plan.workers[0].acceptance = ["AC1"]; f.plan.workers[1].acceptance = ["AC2"];
   f.plan.coordinator_risks = [{ flag: "schema", paths: ["db"], reason: "coordinator migrates after independent slices" }];
@@ -158,8 +165,9 @@ test("scoped risk packets prevent recursive orchestration and preserve scopes on
   const packet = JSON.parse(readFileSync(retried.workers[0].packet_path, "utf8"));
   assert.deepEqual(packet.assignment.shared_files_read_only.sort(), ["contract.txt", "db"]);
   assert.equal(packet.assignment.attempt, 2);
-}));
-test("parent acceptance distribution rejects omitted duplicated and unknown cases", () => withFixture(f => {
+});
+test("parent acceptance distribution rejects omitted duplicated and unknown cases", () => {
+  const f = fixture();
   f.parent([], {}, "\n### Acceptance cases\n\n- **AC1** API\n  - Given API\n  - When checked\n  - Then passes\n  - Verify: `node --version`\n- **AC2** UI\n  - Given UI\n  - When checked\n  - Then passes\n  - Verify: `node --version`\n");
   f.plan.workers[0].acceptance = ["AC1"]; f.plan.workers[1].acceptance = ["AC2"];
   assert.equal(ok(f.action("Assess")).eligible, true);
@@ -168,14 +176,16 @@ test("parent acceptance distribution rejects omitted duplicated and unknown case
     assert.equal(ok(f.action("Assess", plan)).eligible, false);
     assert.notEqual(f.action("Prepare", plan).status, 0);
   }
-}));
-test("legacy plans prepare without new optional decision fields", () => withFixture(f => {
+});
+test("legacy plans prepare without new optional decision fields", () => {
+  const f = fixture();
   const { parallel_reason, ...legacy } = f.plan;
   const batch = ok(f.action("Prepare", legacy)).batch;
   assert.equal(batch.workers.length, 2);
-}));
+});
 
-test("agent can choose one worker while split integrity remains mandatory", () => withFixture(f => {
+test("agent can choose one worker while split integrity remains mandatory", () => {
+  const f = fixture();
   const single = { ...f.plan, max_workers: 1, workers: [f.plan.workers[0]] };
   delete single.parallel_reason;
   assert.equal(ok(f.action("Assess", single)).eligible, true);
@@ -190,4 +200,4 @@ test("agent can choose one worker while split integrity remains mandatory", () =
     assert.match(ok(f.action("Assess", plan)).errors.join(";"), /ownership overlaps/);
     assert.notEqual(f.action("Prepare", plan).status, 0);
   }
-}));
+});

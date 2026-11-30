@@ -213,7 +213,7 @@ export function evidenceRun(value: string, requirementId: string | string[], sum
   catch (error) { output({ valid: false, errors: [String((error as Error).message || error)] }); return 1; }
   // Nothing holds the task lock across the spawn: a long command must not block every other writer.
   // appendRunEvidence re-checks both hashes afterwards, so a task edited meanwhile is rejected.
-  const result = runCommand(argv, cwdValue);
+  const result = runCommand(argv, cwdValue, { taskPath: path });
   if (result.error) { output({ valid: false, errors: [`evidence-run: command could not be started: ${String(result.error.message)}`] }); return 1; }
   const execution: ExecutionProof = {
     command: argv.join(" "), cwd: cwdValue, exitCode: result.status ?? 1,

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fixtureTemp } from "./helpers/temp.mjs";
 
 test("migration preserves a task backup and marks legacy evidence unverified", () => {
-  const root = join(tmpdir(), `agent-workflow-migration-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-migration-");
   const task = join(root, "projects", "project", "tasks", "legacy"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "---\nid: legacy\nstatus: in_progress\n---\n\nlegacy intent\n");
   const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "migrate-state", "--state-root", root], { cwd: process.cwd(), encoding: "utf8" });
@@ -24,7 +24,7 @@ test("migration preserves a task backup and marks legacy evidence unverified", (
 });
 
 test("a schema_version 2 frozen task migrates to the latest schema with intent_approval cleared and legacy-unverified evidence", () => {
-  const root = join(tmpdir(), `agent-workflow-migration-v3-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-migration-v3-");
   const task = join(root, "projects", "project", "tasks", "frozen-task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Frozen task\n\n## Goal\n\nMigrate this task to schema v5.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   writeFileSync(join(task, "task.json"), JSON.stringify({
@@ -50,7 +50,7 @@ test("a schema_version 2 frozen task migrates to the latest schema with intent_a
 });
 
 test("re-running migrate-state against an already-migrated task.json produces no further change", () => {
-  const root = join(tmpdir(), `agent-workflow-migration-idempotent-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-migration-idempotent-");
   const task = join(root, "projects", "project", "tasks", "frozen-task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Frozen task\n\n## Goal\n\nMigrate this task to schema v5.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
   writeFileSync(join(task, "task.json"), JSON.stringify({
@@ -67,7 +67,7 @@ test("re-running migrate-state against an already-migrated task.json produces no
 });
 
 test("schema v4 execution evidence migrates to the latest schema with a backup and without timing fields", () => {
-  const root = join(tmpdir(), `agent-workflow-migration-v4-v5-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-migration-v4-v5-");
   const task = join(root, "projects", "project", "tasks", "timed-task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Timed task\n\n## Goal\n\nStrip obsolete execution timing fields.\n\n## Scope\n\nMigration fixture.\n\n## Completion criteria\n\n- [ ] fixture is migrated\n");
   const legacy = {
@@ -100,7 +100,7 @@ test("schema v4 execution evidence migrates to the latest schema with a backup a
 });
 
 test("AC3 schema v6 Codex delegation fields are dropped with a backup and can no longer be written", () => {
-  const root = join(tmpdir(), `agent-workflow-migration-v6-v7-${process.pid}-${Date.now()}`);
+  const root = fixtureTemp("agent-workflow-migration-v6-v7-");
   const task = join(root, "projects", "project", "tasks", "20260101-000000-codex-task"); mkdirSync(task, { recursive: true });
   writeFileSync(join(task, "task.md"), "# Codex task\n\n## Goal\n\nDrop the retired delegation fields.\n\n## Scope\n\nMigration fixture.\n\n## Completion criteria\n\n- [ ] fixture is migrated\n");
   const legacy = {

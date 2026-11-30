@@ -22,12 +22,12 @@ covers:
 
 ## Flow
 
-建置 CLI 與 hook bundle → runner 選取測試 → Node test runner 執行 → 以 exit code 回報結果。
+建置 CLI、hook 與共用 scratch library → runner 選取測試並建立批次 scratch → Node test runner 繼承暫存環境 → finally 清理並以 exit code 回報結果。
 指定路徑不存在或沒有選到測試時失敗，不偷偷改跑全套。
 
 ## Shared state
 
-測試透過暫存 fixture 驗證檔案、任務與安裝狀態；安裝測試使用獨立 home 與平台目錄。
+測試透過暫存 fixture 驗證檔案、任務與安裝狀態；安裝測試使用獨立 home 與平台目錄。fixture 統一使用 `tests-node/helpers/temp.mjs`，測試檔結束的 after 以共用 scratch 清理器清除；單獨以 node --test 執行也適用。來源 bundle helper 保留 .mjs 副檔名。
 
 ## Invariants and gotchas
 
@@ -35,6 +35,8 @@ covers:
 驗證安裝產物與來源一致屬於程式測試；驗證來源必須包含某句話則不屬於。
 測試不得寫入真實 state root：`scripts/run-tests.mjs` 為測試子行程設定暫存的 `AGENT_WORKFLOW_STATE_ROOT`，結束後移除；測試自己設定的 state root 照常覆蓋。直接執行 `node --test` 不受這項保護。
 文件檢查器自身的解析、錯誤偵測與輸出契約仍是程式行為，使用 fixture 驗證；不把現有 repo 的文件品質當成測試通過條件。
+
+清理失敗會讓測試失敗，不能把殘留當成成功。測試 runner 以獨立 `AGENT_WORKFLOW_TEST_STATE_ROOT` 管理批次與 fixture，保留命令失敗的 exit code；異常中止的 scope 由後續啟動補清。細節見 [暫存清理](scratch-cleanup.md)。
 
 ## Unverified
 
