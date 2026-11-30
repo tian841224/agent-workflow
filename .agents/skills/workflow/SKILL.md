@@ -20,7 +20,7 @@ description: "需要判斷是否進入 managed workflow，或執行已編譯計�
    - 確認須對應這份規格；最初的開發請求、只確認需求方向或沒有回覆，都不算規格核准。取得明確確認後才退出 Plan mode、執行 task-init 與實作；規格有影響行為、範圍、契約或驗收的變更時，先重新取得確認。
    - 其餘 managed 任務維持目標、範圍與完成條件流程。
    - 樣板是 `~/.agents/templates/task.md`，必要的二級標題為 `## Goal`／`## Scope`／`## Completion criteria`。`code_change: true` 時，在 Completion criteria 下寫 `### Acceptance cases`，每條包含 Given／When／Then 與一行 Verify 指令（放在 code span 內）。UI 行為的驗證方式見 [evidence.md](evidence.md#validation-command)。
-4. 用 `task-init --paths <這次會碰到的路徑>` 建立 task。回傳內容：
+4. 用 `task-init --paths <這次會碰到的路徑>` 建立 task；task 目錄建在 `agent-workflow project-resolver --path <repo>` 回傳的 `task_root` 底下。回傳內容：
    - plan（含 `suggested`）、`procedures`、`readiness`、`next`
    - `suggested` 的項目不進 gate；開始它涵蓋的工作前，先讀該項的 `skill`
    - `context`：相關的專案文件、記憶，以及改過同一批路徑的已結案 task
@@ -40,7 +40,7 @@ description: "需要判斷是否進入 managed workflow，或執行已編譯計�
 
 task 狀態一律經由下列指令寫入。`<task>` 是 task 目錄，也可以給其中的 task.md。參數錯誤時，錯誤訊息會列出合法參數。
 
-- 建立：`echo '<分類 JSON>' | agent-workflow task-init --task-path <task> --repo-root <repo> --paths <path1,path2>`。使用者已確認規格時加上 `--confirmed-by <確認來源> --as-user`。規格在計畫檔時，同一次 shell 呼叫先執行 `cp <計畫檔> <task>/task.md` 再建立。
+- 建立（`<task>` 在 `project-resolver --path <repo>` 的 `task_root` 底下）：`echo '<分類 JSON>' | agent-workflow task-init --task-path <task> --repo-root <repo> --paths <path1,path2>`。使用者已確認規格時加上 `--confirmed-by <確認來源> --as-user`。規格在計畫檔時，同一次 shell 呼叫先執行 `cp <計畫檔> <task>/task.md` 再建立。
 - intent 變動後重新確認：`agent-workflow approve-intent --task-path <task> --confirmed-by <確認來源> --as-user`
 - 補分類、加 flag 或調高 confidence：`echo '{...}' | agent-workflow task-write --task-path <task>`。移除 flag 或降級只能用 `reclassify --confirmed-by-user <文字> --reason <文字>`。
 - 驗收案例與 proof，Verify 指令相同的可以合併成一次：`agent-workflow evidence-run --task-path <task> --requirement-id acceptance.AC1,acceptance.AC2 --summary <結論> --cwd <repo> -- <command>`
