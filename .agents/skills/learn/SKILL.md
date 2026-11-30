@@ -34,6 +34,7 @@ agent-workflow learn --action Capture --cwd <cwd> --state-root <state-root> --sc
 
 3. If an existing entry is wrong, use `--supersedes` for a narrower replacement or `--forget` only when the user has said it is wrong. Keep complementary entries.
 4. Tell the user briefly what was recorded only after a write succeeds.
+5. Promote an entry to `verified` only when the user confirms it is still correct: `agent-workflow knowledge --action Verify --id <content_sha256 or an 8+ character prefix> --approved-by-user`.
 
 ## Shared memory
 

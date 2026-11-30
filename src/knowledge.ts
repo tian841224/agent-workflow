@@ -71,6 +71,19 @@ export function knowledge(action: string, options: Map<string, string | boolean 
   const project = resolveProjectId(option(options, "project-id") || undefined, option(options, "cwd") || process.cwd());
   const base = knowledgeBase(root, scope, project); const found = scope === "All" ? entries(root).filter((path) => path.includes("knowledge")) : entries(base);
   if (action === "Search" || action === "List") { const terms = option(options, "query").toLowerCase().split(/\s+/).filter(Boolean); const matching = found.filter((path) => { const body = readFileSync(path, "utf8"); return !terms.length || terms.every((term) => body.toLowerCase().includes(term)); }).map((path) => ({ path, excerpt: frontmatterBody(readFileSync(path, "utf8")).trim().slice(0, 180) })); output(action === "List" ? matching.map((item) => item.path) : matching.slice(0, Number(option(options, "limit") || 8))); return 0; }
+  if (action === "Verify") {
+    // 升級成 verified 等於使用者確認記憶仍正確，所以一律要求 --approved-by-user；範圍沿用 --scope。
+    const id = option(options, "id").trim().toLowerCase();
+    if (id.length < 8 || options.get("approved-by-user") !== true) throw new Error("Verify requires --id (at least 8 characters of content_sha256) and --approved-by-user");
+    const matches = found.filter((path) => String(metadata(readFileSync(path, "utf8")).content_sha256 || "").startsWith(id));
+    if (matches.length !== 1) throw new Error(matches.length ? `Verify --id matches ${matches.length} entries; use a longer prefix` : `no entry in this scope: ${id}`);
+    const [path] = matches; const body = readFileSync(path, "utf8"); const fields = metadata(body);
+    if (fields.status === "superseded") throw new Error(`entry is superseded and cannot be verified: ${path}`);
+    if (fields.status === "verified") { output({ path, id: fields.content_sha256, status: "verified", changed: false }); return 0; }
+    const updated = setField(setField(setField(body, "status", "verified"), "verified_by", "user"), "updated_at", now());
+    writeAtomic(path, updated);
+    output({ path, id: fields.content_sha256, status: "verified", changed: true }); return 0;
+  }
   if (action !== "Upsert") throw new Error(`unsupported knowledge action: ${action}`);
   const topic = option(options, "topic").trim(); const content = option(options, "content").trim();
   if (!topic || !content) throw new Error("Upsert requires --topic and --content");
