@@ -34,3 +34,11 @@
   - When <action, e.g. the user clicks the login button>
   - Then <observable result, e.g. the API returns a valid JWT and the page redirects to home>
   - Verify: `<command, e.g. npx playwright test e2e/login.spec.ts -g AC1>`
+
+## Review anchors
+
+<!-- Code-change tasks only; written after approval and before changing code. The entrypoints,
+     callers and shared state the change runs through. Every review round reads these, so add a line
+     before a fix reaches a file or symbol not listed yet. -->
+
+- <repo-relative path> :: <symbol> — <its role in the flow>

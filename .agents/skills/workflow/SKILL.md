@@ -27,7 +27,7 @@ description: "需要判斷是否進入 managed workflow，或執行已編譯計�
 
    Managed 開發任務在建立 task 時一併記錄剛取得的規格確認，參數與適用條件依 [risk-flags.md](risk-flags.md#意圖確認)。
 
-   `readiness.ready` 為 false 時先處理 blockers。開發前先讀 context 列出的文件與記憶。
+   `readiness.ready` 為 false 時先處理 blockers。開發前先讀 context 列出的文件與記憶。`code_change: true` 時，動手修改前依 [evidence.md](evidence.md#shared-analysis) 把這次流程經過的檔案與方法標記在 task.md 的 `## Review anchors`。
 
    跨模組，或涉及契約、資料、狀態與失敗恢復的修改，接著依 [expansion.md](../implementation-spec/expansion.md) 把規格展開到可直接實作。若發現規格缺口，先補 task.md，必要時更新分類，實質規格變更回到第 3 步重新確認，intent 確認依 [risk-flags.md](risk-flags.md)。
 

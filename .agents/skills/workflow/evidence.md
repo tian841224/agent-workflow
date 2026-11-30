@@ -12,6 +12,12 @@ contracts, important error, retry or concurrency branches, validation commands, 
 in that map, adding only the conclusion unique to each item. The map is working context for the
 implementation and the reviewer brief; it is not recorded as evidence.
 
+Before changing code, write the map's entrypoints, affected callers and shared state into task.md under
+`## Review anchors`, one `- <repo-relative path> :: <symbol> — <its role in the flow>` per line.
+`pre-review` returns them as `anchors` on every round, so each fix is reviewed against the whole flow
+and not only its own delta ([review.md](review.md)). The section is outside the intent hash; adding an
+anchor needs no new approval.
+
 ## Recording
 
 Only runtime-executed runs count. `evidence-run` executes the command itself and records its exit code,

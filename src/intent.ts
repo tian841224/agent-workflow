@@ -47,6 +47,14 @@ export function intentHash(taskMd: string): string {
   return sha256(canonicalJson(picked));
 }
 
+// The files and symbols marked under `## Review anchors` before implementation: the entrypoints,
+// callers and shared state the change runs through. The section sits outside the intent hash, so an
+// anchor added while fixing a finding needs no new approval.
+export function reviewAnchors(markdown: string): string[] {
+  const body = (sections(markdown).get("review anchors") || "").replace(/<!--[\s\S]*?-->/g, "");
+  return body.split(/\r?\n/).flatMap((line) => { const item = line.match(/^[-*]\s+(.+?)\s*$/); return item ? [item[1]] : []; });
+}
+
 export type AcceptanceCase = { id: string; title: string; given: string; when: string; then: string; verify: string; command: string };
 export type AcceptanceParse = { declared: boolean; cases: AcceptanceCase[]; errors: string[] };
 

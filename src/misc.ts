@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { changedPaths, diffFingerprint, git, JsonObject, output, projectIdentity, sha256, stateRoot, workspaceFingerprint } from "./core.js";
-import { acceptanceCases } from "./intent.js";
+import { acceptanceCases, reviewAnchors } from "./intent.js";
 import { latestEvidence, pathDigests } from "./lifecycle/evidence.js";
 import { task, taskPath as resolveTaskPath } from "./lifecycle/task-store.js";
 import { compilePlanForTaskPath } from "./workflow-policy.js";
@@ -21,7 +21,9 @@ export function fingerprint(path: string, base = "", paths: string[] = []): numb
 
 // The reviewer's brief for this round. Round 1 covers the whole delivery; a later round covers only
 // the paths whose content changed since the previous review, plus that review's findings, so a fix
-// is re-reviewed without re-reading everything that already passed.
+// is re-reviewed without re-reading everything that already passed. Every round also carries the
+// anchors marked in task.md, because a delta alone cannot show whether successive fixes still add up
+// to the flow the task set out to build.
 function reviewScope(repoRoot: string, taskJsonPath: string): JsonObject {
   const state = task(taskJsonPath);
   const base = String(state.base_commit || "") || git(repoRoot, ["rev-parse", "HEAD"]).stdout.trim();
@@ -39,9 +41,10 @@ function reviewScope(repoRoot: string, taskJsonPath: string): JsonObject {
   }
   const plan = compilePlanForTaskPath(state, taskJsonPath);
   const taskMd = join(dirname(taskJsonPath), "task.md");
-  const acceptance = existsSync(taskMd) ? acceptanceCases(readFileSync(taskMd, "utf8")).cases.map((item) => ({ id: item.id, given: item.given, when: item.when, then: item.then })) : [];
+  const markdown = existsSync(taskMd) ? readFileSync(taskMd, "utf8") : "";
+  const acceptance = acceptanceCases(markdown).cases.map((item) => ({ id: item.id, given: item.given, when: item.when, then: item.then }));
   return {
-    round: reviews.length + 1, scope, base, paths,
+    round: reviews.length + 1, scope, base, paths, anchors: reviewAnchors(markdown),
     ...(previous ? { previous: { result: previous.result, summary: previous.summary } } : {}),
     acceptance,
     checklist: plan.checklist,

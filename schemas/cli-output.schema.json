@@ -390,14 +390,15 @@
       "additionalProperties": false
     },
     "reviewBrief": {
-      "description": "One review round's scope. scope is full on the first round and delta afterwards, covering only paths whose content changed since the previous review.",
+      "description": "One review round's scope. scope is full on the first round and delta afterwards, covering only paths whose content changed since the previous review. anchors is the same on every round: the files and symbols task.md marks under '## Review anchors'.",
       "type": "object",
-      "required": ["round", "scope", "paths"],
+      "required": ["round", "scope", "paths", "anchors"],
       "properties": {
         "round": { "type": "integer", "minimum": 1 },
         "scope": { "enum": ["full", "delta"] },
         "base": { "type": "string" },
         "paths": { "type": "array", "items": { "type": "string" } },
+        "anchors": { "type": "array", "items": { "type": "string" } },
         "previous": { "type": "object", "properties": { "result": { "type": "string" }, "summary": { "type": "string" } }, "additionalProperties": false },
         "acceptance": { "type": "array", "items": { "type": "object" } },
         "checklist": { "type": "array", "items": { "$ref": "#/$defs/planStep" } },

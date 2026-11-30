@@ -10,9 +10,9 @@
 
 ## 每一輪的流程
 
-1. 在 repo root 執行 `agent-workflow pre-review --path <repo> --task-path <task>`。回傳 `workspace_sha256`，以及這一輪的 `review` brief：`round`、`scope`、`paths`、上一輪的 `previous`、`acceptance`、`checklist`、`risk_flags`。從快照到 `review-record` 之間工作樹保持不動，包括 stash/pop。
+1. 在 repo root 執行 `agent-workflow pre-review --path <repo> --task-path <task>`。回傳 `workspace_sha256`，以及這一輪的 `review` brief：`round`、`scope`、`paths`、`anchors`、上一輪的 `previous`、`acceptance`、`checklist`、`risk_flags`。`anchors` 是 task.md `## Review anchors` 標記的檔案與方法，每一輪都相同。從快照到 `review-record` 之間工作樹保持不動，包括 stash/pop。
 2. 依平台派工規則對複審的設定，派新的 reviewer subagent，訊息只帶下列內容：
-   - brief 本身：`paths` 與 base、驗收案例、checklist
+   - brief 本身：`paths` 與 base、`anchors`、驗收案例、checklist
    - 這次強度要求的檢查與推翻假設（見下節）
    - 第 2 輪起加上 `previous` 的 findings
 
@@ -35,7 +35,7 @@
   - `security`／`authorization`：推翻 trust boundary 與權限假設。
   - `contract`：主動尋找 consumer 的相容性破口。
   - `ui`：用平台原生 browser 實際驗證，不以靜態閱讀代替。
-- 第 2 輪起只檢查三件事：上一輪的 findings 是否已修正、`paths` 列出的 delta，以及這些路徑的直接呼叫端。若修改碰到入口、公開介面、共用狀態、資料／契約、並發／非同步／錯誤邊界，或前一輪有未確認的節點，才重新展開完整的 execution path。
+- 第 2 輪起檢查三件事：上一輪的 findings 是否已修正、`paths` 列出的 delta，以及 `anchors` 標記的檔案與方法。讀 `anchors` 時從入口沿標記走完整條流程，確認歷次修正累積後的結果仍符合 Goal 與驗收案例；每個修正單看 delta 都合理，疊加後偏離原設計要看整條流程才看得出來。偏離時列為 finding，並指出應該回到哪個起因處修正。不在 `anchors` 內且已通過的內容不重讀；`anchors` 為空時，改讀 delta 的直接呼叫端。若修改碰到入口、公開介面、共用狀態、資料／契約、並發／非同步／錯誤邊界，或前一輪有未確認的節點，才重新展開完整的 execution path。
 
 coordinator 這一趟對照完整 diff 與 evidence map，聚焦 subagent 缺乏專案脈絡而判斷不了的部分：與既有慣例是否一致、跨檔案的語意衝突，以及本次改動是否與既有功能重複或互相覆蓋。
 
@@ -49,6 +49,8 @@ Reviewer 結果只透過 `review-record` 寫入；summary 保留 blocker、path�
 - 分類異動使 `plan_revision` 前進
 - `reviewed_base` 已無法解析
 
-Review 指出未列入的呼叫端、入口或共用狀態時，先補進 evidence map，重新評估是否要一併修改或補測試，再重評 `risk_flags`。確認影響跨出原範圍時補 `cross_feature`，並依 freeze 規則更新 intent 後重新 `approve-intent`，或 supersede 舊 task 另建新 task。
+修正需要改到 `anchors` 以外的檔案或方法時，先把它補進 task.md 的 `## Review anchors` 再修，並在下一筆 `review-record` 的 summary 寫明新增的標記與原因；標記持續增加代表修正正在往外擴散，先確認是否有共同的起因。
+
+Review 指出未列入的呼叫端、入口或共用狀態時，先補進 evidence map 與 `## Review anchors`，重新評估是否要一併修改或補測試，再重評 `risk_flags`。確認影響跨出原範圍時補 `cross_feature`，並依 freeze 規則更新 intent 後重新 `approve-intent`，或 supersede 舊 task 另建新 task。
 
 確認的 finding 依 [root-cause](../root-cause/SKILL.md) 追查起因。要立即留下歸因時，可在失敗回報附上：`review-record --result fail --cause-round <n> --cause <cause> --cause-evidence <當初缺的是什麼> --cause-paths <本次改動路徑>`。分類定義見 `schemas/review-cause.schema.json`。
