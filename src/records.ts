@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Json, JsonObject, mutateJsonState, now, option, optionList, output, readJson, schemaPath, sha256, stateRoot, writeAtomic } from "./core.js";
 import { taskPath as resolveTaskPath } from "./lifecycle/task-store.js";
@@ -74,7 +74,19 @@ export function reviewCause(options: Options): number {
   const root = stateRoot(string(options, "state-root") || undefined); const action = string(options, "action"); const [path, data] = index(root, "review-causes"); const all = entries(data); const cause = string(options, "cause"); const status = string(options, "status");
   if (action === "List") { output(all.filter((item) => (!cause || item.cause === cause) && (!status || item.status === status)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))); return 0; }
   if (action === "Escalate") { output(escalatedCauses(all, Number(string(options, "min-occurrences")) || undefined)); return 0; }
-  if (action === "Resolve") { if (!["applied", "rejected"].includes(status)) throw new Error("Resolve needs --status applied or rejected"); const ids = values(options, "id"); mutateJsonState(path, (locked: JsonObject) => { if (!Array.isArray(locked.entries)) locked.entries = []; const list = entries(locked); for (const id of ids) { const item = list.find((entry) => entry.id === id); if (!item) throw new Error(`finding is missing: ${id}`); item.status = status; item.updated_at = now(); } locked.entries = list; locked.updated_at = now(); }); output({ ok: true, resolved: ids, status }); return 0; }
+  if (action === "Resolve") {
+    if (!["applied", "rejected"].includes(status)) throw new Error("Resolve needs --status applied or rejected");
+    const ids = values(options, "id");
+    mutateJsonState(path, (locked: JsonObject) => { if (!Array.isArray(locked.entries)) locked.entries = []; const list = entries(locked); for (const id of ids) { const item = list.find((entry) => entry.id === id); if (!item) throw new Error(`finding is missing: ${id}`); item.status = status; item.updated_at = now(); } locked.entries = list; locked.updated_at = now(); });
+    // index 已確認所有 id 存在才會走到這裡；findings md 的 frontmatter 與 index 保持同一個 status。
+    const missing: string[] = [];
+    for (const id of ids) {
+      const file = join(root, "review-causes", "findings", `${id}.md`);
+      if (!existsSync(file)) { missing.push(id); continue; }
+      writeAtomic(file, readFileSync(file, "utf8").replace(/^status:[^\r\n]*/m, `status: ${status}`));
+    }
+    output({ ok: true, resolved: ids, status, missing_finding_files: missing }); return 0;
+  }
   if (action !== "Record") throw new Error(`unsupported review-cause action: ${action}`);
   const taskPath = string(options, "task-path"); const evidence = string(options, "evidence"); const round = Number(string(options, "round"));
   const result = recordReviewCause({ root, taskPath, round, cause, evidence, paths: values(options, "paths"), missCategory: string(options, "miss-category") || undefined, introducedBy: string(options, "introduced-by") || undefined, proposedChange: string(options, "proposed-change") || undefined });

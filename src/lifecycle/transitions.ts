@@ -262,7 +262,7 @@ export function reclassify(value: string, patch: JsonObject, confirmedByUser: st
   return taskWrite(value, patch, stateRootValue, repoRootValue, false, { confirmedByUser, reason, actor });
 }
 
-export function closeTask(value: string, actor: string, confirmation: string, stateRootValue?: string, repoRoot = process.cwd()): number {
+export function closeTask(value: string, actor: string, confirmation: string, repoRoot = process.cwd()): number {
   const path = taskPath(value);
   if (!existsSync(path)) { output({ valid: false, errors: [`task state is missing: ${path}`] }); return 1; }
   const outcome = withFileLock<{ code: number; body: JsonObject }>(`${path}.lock`, () => {

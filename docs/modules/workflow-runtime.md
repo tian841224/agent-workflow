@@ -74,6 +74,8 @@ on plan hash, intent hash, and delivery fingerprint. Code tasks fingerprint ever
 - Every acceptance case of a code-change managed task needs its own runtime receipt; the receipt binds `intent_hash` and the delivery fingerprint, not the plan, so reclassification leaves it valid.
 - Only `runtime_execution` steps (the plan's `proofs`) and roles are gate items; analysis steps are the plan's `checklist`, an undecided `workflow_facts` condition keeps an analysis step on it, while an undecided runtime step stays a proof marked `undecided_by` until the fact is declared.
 - Runtime evidence without a delivery fingerprint is stale and cannot satisfy a gate.
+- `review-cause --action Resolve` 同步改寫 `review-causes/findings/<id>.md` frontmatter 的 `status`；找不到 md 時不報錯，列在 `missing_finding_files`。`close-task` 不接受 `--state-root`（task 路徑已決定 state）。
+- `migrate-state` 每次執行（包含已遷移過的 state）都會把 `lifecycle.status` 為 `done` 的 task.json 改成 `closed` 並補一筆 `migrate` transition，改前備份到 `migrations/<本次>/tasks-status/`；其他不在 schema 列舉內的 status 不改，列在 `unrecognized_status`。舊 task 缺少其他必填欄位時不補，只檢查 `lifecycle` 合法。
 - A non-zero command is recorded as a failed observation, not a passing receipt.
 - `task-report` never writes task state and never changes gate results.
 - Explicit test paths are validated; a missing path fails instead of silently running zero tests. `scripts/run-tests.mjs` makes the validation scope explicit: focused and affected require selected paths, regression accepts a selected subsystem or all tests, and full runs the complete suite.

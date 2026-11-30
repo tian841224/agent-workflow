@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as outputStream } from "node:process";
+import { schemaErrors } from "./lifecycle/task-schema.js";
 import { Frontmatter, Json, JsonObject, PRODUCT_VERSION, canonicalJson, frontmatterBody, now, output, parseFrontmatter, projectIdentity, readJson, sha256, stateRoot, writeAtomic, writeJson } from "./core.js";
 
 type Platform = "Claude" | "Codex" | "Antigravity";
@@ -601,7 +602,9 @@ function taskMigration(root: string, backup: string): number {
     const legacy = readFileSync(taskMd, "utf8");
     const fields = parseFrontmatter(legacy);
     const id = typeof fields.id === "string" ? fields.id : basename(directory);
-    const status = typeof fields.status === "string" && fields.status ? fields.status : "in_progress";
+    // Python 時代的 done 表示已完成，對應 schema 內的 closed。
+    const rawStatus = typeof fields.status === "string" && fields.status ? fields.status : "in_progress";
+    const status = rawStatus === "done" ? "closed" : rawStatus;
     writeJson(taskJson, {
       schema_version: 2, id, ...workflowFieldsFromFrontmatter(fields),
       lifecycle: { status, transitions: [{ at: now(), action: "migrate", from: "legacy", to: status, actor: "migration" }], ...(typeof fields.frozen_at === "string" && fields.frozen_at ? { frozen_at: fields.frozen_at } : {}) },
@@ -740,6 +743,31 @@ function taskSchemaV6toV7Migration(root: string, backup: string, dryRun = false)
   }
   return migrated;
 }
+const TASK_STATUSES = ["in_progress", "paused", "blocked", "superseded", "closed"];
+// 早期遷移把舊 task.md 的 done 原樣寫入 lifecycle.status，不在 schema 內。與版本標記無關，每次都檢查，所以重複執行回報 0。
+// 只處理 done；其他不在列舉內的值不猜意思，列出路徑交給使用者判斷。
+function normalizeDoneStatus(root: string, backup: string, dryRun: boolean): { normalized: number; unrecognized: string[]; invalid: string[] } {
+  const result = { normalized: 0, unrecognized: [] as string[], invalid: [] as string[] };
+  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
+    const state = readJson(taskJson); const lifecycle = state.lifecycle as JsonObject | undefined;
+    const status = lifecycle?.status;
+    if (typeof status !== "string" || TASK_STATUSES.includes(status)) continue;
+    if (status !== "done" || !lifecycle || !Array.isArray(lifecycle.transitions)) { result.unrecognized.push(taskJson); continue; }
+    lifecycle.status = "closed";
+    lifecycle.transitions.push({ at: now(), action: "migrate", from: "done", to: "closed", actor: "migrate-state" });
+    // 舊 task 缺少其他必填欄位（project_id 等），這裡不補；只要求 lifecycle 本身合法。
+    const errors = schemaErrors(state).filter((error) => error.startsWith("task.json/lifecycle"));
+    if (errors.length) { result.invalid.push(`${taskJson}: ${errors.join("; ")}`); continue; }
+    if (!dryRun) {
+      const backupTarget = join(backup, "tasks-status", relative(join(root, "projects"), taskJson));
+      mkdirSync(dirname(backupTarget), { recursive: true });
+      writeAtomic(backupTarget, readFileSync(taskJson));
+      writeJson(taskJson, state);
+    }
+    result.normalized += 1;
+  }
+  return result;
+}
 export function migrateState(root = stateRoot(), dryRun = false): JsonObject {
   const state = resolve(root); const managedPath = join(state, "managed-runtime.json"); const existing = existsSync(managedPath) ? readJson(managedPath) : {};
   const migrations = (existing.migrations && typeof existing.migrations === "object" ? existing.migrations : {}) as JsonObject;
@@ -750,8 +778,11 @@ export function migrateState(root = stateRoot(), dryRun = false): JsonObject {
   const alreadySchemaV5Migrated = migrations.v4_to_v5_task_schema;
   const alreadySchemaV6Migrated = migrations.v5_to_v6_task_schema;
   const alreadySchemaV7Migrated = migrations.v6_to_v7_task_schema;
-  if (alreadyPythonMigrated && alreadySchemaV2Migrated && alreadySchemaV3Migrated && alreadySchemaV4Migrated && alreadySchemaV5Migrated && alreadySchemaV6Migrated && alreadySchemaV7Migrated) return { migrated: false, reason: "already-migrated" };
   const stamp = now().replace(/[:.]/g, "-"); const backup = join(state, "migrations", `python-v6-${stamp}`);
+  if (alreadyPythonMigrated && alreadySchemaV2Migrated && alreadySchemaV3Migrated && alreadySchemaV4Migrated && alreadySchemaV5Migrated && alreadySchemaV6Migrated && alreadySchemaV7Migrated) {
+    const status = normalizeDoneStatus(state, backup, dryRun);
+    return { migrated: false, reason: "already-migrated", normalized: status.normalized, unrecognized_status: status.unrecognized, invalid_status: status.invalid };
+  }
   if (!dryRun) { mkdirSync(backup, { recursive: true }); if (existsSync(managedPath)) writeAtomic(join(backup, "managed-runtime.json"), readFileSync(managedPath)); }
   const migratedTasks = dryRun || alreadyPythonMigrated ? 0 : taskMigration(state, backup);
   const migratedSchemaV2 = dryRun || alreadySchemaV2Migrated ? 0 : taskSchemaV1toV2Migration(state);
@@ -760,7 +791,8 @@ export function migrateState(root = stateRoot(), dryRun = false): JsonObject {
   const migratedSchemaV5 = alreadySchemaV5Migrated ? 0 : taskSchemaV4toV5Migration(state, backup, dryRun);
   const migratedSchemaV6 = alreadySchemaV6Migrated ? 0 : taskSchemaV5toV6Migration(state, backup, dryRun);
   const migratedSchemaV7 = alreadySchemaV7Migrated ? 0 : taskSchemaV6toV7Migration(state, backup, dryRun);
-  return { migrated: true, backup, migrated_tasks: migratedTasks, migrated_schema_v2: migratedSchemaV2, migrated_schema_v3: migratedSchemaV3, migrated_schema_v4: migratedSchemaV4, migrated_schema_v5: migratedSchemaV5, migrated_schema_v6: migratedSchemaV6, migrated_schema_v7: migratedSchemaV7, preserved: ["selected_skills", "knowledge", "review-causes", "skill-drafts"] };
+  const status = normalizeDoneStatus(state, backup, dryRun);
+  return { migrated: true, backup, normalized: status.normalized, unrecognized_status: status.unrecognized, invalid_status: status.invalid, migrated_tasks: migratedTasks, migrated_schema_v2: migratedSchemaV2, migrated_schema_v3: migratedSchemaV3, migrated_schema_v4: migratedSchemaV4, migrated_schema_v5: migratedSchemaV5, migrated_schema_v6: migratedSchemaV6, migrated_schema_v7: migratedSchemaV7, preserved: ["selected_skills", "knowledge", "review-causes", "skill-drafts"] };
 }
 export async function install(options: InstallOptions): Promise<number> {
   const state = stateRoot(options.root); const runtime = join(state, "runtime"); const source = sourceRoot(); const managedPath = join(state, "managed-runtime.json"); const previous = existsSync(managedPath) ? readJson(managedPath) : {};
