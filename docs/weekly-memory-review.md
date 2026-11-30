@@ -75,6 +75,16 @@ The report must distinguish independent occurrences from duplicated records in o
 ## When it runs
 
 The review is maintenance, never part of task delivery: `close-task` only closes the task and does not
-check or prompt for it. Run it explicitly. `agent-workflow memory-review --action Check` reports
-whether seven days have passed since the last prompt or completed review; after a review, record it
-with `agent-workflow memory-review --action Reviewed`.
+check or prompt for it. Claude's `memory-context --auto` (the `UserPromptSubmit` hook) appends a notice
+outside the `<agent-memory>` block once seven days have passed since the last prompt or completed
+review. The notice asks the agent to ask the user whether to run the review this week, and lists any
+review cause that reached the escalation threshold (the same grouping as `review-cause --action
+Escalate`). It records the prompt time, so it appears at most once every seven days. Codex and
+Antigravity have no such notice yet; run `agent-workflow memory-review --action Check` and
+`review-cause --action Escalate` by hand there.
+
+If the user agrees, run `npm run memory-review` in the agent-workflow repo first and record
+`agent-workflow memory-review --action Reviewed` only after the review is done (it sets
+`last_review_at`, so marking it early skips the review for seven days). If the user declines, run
+`agent-workflow memory-review --action Decision --decision no`. The notice names the root-cause skill
+rather than a repo path, because it can appear in any project.

@@ -19,6 +19,8 @@ covers:
 
 Claude／Codex 的 `UserPromptSubmit` 執行 `locale-context` 與 `memory-context`；Antigravity 的首次 `PreInvocation` 提供語言規則與記憶導航。`src/installer.ts` 的 `mergeHook` 將 templates 寫入平台設定。
 
+Claude 的 `memory-context --auto` 在記憶檢視逾期時，於 `<agent-memory>` 區塊之外附上每週提示（提示記憶檢視，並列出達升級門檻的 review 起因），記下提示時間，所以最多每 7 天一次；Codex 與 Antigravity 目前沒有這則提示，手動的 `--query` 也不附。
+
 Claude 的 `UserPromptSubmit` 另執行 `task-reminder`：目前 worktree 有 `in_progress`、`paused` 或 `blocked` 的 task 時，每個 session 提醒一次，列出 task 路徑與 `close-task`／`resume`／`supersede`。Claude 的 `PostToolUse`（matcher `Edit|Write|MultiEdit`）執行 `edit-reminder`：session 工作目錄內累計修改 5 個不同的非文件檔案（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc` 不算）、而且沒有未結案 task 時，提醒一次依 AGENTS.md 重新判斷 `managed_change`。兩者只注入 context，失敗一律靜默結束；沒有 session id 時不提醒。
 
 Session 清理：Claude／Codex 的 `SessionStart` 執行 `session-start`、`SessionEnd` 執行 `session-cleanup`；Antigravity 的首次 `PreInvocation` 執行 `session-start`、`Stop` 執行 `session-cleanup`。三者都走輕量的 `agent-workflow-hook.mjs`。Windows 的 Codex 安裝會產生 `commandWindows`，以編碼參數保留 Node 的絕對路徑與 stdin。變更 handler 後，Codex 依自己的信任機制重新核對定義。

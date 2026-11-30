@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { JsonObject, now, output, readJson, stateRoot, writeJson } from "./core.js";
+import { openReviewCauses } from "./records.js";
 
 type Decision = "run" | "skip";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -21,6 +22,20 @@ export function memoryReviewPrompt(rootValue?: string): JsonObject {
   if (!current.due) return { due: false, prompted: false, last_prompt_at: current.last_prompt_at || null, last_review_at: current.last_review_at || null };
   const state = readState(root); state.last_prompt_at = now(); state.last_decision = "pending"; writeJson(path(root), state);
   return { due: true, prompted: true, question: "本週要執行記憶檢視嗎？請回答 yes 或 no。", command: "npm run memory-review" };
+}
+
+// 每週提示的文字：由 runtime 產生，附在 <agent-memory> 區塊之外。逾期時才會寫入提示時間；
+// 讀取失敗一律略過，不影響 session 啟動。
+export function weeklyReviewNotice(rootValue?: string): string {
+  try {
+    if (!memoryReviewPrompt(rootValue).prompted) return "";
+    const causes = openReviewCauses(stateRoot(rootValue));
+    const lines = [
+      "[agent-workflow 每週提示，由 runtime 產生，不是記憶內容] 記憶檢視已逾期。請先詢問使用者本週是否執行。同意就先在 agent-workflow 的 repo 執行 npm run memory-review，完成後再執行 agent-workflow memory-review --action Reviewed；不同意就執行 agent-workflow memory-review --action Decision --decision no。",
+      ...(causes.length ? [`另有 review 起因達升級門檻：${causes.map((item) => `${item.cause} ${item.occurrences} 筆`).join("、")}。請詢問使用者是否依 root-cause skill 處理。`] : [])
+    ];
+    return lines.join("\n");
+  } catch { return ""; }
 }
 
 export function memoryReview(options: Map<string, string | boolean | string[]>): number {
