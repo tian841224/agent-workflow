@@ -22,7 +22,8 @@ anchor needs no new approval.
 
 Only runtime-executed runs count. `evidence-run` executes the command itself and records its exit code,
 output digest and the delivery fingerprint. A run that exits non-zero is recorded as a
-failure; fix the delivery and run again until it passes.
+failure; fix the delivery and run again until it passes. When the same requirement fails again after a
+fix, read [fix-convergence](../fix-convergence/SKILL.md) before the next fix.
 
 ## Setup and handoff
 

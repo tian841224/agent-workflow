@@ -44,6 +44,7 @@ agent-workflow verify --target-agent Codex
 | [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
 | [codebase-design](.agents/skills/codebase-design/SKILL.md) | 設計模組責任、介面與依賴邊界，避免功能散落或形成重複流程。 |
 | [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小問題範圍。 |
+| [fix-convergence](.agents/skills/fix-convergence/SKILL.md) | 同一任務第二次修正前，判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁。 |
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明，清楚描述問題、改變與驗證。 |
 | [implementation-spec](.agents/skills/implementation-spec/SKILL.md) | 為 managed 開發任務撰寫待確認規格，說清楚要做什麼、修改範圍與驗收方式。 |
 | [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，分類保存後續任務仍適用的結論。 |

@@ -52,6 +52,10 @@
       "required": true,
       "description": "bug 修正或 review finding 後追查起因，補上測試、共用機制、專案文件或規則"
     },
+    "fix-convergence": {
+      "required": true,
+      "description": "同一任務第二次修正前，判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁"
+    },
     "tdd": {
       "required": true,
       "description": "red → green → refactor 與測試設計"

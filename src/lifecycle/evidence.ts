@@ -264,7 +264,14 @@ export function reviewRecord(value: string, roleId: string, result: string, summ
     });
     const recorded = (state.evidence as JsonObject[]).at(-1) as JsonObject;
     const reviewCause = cause ? recordReviewCause({ ...cause, root: stateRootValue, taskPath: path }) : undefined;
-    output({ valid: true, task: path, id: roleKey, result, reviewed_base: recorded.reviewed_base, reviewed_paths: recorded.reviewed_paths, delivery_hash: recorded.delivery_hash, state_revision: state.state_revision, ...(reviewCause ? { review_cause: reviewCause } : {}), ...(result === "fail" ? skillHints("root-cause", "a review round failed; once its findings are fixed, trace why they could be written and were not caught") : {}), next: nextForState(state, path, repoRoot) });
+    // The second failed round is the point where a fix gets stacked on an earlier fix, so that hint
+    // comes first: it applies before the fix, root-cause after it.
+    const failedRounds = (state.evidence as JsonObject[]).filter((item) => item.kind === "role" && item.id === roleKey && item.result === "fail").length;
+    const hints = result !== "fail" ? [] : [
+      ...(failedRounds >= 2 ? [skillHints("fix-convergence", `${failedRounds} failed review rounds; before fixing, check whether the fixes so far share one cause`)] : []),
+      skillHints("root-cause", "a review round failed; once its findings are fixed, trace why they could be written and were not caught")
+    ].flatMap((hint) => (hint.skills as JsonObject[] | undefined) || []);
+    output({ valid: true, task: path, id: roleKey, result, reviewed_base: recorded.reviewed_base, reviewed_paths: recorded.reviewed_paths, delivery_hash: recorded.delivery_hash, state_revision: state.state_revision, ...(reviewCause ? { review_cause: reviewCause } : {}), ...(hints.length ? { skills: hints } : {}), next: nextForState(state, path, repoRoot) });
     return 0;
   } catch (error) { output({ valid: false, errors: [String((error as Error).message || error)] }); return 1; }
 }
