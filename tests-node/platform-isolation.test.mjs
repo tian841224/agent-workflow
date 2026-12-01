@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fixtureTemp } from "./helpers/temp.mjs";
-
-// Codex-only instruction sources; each must reach `<Codex root>` alone and never a shared location.
-const CODEX_SOURCES = {
-  coordinator: join("adapters", "codex", "coordinator.md")
-};
-const MIN_LINE = 25;
 
 // Follows links, because a platform skills directory exposes the shared skills through junctions.
 function files(directory) {
@@ -19,7 +13,6 @@ function files(directory) {
     return statSync(full).isDirectory() ? files(full) : [full];
   });
 }
-const read = (path) => readFileSync(path, "utf8");
 
 function fixture(label) {
   const root = fixtureTemp(`agent-workflow-platform-isolation-${label}-`);
@@ -37,39 +30,6 @@ function installed(label, extra = []) {
   return target;
 }
 
-// Text that every platform legitimately shares; a Codex source line that also appears here is not Codex-only.
-function sharedText() {
-  const sources = ["AGENTS.md", join("adapters", "claude", "delegation.md"), ...files(".agents")];
-  return sources.filter((file) => existsSync(file)).map(read).join("\n");
-}
-function codexOnlyLines() {
-  const shared = sharedText();
-  const lines = {};
-  for (const [name, source] of Object.entries(CODEX_SOURCES)) {
-    lines[name] = [...new Set(read(source).split("\n").map((line) => line.trim()).filter((line) => line.length >= MIN_LINE && !shared.includes(line)))];
-  }
-  return lines;
-}
-const allLines = (lines) => Object.values(lines).flat();
-function leaks(roots, lines) {
-  const found = [];
-  for (const root of roots) {
-    for (const file of files(root)) {
-      const text = read(file);
-      for (const line of lines) if (text.includes(line)) found.push(`${file}: ${line}`);
-    }
-  }
-  return found;
-}
-
-test("Codex-only instructions reach the Codex root alone", () => {
-  const lines = codexOnlyLines();
-  const target = installed("roots");
-  assert.deepEqual(leaks([target.claude, target.gemini, target.canonical, target.state], allLines(lines)), []);
-  const entry = read(join(target.codex, "AGENTS.md"));
-  for (const line of lines.coordinator) assert.ok(entry.includes(line), `Codex AGENTS.md lacks: ${line}`);
-});
-
 test("the shared runtime keeps common manifests without private Codex adapter files", () => {
   const target = installed("runtime");
   assert.ok(existsSync(target.runtimeAdapters), "the shared runtime holds adapters");
@@ -79,19 +39,17 @@ test("the shared runtime keeps common manifests without private Codex adapter fi
   assert.ok(existsSync(join(target.codex, "hooks.json")));
 });
 
-test("a Claude-only install leaves no Codex-only line anywhere", () => {
-  const lines = codexOnlyLines();
+test("a Claude-only install leaves nothing in the Codex root", () => {
   const target = installed("claude-only", ["--target-agent", "Claude"]);
   assert.ok(files(target.claude).length, "Claude was installed");
   assert.equal(existsSync(target.codex), false);
-  assert.deepEqual(leaks([target.root], allLines(lines)), []);
 });
 
 test("repair removes an instruction Markdown copy that an earlier install left in the shared runtime", () => {
   const target = installed("stale");
   const stale = join(target.runtimeAdapters, "codex", "coordinator.md");
   mkdirSync(dirname(stale), { recursive: true });
-  writeFileSync(stale, read(CODEX_SOURCES.coordinator));
+  writeFileSync(stale, "earlier instructions\n");
   assert.ok(existsSync(stale));
   const repaired = target.run("repair");
   assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);

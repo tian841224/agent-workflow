@@ -20,8 +20,8 @@ function delegationFixture(copySource = false, prefix) {
     for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
     copyFileSync("AGENTS.md", join(source, "AGENTS.md"));
   }
-  const run = (action, target = "All", extra = [], bundle = join(source, "dist", "agent-workflow.mjs")) => spawnSync(process.execPath, [bundle, action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: join(root, "state") } });
-  return { root, source, run, manifestPath: join(source, "adapters", "managed-manifest.json"), codexConfigPath: join(source, "adapters", "codex", "managed-config.json"), claudeConfigPath: join(source, "adapters", "claude", "managed-config.json") };
+  const run = (action, target = "All", extra = [], bundle = join(source, "dist", "agent-workflow.mjs")) => spawnSync(process.execPath, [bundle, action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+  return { root, source, run, manifestPath: join(source, "adapters", "managed-manifest.json") };
 }
 
 test("verify identifies missing or changed Codex handlers while accepting user hooks", () => {
@@ -102,7 +102,7 @@ test("verify accepts a user-edited retired canonical skill without discarding it
   assert.deepEqual(JSON.parse(readFileSync(statePath, "utf8")).files.at(-1), recovery);
 });
 
-test("Codex delegation installs two unpinned roles without changing other platform instructions", () => {
+test("Codex delegation installs no native roles and leaves other platform instructions alone", () => {
   for (const target of ["All", "Codex"]) {
     const { root, run } = delegationFixture();
     const entries = [join(root, "home", ".agents", "AGENTS.md"), join(root, "claude", "CLAUDE.md"), join(root, "codex", "AGENTS.md"), join(root, "gemini", "GEMINI.md")];
@@ -120,26 +120,15 @@ test("Codex delegation installs two unpinned roles without changing other platfo
       const result = run(action, target);
       assert.equal(result.status, 0, result.stdout + result.stderr);
       const current = new Map();
-      for (const [name, effort, sandbox] of [["reader", "medium", "read-only"], ["worker", "max", "workspace-write"]]) {
-        const path = join(root, "codex", "agents", `agent-workflow-${name}.toml`);
-        const role = readFileSync(path, "utf8");
-        assert.match(role, new RegExp(`^name = "agent-workflow-${name}"$`, "m"));
-        assert.match(role, /^description = "[^\n]+"$/m);
-        assert.match(role, new RegExp(`^model_reasoning_effort = "${effort}"$`, "m"));
-        assert.match(role, new RegExp(`^sandbox_mode = "${sandbox}"$`, "m"));
-        assert.match(role, /^developer_instructions = '''\n[\s\S]+\n'''/m);
-        assert.doesNotMatch(role, /^model\s*=|config_file\s*=/m);
-        assert.equal((role.match(/^You are (?:a read-only repository reader|an implementation worker)\./gm) || []).length, 1);
-        current.set(path, role);
-      }
+      assert.deepEqual(readdirSync(join(root, "codex", "agents")), ["user-role.toml"]);
       for (const path of entries) {
         const body = readFileSync(path, "utf8");
         assert.match(body, /User's shared instructions/);
         if (path === entries[2]) {
           const block = body.match(/<!-- agent-workflow v7 managed:start -->[\s\S]*?<!-- agent-workflow v7 managed:end -->/)[0];
-          assert.equal((block.match(/## Codex 任務委派/g) || []).length, 1);
+          assert.equal((block.match(/開始任何工作前，先完整讀取/g) || []).length, 1);
         } else {
-          assert.doesNotMatch(body, /Codex 任務委派|agent-workflow-planner|最新可用 (?:Luna|Sol|Astra)/);
+          assert.doesNotMatch(body, /開始任何工作前，先完整讀取|agent-workflow-planner|最新可用 (?:Luna|Sol|Astra)/);
           if (target === "Codex" && path !== entries[0]) assert.equal(body, "User's shared instructions\n");
         }
         current.set(path, body);
@@ -148,7 +137,6 @@ test("Codex delegation installs two unpinned roles without changing other platfo
       assert.equal(readFileSync(userAgent, "utf8"), 'name = "user-role"\n');
       assert.equal(existsSync(join(root, "claude", "agents", "agent-workflow-planner.md")), false);
       assert.equal(existsSync(join(root, "gemini", "agents")), false);
-      // Claude declares no native agents; its roles are left to the platform.
       assert.equal(existsSync(join(root, "claude", "agents")), false);
       if (installed) assert.deepEqual(current, installed, "repair preserves generated bytes and user text");
       installed = current;
@@ -157,104 +145,34 @@ test("Codex delegation installs two unpinned roles without changing other platfo
       assert.doesNotMatch(sharedManifest, /"codex"\s*:|coordinator_source|model_reasoning_effort|adapters\/codex|"planner"\s*:/);
       const records = JSON.parse(readFileSync(join(root, "state", "managed-runtime.json"), "utf8")).files;
       assert.deepEqual(records.filter((record) => record.kind === "platform-entrypoint").map((record) => record.path), [entries[2]]);
-      for (const [path, body] of current) if (path.endsWith(".toml")) assert.ok(records.some((record) => record.path === path && record.kind === "platform-agent" && record.sha256 === createHash("sha256").update(body).digest("hex")));
+      assert.deepEqual(records.filter((record) => record.kind === "platform-agent"), []);
       const verified = run("verify", target);
       assert.equal(verified.status, 0, verified.stdout + verified.stderr);
     }
   }
 });
 
-test("the installed Codex routing contract defers when to dispatch to the shared rule and selects current native model capabilities", () => {
-  const { root, run } = delegationFixture();
-  const result = run("install", "Codex");
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  const body = readFileSync(join(root, "codex", "AGENTS.md"), "utf8");
-  const rows = [...body.matchAll(/^\| ([^|]+?) \| [^|]*`agent-workflow-(\w+)`[^|]* \| 最新可用 (\w+) \| `(\w+)` \|$/gm)].map((match) => match.slice(1));
-  assert.deepEqual(rows, [["只讀不寫的派工，例如大量讀取", "reader", "Luna", "medium"], ["寫入範圍不重疊的平行實作", "worker", "Sol", "max"], ["複審", "worker", "Sol", "max"]]);
-  assert.match(body, /何時派子代理與怎麼派依共用入口的「Subagent」段落/);
-  assert.match(body, /\| 複審 \| 新的 `agent-workflow-worker`，指派唯讀審查範圍 \|/);
-  assert.doesNotMatch(body, /codex_delegation|list_agents|單一工作也指派|必須平行|agent-workflow-planner/);
-  assert.match(body, /當次原生 spawn 工具公開[\s\S]*supported reasoning efforts[\s\S]*版本數字逐段比較/);
-  assert.match(body, /先選最新版，再確認[\s\S]*effort[\s\S]*不可[\s\S]*較舊版/);
-  assert.match(body, /明確傳入角色、選出的完整模型 ID[\s\S]*fork_turns="none"[\s\S]*不複製整段對話/);
-  assert.match(body, /清單缺失、系列不存在、版本無法判定或 effort 不支援[\s\S]*停止該委派[\s\S]*不默默降版[\s\S]*繼承父模型/);
-  assert.doesNotMatch(body, /gpt-\d|model_cache|resolver\.m?js/);
-});
-
-test("a native agent dropped from its platform configuration prunes only selected unchanged managed definitions", () => {
+test("a native agent recorded by an earlier install is pruned only when selected and unchanged", () => {
   for (const edited of [false, true]) {
-    const { root, run, claudeConfigPath } = delegationFixture(true);
-    // The shipped Claude adapter declares no agents, so the fixture declares one to have a definition to prune.
-    writeFileSync(claudeConfigPath, JSON.stringify({ agents: { worker: { model: "sonnet", effort: "high" } } }));
+    const { root, run } = delegationFixture();
     const installed = run("install");
     assert.equal(installed.status, 0, installed.stdout + installed.stderr);
     const oldWorker = join(root, "claude", "agents", "agent-workflow-worker.md");
-    assert.ok(existsSync(oldWorker));
-    if (edited) writeFileSync(oldWorker, "user-modified worker\n");
-    const claudeConfig = JSON.parse(readFileSync(claudeConfigPath, "utf8"));
-    delete claudeConfig.agents.worker;
-    writeFileSync(claudeConfigPath, JSON.stringify(claudeConfig));
+    // The installer creates no native agents, so the fixture recreates a definition and its record from an earlier install.
+    const body = "earlier worker\n";
+    mkdirSync(join(root, "claude", "agents"), { recursive: true });
+    writeFileSync(oldWorker, edited ? "user-modified worker\n" : body);
+    const statePath = join(root, "state", "managed-runtime.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    state.files.push({ path: oldWorker, sha256: createHash("sha256").update(body).digest("hex"), kind: "platform-agent" });
+    writeFileSync(statePath, JSON.stringify(state));
     assert.equal(run("repair", "Codex").status, 0);
     assert.ok(existsSync(oldWorker), "an unselected platform is preserved");
     const repaired = run("repair");
     assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);
     assert.equal(existsSync(oldWorker), edited);
     if (edited) assert.equal(readFileSync(oldWorker, "utf8"), "user-modified worker\n");
-    assert.ok(existsSync(join(root, "codex", "agents", "agent-workflow-worker.toml")));
     assert.equal(run("verify").status, 0);
-  }
-});
-
-test("unsafe or missing native role sources fail before installation writes", () => {
-  const { root, source, run, codexConfigPath } = delegationFixture(true);
-  const original = JSON.parse(readFileSync(codexConfigPath, "utf8"));
-  const cases = [
-    { change: (config) => { config.agents.custom = { ...config.agents.reader, source: "adapters/codex/agents/missing.md" }; }, error: /agent source for custom is missing/ },
-    { change: (config) => { config.agents.worker.instructions_source = "adapters/codex/agents/missing.md"; }, error: /agent instructions source for worker \(Codex\) is missing/ },
-    { change: (config) => { config.coordinator_source = "adapters/codex/missing.md"; }, error: /Codex coordinator source is missing/ },
-    ...["../outside.md", join(root, "outside.md"), "", null].map((source) => ({ change: (config) => { config.agents.custom = { ...config.agents.reader, source }; }, error: /invalid agent source for custom/ })),
-    { change: (config) => { config.coordinator_source = ".agents/agents/worker.md"; }, error: /Codex coordinator source: path leaves the Codex adapter/ },
-    { change: (config) => { config.agents.custom = { ...config.agents.reader, source: ".agents/agents/reader.md" }; }, error: /agent source for custom: path leaves the Codex adapter/ },
-    { change: (config) => { config.agents.worker.instructions_source = ".agents/agents/worker.md"; }, error: /agent instructions source for worker \(Codex\): path leaves the Codex adapter/ },
-    { change: (config) => { config.agents.reader.model_reasoning_effort = "unsupported"; }, error: /invalid reasoning effort for agent reader \(Codex\)/ }
-  ];
-  writeFileSync(join(root, "outside.md"), "outside source");
-  for (const { change, error } of cases) {
-    const config = structuredClone(original);
-    change(config);
-    writeFileSync(codexConfigPath, JSON.stringify(config));
-    for (const extra of [[], ["--dry-run"]]) {
-      const result = run("install", "Codex", extra);
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, error);
-      for (const directory of ["state", "codex", "claude", "gemini", "home"]) assert.equal(existsSync(join(root, directory)), false, `${directory} was written during a failed preflight`);
-    }
-  }
-  writeFileSync(join(source, "adapters", "codex", "unembeddable.md"), "Unembeddable ''' delimiter");
-  writeFileSync(codexConfigPath, JSON.stringify({ ...original, agents: { ...original.agents, worker: { ...original.agents.worker, instructions_source: "adapters/codex/unembeddable.md" } } }));
-  const rejected = run("install", "Codex");
-  assert.notEqual(rejected.status, 0);
-  assert.match(rejected.stderr, /cannot be embedded in a TOML literal string/);
-  assert.equal(existsSync(join(root, "state")), false);
-  const claude = run("install", "Claude");
-  assert.equal(claude.status, 0, claude.stdout + claude.stderr);
-});
-
-test("Claude install and repair ignore missing or malformed Codex configuration", () => {
-  for (const value of [undefined, "invalid JSON", "null", "[]"]) {
-    const { root, run, codexConfigPath } = delegationFixture(true);
-    if (value === undefined) unlinkSync(codexConfigPath); else writeFileSync(codexConfigPath, value);
-    for (const action of ["install", "repair", "verify"]) {
-      const result = run(action, "Claude");
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    }
-    assert.equal(existsSync(join(root, "codex")), false);
-    assert.equal(existsSync(join(root, "state", "runtime", "adapters", "codex")), false);
-    const statePath = join(root, "state", "managed-runtime.json");
-    const before = readFileSync(statePath);
-    const rejected = run("install", "Codex");
-    assert.notEqual(rejected.status, 0, "Codex requires its own valid configuration");
-    assert.deepEqual(readFileSync(statePath), before, "failed Codex preflight preserves the existing installation");
   }
 });
 
@@ -277,12 +195,9 @@ test("installed runtime repairs private Codex outputs from the recorded source a
   assert.equal(existsSync(privateRuntime), false, "shared copies are removed even when Codex is not selected");
   assert.deepEqual(readFileSync(entry), initialEntry, "the unselected Codex installation is preserved");
   writeFileSync(entry, "User's private Codex text\n");
-  const worker = join(root, "codex", "agents", "agent-workflow-worker.toml");
-  unlinkSync(worker);
   const repairedCodex = run("repair", "Codex", [], runtimeBundle);
   assert.equal(repairedCodex.status, 0, repairedCodex.stdout + repairedCodex.stderr);
-  assert.match(readFileSync(entry, "utf8"), /User's private Codex text[\s\S]*Codex 任務委派/);
-  assert.match(readFileSync(worker, "utf8"), /^model_reasoning_effort = "max"$/m);
+  assert.match(readFileSync(entry, "utf8"), /User's private Codex text[\s\S]*開始任何工作前/);
   assert.ok(existsSync(join(root, "codex", "hooks.json")), "Codex hook output still resolves from its source adapter");
   assert.equal(existsSync(privateRuntime), false);
   const sharedManifest = readFileSync(oldManifestPath, "utf8");
@@ -301,7 +216,7 @@ test("Codex entrypoint verification ignores user text and uninstall preserves mo
     writeFileSync(path, userText + readFileSync(path, "utf8"));
     assert.equal(run("verify", "Codex").status, 0, "unmanaged text is outside the verified block");
     if (changed) {
-      writeFileSync(path, readFileSync(path, "utf8").replace("## Codex 任務委派", "## user-modified delegation"));
+      writeFileSync(path, readFileSync(path, "utf8").replace("開始任何工作前", "user-modified pointer"));
       const verified = run("verify", "Codex");
       assert.notEqual(verified.status, 0);
       assert.match(verified.stdout, /managed entrypoint block mismatch/);
@@ -326,7 +241,7 @@ test("Codex target relocation strips only unchanged old entrypoint blocks and ke
     const oldEntry = join(oldCodex, "AGENTS.md");
     const userText = "Old target user's own text";
     writeFileSync(oldEntry, userText + "\n\n" + readFileSync(oldEntry, "utf8"));
-    if (changed) writeFileSync(oldEntry, readFileSync(oldEntry, "utf8").replace("## Codex 任務委派", "## user-modified delegation"));
+    if (changed) writeFileSync(oldEntry, readFileSync(oldEntry, "utf8").replace("開始任何工作前", "user-modified pointer"));
     const before = readFileSync(oldEntry, "utf8");
     const statePath = join(root, "state", "managed-runtime.json");
     const oldState = readFileSync(statePath, "utf8");
@@ -348,7 +263,7 @@ test("Codex target relocation strips only unchanged old entrypoint blocks and ke
       const repaired = runAt("repair");
       assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);
       assert.equal(readFileSync(oldEntry, "utf8"), changed ? before : userText);
-      assert.match(readFileSync(join(newCodex, "AGENTS.md"), "utf8"), /## Codex 任務委派/);
+      assert.match(readFileSync(join(newCodex, "AGENTS.md"), "utf8"), /開始任何工作前/);
       const state = JSON.parse(readFileSync(statePath, "utf8"));
       assert.equal(state.targets.Codex, newCodex);
       assert.equal(state.files.some((record) => record.path.startsWith(oldCodex + (process.platform === "win32" ? "\\" : "/"))), false);
@@ -463,27 +378,6 @@ test("install writes a standalone Node runtime and required skills", () => {
   assert.ok(existsSync(join(root, "codex", "skills", "workflow", "SKILL.md")));
   for (const name of ["adhd-comms", "humanizer"]) assert.equal(existsSync(join(root, "codex", "skills", name)), false);
   assert.match(run(["verify", "--state-root", join(root, "state")]).stdout, /"valid":true/);
-});
-
-test("install and repair emit native workers that accept direct assignments", () => {
-  const root = fixtureTemp("agent-workflow-native-worker-");
-  const state = join(root, "state");
-  const claudeTarget = join(root, "claude");
-  const codexTarget = join(root, "codex");
-  for (const action of ["install", "repair"]) {
-    const run = spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--state-root", state,
-      "--claude-target", claudeTarget, "--codex-target", codexTarget, "--antigravity-target", join(root, "gemini")],
-    { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-    for (const file of [join(codexTarget, "agents", "agent-workflow-worker.toml")]) {
-      const body = readFileSync(file, "utf8");
-      assert.match(body, /directly in the coordinator's message/);
-      assert.match(body, /Do not revert other contributors' changes/);
-      assert.match(body, /Use a result file or particular format only when the coordinator asks/);
-      assert.match(body, /Direct native assignments do not require a separate worktree or a JSON result/);
-      assert.doesNotMatch(body, /message names one|its `assignment` is your whole job/);
-    }
-  }
 });
 
 test("required implementation-spec installs on every platform on install and repair", () => {

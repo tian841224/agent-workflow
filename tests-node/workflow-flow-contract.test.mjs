@@ -121,10 +121,9 @@ test("subagent decisions use direct assignments without a required orchestration
   assert.match(workflow, /入口文件「Subagent」段落[^。]*才使用平台原生 subagent/);
   assert.match(workflow, /由主 agent 整合並驗證結果/);
   assert.doesNotMatch(workflow, /主動評估平行開發|parallel_hint/);
-  const worker = read(".agents/agents/worker.md");
-  assert.match(worker, /directly in the coordinator's message/);
-  assert.match(worker, /Do not revert other contributors' changes/);
-  assert.match(worker, /do not require a separate worktree or a JSON result/);
+  const entry = read("AGENTS.md");
+  assert.match(entry, /Git 只讀/);
+  assert.match(entry, /保留他人修改/);
   for (const file of ["README.md", "docs/architecture.md"]) {
     assert.match(read(file), /平台原生 subagent/);
     assert.doesNotMatch(read(file), /parallel_hint|主動評估實際工作邊界/);

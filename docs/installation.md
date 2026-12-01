@@ -35,15 +35,15 @@
 
 | 平台 | 入口規則 | skills | hooks | 原生 agent |
 | --- | --- | --- | --- | --- |
-| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md` 與 `~/.claude/agent-workflow/delegation.md`） | `~/.claude/skills` | `settings.json`（含 orchestration CLI 使用的 `additionalDirectories`） | 無原生 agent 定義；由 Claude 原生能力決定 |
-| Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`，另含 Codex coordinator 指示） | `~/.codex/skills` | `hooks.json` | `~/.codex/agents/agent-workflow-{worker,reader}.toml` |
-| Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md` 與 `~/.gemini/agent-workflow/delegation.md`） | `~/.gemini/config/skills` | `config/hooks.json` | 無原生 worker 定義；agent 依可用工具決定 |
+| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（含 orchestration CLI 使用的 `additionalDirectories`） | 無原生 agent 定義；由 Claude 原生能力決定 |
+| Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` | 無原生 agent 定義；由 Codex 原生能力決定 |
+| Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` | 無原生 worker 定義；agent 依可用工具決定 |
 
-派工時機與工作範圍由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落統一決定。Claude 與 Antigravity 不設定專屬角色分流、模型或 effort；實際派工由各平台原生能力決定。Codex 仍依自己的 coordinator 指示選擇角色與當次模型。Claude 與 Antigravity 的共用入口仍引用平台專屬簡短指示檔，Codex 與 Antigravity 的安裝內容不包含 Claude 設定。
+派工時機與工作範圍由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落統一決定。三個平台都不設定專屬角色分流、模型或 effort，實際派工由各平台原生能力決定；Codex 沒有指定模型時，subagent 依 `config.toml` 的 `[agents]` 預設值或沿用主對話的設定。Claude 與 Antigravity 的入口只引入共用入口，Codex 的入口只有指標，Codex 與 Antigravity 的安裝內容不包含 Claude 設定。舊版安裝的 `agent-workflow/delegation.md` 與 `agent-workflow-*` 原生角色檔在該平台下次 Repair 時移除。
 
 技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink；同一技能的修改會由所有適用平台共用。`implementation-spec` 由 Claude Code、Codex 與 Antigravity 共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。Uninstall 僅移除 managed 連結，保留共用技能實體與備份，並移除三個平台設定檔中由 agent-workflow 寫入的 hook；`.system` 與 plugin cache 仍由原生平台管理。遷移、回復與驗證契約見 [managed skill installation](modules/managed-skill-installation.md)。
 
-Codex 的角色設定與委派程序由 [Codex adapter](../adapters/codex/managed-config.json) 及其[coordinator 指示](../adapters/codex/coordinator.md) 擁有，只安裝至 Codex 目錄。共用 runtime 排除所有平台 adapter 子目錄；原生 consumer 的載入與實際分派需另行驗證。
+共用 runtime 排除所有平台 adapter 子目錄；原生 consumer 的載入與實際分派需另行驗證。
 
 重跑 `npm run setup` 即可更新，`agent-workflow verify` 檢查安裝是否完整。升級前，先把進行中的 managed task 結案或 supersede：plan 的計算方式改變時，進行中 task 的驗證紀錄會失效。
 
@@ -61,9 +61,9 @@ Codex 的角色設定與委派程序由 [Codex adapter](../adapters/codex/manage
 ```text
 ~/
 |-- .agents/                  安裝後的共用指引、skills 與 templates
-|-- .claude/                  Claude Code：CLAUDE.md、skills、agents、settings.json、agent-workflow/delegation.md
-|-- .codex/                   Codex：AGENTS.md、skills、agents、hooks.json
-|-- .gemini/                  Antigravity：GEMINI.md、config/skills、config/hooks.json、agent-workflow/delegation.md
+|-- .claude/                  Claude Code：CLAUDE.md、skills、settings.json
+|-- .codex/                   Codex：AGENTS.md、skills、hooks.json
+|-- .gemini/                  Antigravity：GEMINI.md、config/skills、config/hooks.json
 `-- .agent-workflow/          共用 runtime 與可寫資料
     |-- managed-runtime.json 安裝版本、雜湊與 managed files 紀錄
     |-- runtime/             已安裝的 bundle、adapters、schemas
@@ -81,4 +81,3 @@ Codex 的角色設定與委派程序由 [Codex adapter](../adapters/codex/manage
     |-- skills/              已核准的 skills
     `-- review-causes/       Review 歸因紀錄
 ```
-

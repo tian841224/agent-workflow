@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fixtureTemp } from "./helpers/temp.mjs";
 
-const IMPORTS = ["@~/.agents/AGENTS.md", "@agent-workflow/delegation.md"];
+const IMPORTS = ["@~/.agents/AGENTS.md"];
 const BEGIN = "<!-- agent-workflow v7 managed:start -->";
 const END = "<!-- agent-workflow v7 managed:end -->";
 const count = (text, needle) => text.split(needle).length - 1;

@@ -82,7 +82,7 @@ sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
 const scratch = createScratch({ root: scratchRoot, kind: "run", owner: `test-run:${process.pid}` });
 let status = 1;
 try {
-  const result = runScratchCommand(scratch, { file: process.execPath, args: ["--test", ...files], cwd: root, inherit: true, env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: join(scratch.temp, "state"), AGENT_WORKFLOW_TEST_STATE_ROOT: scratchRoot, AGENT_WORKFLOW_SCRATCH_ROOT: scratchRoot } });
+  const result = runScratchCommand(scratch, { file: process.execPath, args: ["--test", ...files], cwd: root, inherit: true, env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: join(scratch.temp, "state"), AGENT_WORKFLOW_CLI_DIR: join(scratch.temp, "cli"), AGENT_WORKFLOW_TEST_STATE_ROOT: scratchRoot, AGENT_WORKFLOW_SCRATCH_ROOT: scratchRoot } });
   status = result.status ?? 1;
 } finally {
   const cleaned = releaseScratch(scratch);

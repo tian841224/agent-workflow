@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
@@ -197,73 +197,12 @@ function pruneRuntime(runtime: string, records: FileRecord[], dryRun: boolean): 
   };
   removeEmptyDirectories(runtime);
 }
+// "platform-agent" and "platform-rule" are no longer produced; they stay so Install and Repair remove the files an
+// earlier install recorded.
 const MANAGED_ASSET_KINDS = new Set(["canonical-skill", "platform-skill", "platform-skill-link", "canonical-template", "platform-agent", "platform-rule", "platform-entrypoint"]);
-type AgentPlatformConfig = { tools?: string; model?: string; effort?: string; sandbox_mode?: string; model_reasoning_effort?: string; instructions_source?: string };
-type NativeAgentDefinition = { id: string; description: string; body: string; config: AgentPlatformConfig };
-function managedSourceFile(source: string, value: Json | undefined, label: string): string {
-  if (typeof value !== "string" || !value.trim() || isAbsolute(value) || /[\\:]/.test(value) || value.split("/").some((part) => part === ".." || !part)) throw new Error(`invalid ${label}: expected a repository-relative file path`);
-  const path = resolve(source, value);
-  if (!existsSync(path) || !lstatSync(path).isFile()) throw new Error(`${label} is missing: ${path}`);
-  const delta = relative(realpathSync(source), realpathSync(path));
-  if (isAbsolute(delta) || delta === ".." || delta.startsWith(`..${sep}`)) throw new Error(`invalid ${label}: path leaves the source repository`);
-  return path;
-}
-function codexSourceFile(source: string, value: Json | undefined, label: string): string {
-  const path = managedSourceFile(source, value, label);
-  const delta = relative(realpathSync(join(source, "adapters", "codex")), realpathSync(path));
-  if (isAbsolute(delta) || delta === ".." || delta.startsWith(`..${sep}`)) throw new Error(`invalid ${label}: path leaves the Codex adapter`);
-  return path;
-}
-// `configs` holds each selected platform's own adapter configuration (adapters/<platform>/managed-config.json); an agent listed there belongs to that platform alone.
-function nativeAgentDefinitions(source: string, selected: Platform[], configs: Partial<Record<Platform, JsonObject>>): Record<Platform, NativeAgentDefinition[]> {
-  const definitions: Record<Platform, NativeAgentDefinition[]> = { Claude: [], Codex: [], Antigravity: [] };
-  for (const platform of selected.filter((value) => value !== "Antigravity")) {
-    const agents = configs[platform]?.agents ?? {};
-    if (!agents || typeof agents !== "object" || Array.isArray(agents)) throw new Error(`invalid ${platform} agents: expected an object`);
-    for (const [name, settings] of Object.entries(agents)) {
-      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || !settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error(`invalid agent definition: ${name}`);
-      const config = settings as AgentPlatformConfig;
-      if (config.model_reasoning_effort !== undefined && !["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(config.model_reasoning_effort)) throw new Error(`invalid reasoning effort for agent ${name} (${platform})`);
-      const sourceFile = platform === "Codex" ? codexSourceFile : managedSourceFile;
-      const sourcePath = settings.source === undefined ? managedSourceFile(source, `.agents/agents/${name}.md`, `agent source for ${name}`) : sourceFile(source, settings.source, `agent source for ${name}`);
-      const raw = readFileSync(sourcePath, "utf8");
-      let body = frontmatterBody(raw).trim();
-      if (config.instructions_source !== undefined) body += `\n\n${readFileSync(sourceFile(source, config.instructions_source, `agent instructions source for ${name} (${platform})`), "utf8").trim()}`;
-      if (!body.trim()) throw new Error(`agent source for ${name} has no instructions`);
-      if (platform === "Codex" && body.includes("'''")) throw new Error(`${sourcePath} contains ''' and cannot be embedded in a TOML literal string`);
-      definitions[platform].push({ id: `agent-workflow-${name}`, description: String(parseFrontmatter(raw).description || name), body, config });
-    }
-  }
-  return definitions;
-}
-// Native platforms discover generated role files; canonical bodies may have platform-specific supplements.
-function installAgents(definitions: NativeAgentDefinition[], platform: Platform, platformRoot: string, state: string, records: FileRecord[], dryRun: boolean): void {
-  if (platform === "Antigravity") return;
-  const directory = join(platformRoot, "agents");
-  // Temp files a previous generator left behind would otherwise sit next to the real definitions forever.
-  if (!dryRun && existsSync(directory)) for (const name of readdirSync(directory)) if (/^\.agent-workflow-.*\.tmp$/.test(name)) rmSync(join(directory, name), { force: true });
-  for (const { id, description, body, config } of definitions) {
-    let destination: string; let content: string;
-    if (platform === "Claude") {
-      destination = join(directory, `${id}.md`);
-      content = `---\nname: ${id}\ndescription: ${description}\n${config.tools ? `tools: ${config.tools}\n` : ""}${config.model ? `model: ${config.model}\n` : ""}${config.effort ? `effort: ${config.effort}\n` : ""}---\n\n${body}\n`;
-    } else {
-      destination = join(directory, `${id}.toml`);
-      content = `# agent-workflow managed agent\nname = ${JSON.stringify(id)}\ndescription = ${JSON.stringify(description)}\n${config.sandbox_mode ? `sandbox_mode = ${JSON.stringify(config.sandbox_mode)}\n` : ""}${config.model_reasoning_effort ? `model_reasoning_effort = ${JSON.stringify(config.model_reasoning_effort)}\n` : ""}developer_instructions = '''\n${body}\n'''\n`;
-    }
-    if (!dryRun) writeAtomic(destination, content);
-    records.push({ path: destination, sha256: sha256(content), kind: "platform-agent" });
-  }
-}
-// Path of a platform's delegation rule relative to that platform's root; the entry file imports it by this path.
-const PLATFORM_DELEGATION = ["agent-workflow", "delegation.md"];
-// Installs a platform's delegation rule into that platform's root, the only location that holds it, so no
-// other platform's entrypoint, skill directory or agent definition leads to it.
-function installPlatformDelegation(sourcePath: string, platformRoot: string, records: FileRecord[], dryRun: boolean): void {
-  const destination = join(platformRoot, ...PLATFORM_DELEGATION);
-  const content = readFileSync(sourcePath, "utf8");
-  if (!dryRun) writeAtomic(destination, content);
-  records.push({ path: destination, sha256: sha256(content), kind: "platform-rule" });
+// Temp files a previous generator left behind would otherwise sit in the agents directory forever.
+function removeStaleAgentTemps(directory: string): void {
+  if (existsSync(directory)) for (const name of readdirSync(directory)) if (/^\.agent-workflow-.*\.tmp$/.test(name)) rmSync(join(directory, name), { force: true });
 }
 function pruneClaudeOrchestrationDirectory(settingsPath: string, state: string, dryRun: boolean): void {
   if (!existsSync(settingsPath)) return;
@@ -567,19 +506,19 @@ function removeManagedEntryBlock(path: string, digest: string, dryRun: boolean):
 // `imports` maps a destination to the lines that replace the copied body in its managed block: an
 // import line for a platform that can include the canonical file, or a pointer line telling the agent
 // to read it for a platform that cannot. Only a destination without an entry carries the body itself.
-function managedEntrypoint(source: string, canonical: string, destinations: { path: string; instructions?: string }[], records: FileRecord[], dryRun: boolean, presentSkills: string[], imports: Map<string, string[]> = new Map()): void {
+function managedEntrypoint(source: string, canonical: string, destinations: { path: string; tracked: boolean }[], records: FileRecord[], dryRun: boolean, presentSkills: string[], imports: Map<string, string> = new Map()): void {
   const begin = "<!-- agent-workflow v7 managed:start -->", end = "<!-- agent-workflow v7 managed:end -->";
   const strip = (value: string) => value.replace(/\r?\n?<!-- agent-workflow v[4567] managed:start -->[\s\S]*?<!-- agent-workflow v[4567] managed:end -->\r?\n?/g, "").trim();
   const body = installedEntryBody(readFileSync(source, "utf8").trim(), presentSkills);
-  for (const { path, instructions } of [{ path: canonical, instructions: undefined }, ...destinations]) {
-    const managed = imports.get(path)?.join("\n") ?? body;
-    const block = `${begin}\n${managed}${instructions ? `\n\n${instructions}` : ""}\n${end}`;
+  for (const { path, tracked } of [{ path: canonical, tracked: false }, ...destinations]) {
+    const managed = imports.get(path) ?? body;
+    const block = `${begin}\n${managed}\n${end}`;
     // Each file preserves its own unmanaged content, so platform-specific rules stay at their source.
     if (!dryRun) {
       const own = existsSync(path) ? strip(readFileSync(path, "utf8")) : "";
       writeAtomic(path, `${own ? `${own}\n\n` : ""}${block}\n`);
     }
-    if (instructions !== undefined) records.push({ path, sha256: sha256(block), kind: "platform-entrypoint" });
+    if (tracked) records.push({ path, sha256: sha256(block), kind: "platform-entrypoint" });
   }
 }
 const workflowFrontmatterKeys = ["project_id", "worktree_id", "code_change", "workflow_mode", "task_type", "risk_flags", "impact_scope", "impact_effect", "impact_confidence", "workflow_request"];
@@ -810,14 +749,6 @@ export async function install(options: InstallOptions): Promise<number> {
   const retiredSkills = manifest.retired_skills || [];
   if (!Array.isArray(retiredSkills) || retiredSkills.some((name) => typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || skillCatalog[name])) throw new Error("invalid retired_skills: expected non-catalog skill names");
   const selected = targetPlatforms(options.target); const selectedSkills = await selectSkills(skillCatalog, options, previous); const records: FileRecord[] = [];
-  const codex = selected.includes("Codex") ? readJson(codexSourceFile(source, "adapters/codex/managed-config.json", "Codex configuration source")) : undefined;
-  const claude = selected.includes("Claude") ? readJson(managedSourceFile(source, "adapters/claude/managed-config.json", "Claude configuration source")) : undefined;
-  const agents = nativeAgentDefinitions(source, selected, { Claude: claude, Codex: codex });
-  let codexInstructions: string | undefined;
-  if (codex) {
-    codexInstructions = readFileSync(codexSourceFile(source, codex.coordinator_source, "Codex coordinator source"), "utf8").trim();
-    if (!codexInstructions) throw new Error("Codex coordinator source has no instructions");
-  }
   const canonical = join(home(), ".agents"); const sharedSkills = join(canonical, "skills"); const targetRoots = roots(options);
   const skillBackup = join(state, "migrations", `skills-${now().replace(/[:.]/g, "-")}-${process.pid}`);
   const imports = new Map<string, string[]>();
@@ -915,7 +846,7 @@ export async function install(options: InstallOptions): Promise<number> {
     copyTree(sourceSkill, shared, records, "canonical-skill", options.dryRun);
   }
   for (const exposure of exposures) linkSkill(join(sharedSkills, exposure.name), exposure.destination, join(skillBackup, exposure.platform, exposure.name), records, options.dryRun);
-  const destinations = selected.map((platform) => ({ path: join(targetRoots[platform], platforms[platform].entrypoint), instructions: platform === "Codex" ? codexInstructions : undefined }));
+  const destinations = selected.map((platform) => ({ path: join(targetRoots[platform], platforms[platform].entrypoint), tracked: platform === "Codex" }));
   const entrySource = existsSync(join(source, "AGENTS.md")) ? join(source, "AGENTS.md") : join(runtime, "AGENTS.md");
   const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
   const previousRoots = { ...targetRoots, ...Object.fromEntries(Object.entries(previousTargets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)])) };
@@ -924,31 +855,25 @@ export async function install(options: InstallOptions): Promise<number> {
     .filter((record) => !selected.some((platform) => pathKey(record.path).startsWith(pathKey(previousRoots[platform]) + sep) || pathKey(record.path).startsWith(pathKey(targetRoots[platform]) + sep)))
     .map((record) => basename(record.path));
   const presentSkills = [...new Set([...exposures.map((exposure) => exposure.name), ...retainedPlatformSkills])];
-  // Claude and Antigravity import the canonical rules and their own delegation rule. Codex has no import
-  // syntax and loads a single global file, so its block tells the agent to read the canonical file and
-  // then carries only the Codex instructions.
-  const delegationSources = new Map<Platform, string>();
-  const entryImports = new Map<string, string[]>();
-  if (selected.includes("Codex")) entryImports.set(join(targetRoots.Codex, platforms.Codex.entrypoint), [`開始任何工作前，先完整讀取 \`${join(canonical, "AGENTS.md")}\` 並遵守其中的共用規則；本檔只補充 Codex 專屬規則。`]);
+  // Claude and Antigravity import the canonical rules. Codex has no import syntax and loads a single global
+  // file, so its block tells the agent to read the canonical file.
+  const entryImports = new Map<string, string>();
+  if (selected.includes("Codex")) entryImports.set(join(targetRoots.Codex, platforms.Codex.entrypoint), `開始任何工作前，先完整讀取 \`${join(canonical, "AGENTS.md")}\` 並遵守其中的共用規則。`);
   for (const platform of ["Claude", "Antigravity"] as const) {
     if (!selected.includes(platform)) continue;
-    const rule = join(source, "adapters", platform.toLowerCase(), "delegation.md");
-    if (existsSync(rule)) delegationSources.set(platform, rule);
     const entry = join(targetRoots[platform], platforms[platform].entrypoint);
     // Claude expands the home directory; Antigravity resolves a reference against the rule file's own directory.
     const shared = platform === "Claude" ? "@~/.agents/AGENTS.md" : `@${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")}`;
-    entryImports.set(entry, [shared, ...(delegationSources.has(platform) ? [`@${PLATFORM_DELEGATION.join("/")}`] : [])]);
+    entryImports.set(entry, shared);
   }
   if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), destinations, records, options.dryRun, presentSkills, entryImports);
-  // Written after the entrypoints, so a failed entrypoint write leaves the installed rule matching its record.
-  for (const [platform, rule] of delegationSources) installPlatformDelegation(rule, targetRoots[platform], records, options.dryRun);
   const node = process.execPath;
   let claudeAskRecorded: string[] = Array.isArray(((previous.claude_permissions || {}) as JsonObject).ask) ? ((previous.claude_permissions as JsonObject).ask as string[]).map(String) : [];
   for (const platform of selected) {
     const root = targetRoots[platform];
     const fragment = readJson(join(source, "adapters", platform.toLowerCase(), platform === "Claude" ? "settings.hooks.json" : "hooks.json"));
     mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
-    installAgents(agents[platform], platform, root, state, records, options.dryRun);
+    if (!options.dryRun && platform !== "Antigravity") removeStaleAgentTemps(join(root, "agents"));
     if (platform === "Claude") {
       pruneClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
       const rules = readJson(join(source, "adapters", "claude", "settings.permissions.json")).permissions as JsonObject;
@@ -1071,7 +996,8 @@ export function uninstall(options: InstallOptions): number {
   for (const item of Array.isArray(managed.files) ? managed.files : []) {
     if (!item || typeof item !== "object") continue;
     const record = item as JsonObject;
-    // Uninstall leaves the entrypoints in place, so the rule CLAUDE.md imports stays with them.
+    // An entrypoint written by an earlier install may still import its "platform-rule" file, and Uninstall
+    // leaves that entrypoint in place.
     if (typeof record.path !== "string" || typeof record.sha256 !== "string" || record.kind === "canonical-skill" || record.kind === "platform-rule") continue;
     if (record.kind === "platform-skill-link") {
       if (safeSkillLink(record, managed) && typeof record.target === "string" && linkMatches(record.path, record.target)) { if (!options.dryRun) unlinkSync(record.path); removed += 1; }

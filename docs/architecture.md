@@ -45,15 +45,15 @@ Task-level Reviewer 的啟動時機由 [workflow review procedure](../.agents/sk
 
 ## 責任邊界
 
-### 原生角色與責任範圍
+### Subagent 與責任範圍
 
-`Reader` 只蒐集與呈現可查證的事實。`Worker` 接受主 agent 直接指派的目標、檔案責任範圍、workspace 與驗收條件；隔離方式由主 agent 決定。Worker 保留其他人的修改，回報實際驗證結果、缺口與 blocker。分類、task lifecycle、整合與最終證據由主 agent 持有。
+唯讀派工只蒐集與呈現可查證的事實。實作 worker 接受主 agent 直接指派的目標、檔案責任範圍、workspace 與驗收條件；隔離方式由主 agent 決定。實作 worker 保留其他人的修改，回報實際驗證結果、缺口與 blocker。分類、task lifecycle、整合與最終證據由主 agent 持有。
 
 主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。
 
-何時派與怎麼派都只有該段落一個 owner，三個平台採用同一套規則與流程；各平台的派工規則（`adapters/claude/delegation.md`、`adapters/antigravity/delegation.md`、`adapters/codex/coordinator.md`）各自說明派工情況對應的 agent 與模型：Codex 逐項列出，Claude 與 Antigravity 交由平台原生能力決定；runtime 不記錄也不檢查是否委派。
+何時派與怎麼派都只有該段落一個 owner，三個平台採用同一套規則與流程；角色、模型與 effort 交由各平台原生能力決定；runtime 不記錄也不檢查是否委派。
 
-平行開發的責任分配依 [workflow](../.agents/skills/workflow/SKILL.md)，worker 契約依 [worker](../.agents/agents/worker.md)。一般指派不要求獨立 worktree 或固定結果檔格式。
+平行開發的責任分配依 [workflow](../.agents/skills/workflow/SKILL.md)。一般指派不要求獨立 worktree 或固定結果檔格式。
 
 `task-init` 與 `task-write` 共用 procedure resolver，依已安裝技能、探索 profile 與 `doc_gap` 加入指引。`procedure` 是工作指引；`evidence` 是完成步驟的可驗證紀錄，兩者不可互換。
 
@@ -101,11 +101,9 @@ Waiver 必須包含明確使用者確認及 transition history，且同時綁定
 
 原生指派直接使用平台工具，整合後回到 [Finalization](../.agents/skills/workflow/evidence.md#finalization)：主 agent 執行整體驗收與 proofs，再做 task-level Reviewer 與 close-task。
 
-Installer 依各平台 adapter 設定列出的角色，從 `.agents/agents/*.md` 產生原生 agent 定義：Claude 不產生原生 agent 定義，由平台原生能力決定角色；Codex 有 Reader 與 Worker，可追加專用交接指示。
+Installer 不產生原生 agent 定義。
 
-Claude 的設定由 [Claude adapter](../adapters/claude/managed-config.json) 擁有，Codex 的設定與來源由 [Codex adapter](../adapters/codex/managed-config.json) 擁有，各自只在選取該平台時讀取。
-
-只適用單一平台的設定與規則放在 `adapters/<platform>/` 並只安裝到該平台自己的目錄，例如 hook template、原生 agent 設定與派工規則；`adapters/` 的平台子目錄不複製到共用 runtime，共用位置（`~/.agents/`、`~/.agent-workflow/runtime/`）只放跨平台共用的內容，見 [managed skill installation](modules/managed-skill-installation.md)。
+只適用單一平台的設定與規則放在 `adapters/<platform>/` 並只安裝到該平台自己的目錄，例如 hook template；`adapters/` 的平台子目錄不複製到共用 runtime，共用位置（`~/.agents/`、`~/.agent-workflow/runtime/`）只放跨平台共用的內容，見 [managed skill installation](modules/managed-skill-installation.md)。
 
 沒有可用原生 subagent 的平台採循序實作。
 

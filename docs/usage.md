@@ -88,10 +88,3 @@ Worker 只修改指派範圍，保留其他人的修改，回報實際驗證結�
 同一類更正第二次出現 --> learn --> 寫成專案文件或規則
 ```
 
-### 原生 agent
-
-| Agent | 用途 |
-| --- | --- |
-| [worker](../.agents/agents/worker.md) | 接受主 agent 直接指派的目標與檔案範圍，完成驗收並回報修改、結果與 blocker |
-| [reader](../.agents/agents/reader.md) | 唯讀的程式查詢與彙整，只安裝到 Codex；Claude 改用內建的 Explore |
-

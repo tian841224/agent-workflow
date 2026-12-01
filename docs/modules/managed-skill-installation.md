@@ -7,12 +7,9 @@ covers:
   - tests-node/installer.test.mjs
   - tests-node/skills.test.mjs
   - tests-node/claude-delegation.test.mjs
+  - tests-node/antigravity-delegation.test.mjs
   - tests-node/entrypoint-content.test.mjs
   - tests-node/platform-isolation.test.mjs
-  - adapters/claude/delegation.md
-  - adapters/claude/managed-config.json
-  - adapters/antigravity/delegation.md
-  - tests-node/antigravity-delegation.test.mjs
   - README.md
   - .agents/skills/implementation-spec/
 ---
@@ -27,15 +24,13 @@ covers:
 
 `install` 與 `repair` 共用 `src/installer.ts` 的安裝流程。入口檔由 repo 的 `AGENTS.md` 產生：帶 `<!-- repo-only -->` 的行與指向未安裝 skill 的 `<!-- skill:<name> -->` 行不寫入，`.agents/` 連結改寫成 `~/.agents/`，在任何專案都解析得到。`required: true` 的技能自動加入選取清單，不受 `--skills` 省略影響。Manifest 的 unmanaged_skills 清單列出留在 repo、但不在 catalog 也不安裝的技能，只在編輯本 repo 時讀取；已安裝過的同名技能另列進 retired_skills，repair 時移除。
 
-產生的內容只寫入 `~/.agents/AGENTS.md`，各平台入口檔不複製這份內文。Claude 的 `CLAUDE.md` 支援引入語法，managed 區塊引入共用入口與 Claude 的簡短 subagent 指示。Antigravity 的 `GEMINI.md` 同樣引用共用入口與 Antigravity 的簡短 subagent 指示。Antigravity 以規則檔所在位置解析 `@` 檔名，所以共用入口採 installer 依 `GEMINI.md` 所在目錄算出的相對路徑。
+產生的內容只寫入 `~/.agents/AGENTS.md`，各平台入口檔不複製這份內文。Claude 的 `CLAUDE.md` 支援引入語法，managed 區塊只引入共用入口。Antigravity 的 `GEMINI.md` 同樣只引用共用入口。Antigravity 以規則檔所在位置解析 `@` 檔名，所以共用入口採 installer 依 `GEMINI.md` 所在目錄算出的相對路徑。
 
-平台專屬的指示放在 `adapters/<platform>/`。Claude 的 subagent 指示只在選取 Claude 時安裝到 `<Claude 根目錄>/agent-workflow/delegation.md`；Claude adapter 不生成固定角色設定。Codex 的設定 authority 是 [Codex adapter 設定](../../adapters/codex/managed-config.json)，只在選取 Codex 時讀取。
+平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬派工指示，角色、模型與 effort 由平台原生能力決定。
 
-Antigravity 的 subagent 指示來源是 [`adapters/antigravity/delegation.md`](../../adapters/antigravity/delegation.md)，只在選取 Antigravity 時安裝到 `<Antigravity 根目錄>/agent-workflow/delegation.md`（預設 `~/.gemini/agent-workflow/delegation.md`）。角色、模型與 effort 由平台原生能力決定；共用規則不複製進 `GEMINI.md`，由引用的 `~/.agents/AGENTS.md` 提供。
+Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案。它的受管區塊第一行是指標，要求 agent 開始工作前先完整讀取 `~/.agents/AGENTS.md` 的絕對路徑並遵守其中的共用規則。共用規則的內文只存在 `~/.agents/AGENTS.md`，Codex 入口不含其複本；Claude 與 Antigravity 維持引入共用入口的方式。各入口各自保留區塊外的使用者文字。
 
-Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案。它的受管區塊第一行是指標，要求 agent 開始工作前先完整讀取 `~/.agents/AGENTS.md` 的絕對路徑並遵守其中的共用規則；之後空一行，接上專用設定所指定的 coordinator 來源。[Codex coordinator 指示](../../adapters/codex/coordinator.md) 是 Codex 派哪個角色與當次原生模型選擇的 authority，何時派 subagent 由共用入口的「Subagent」段落決定；共用規則的內文只存在 `~/.agents/AGENTS.md`，Codex 入口不含其複本；Claude 與 Antigravity 維持共用入口與專屬規則的引入方式。各入口各自保留區塊外的使用者文字。
-
-安裝產物與 Verify 只確認派工規則已就位，不證明一次任務實際有沒有派 subagent。
+安裝產物與 Verify 不證明一次任務實際有沒有派 subagent。
 
 ## Flow
 
@@ -52,17 +47,15 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 
 ### Native agents
 
-Claude 與 Codex 各自從 `adapters/<platform>/managed-config.json` 的 `agents` 產生原生角色，設定值直接放在角色名稱底下。角色內容預設取 `.agents/agents/<name>.md`，`source` 指定其他 body，`agents.<name>.instructions_source` 追加補充；Claude 的自訂來源可以是 `.agents/agents/` 或 `adapters/claude/` 內的普通檔案，Codex 的自訂來源與 coordinator 必須是 `adapters/codex/` 內的普通檔案。缺少來源、越界路徑或無法嵌入 TOML 的內容在任何安裝寫入之前失敗。未選取的平台設定不讀取，因此缺少或損壞某一平台的設定不影響其他平台安裝。
+安裝器不產生原生角色。舊版安裝產生的角色檔（Claude 與 Codex 的 `agents/agent-workflow-*`），由選取該平台的 Install／Repair 依 `platform-agent` 紀錄移除，使用者改過的檔案保留。
 
-共用角色 body 仍供各平台使用；Codex 的角色來源與補充由 Codex adapter 擁有。Claude 不再設定固定角色、模型或 effort；Antigravity 不生成原生角色。
-
-Codex 原生角色檔只產生於 `~/.codex/agents/`，由平台自動發現；模型與 effort 規則見專用 adapter authority。npm package 保留 `adapters/<platform>/` 原始來源，共用 runtime 只保存 `adapters/` 最上層的 manifest，不保存任何平台子目錄或專屬設定；Install／Repair 從 repo 或 `managed-runtime.json` 記錄的 package／repo 來源讀取，來源缺失時明確失敗。Verify 檢查已產生的受管檔案與雜湊。
+npm package 保留 `adapters/<platform>/` 原始來源，共用 runtime 只保存 `adapters/` 最上層的 manifest，不保存任何平台子目錄或專屬設定；Install／Repair 從 repo 或 `managed-runtime.json` 記錄的 package／repo 來源讀取，來源缺失時明確失敗。Verify 檢查已產生的受管檔案與雜湊。
 
 ## Shared state
 
 managed-runtime.json 的 selected_skills 記錄 repo 選取結果，不代表每個平台皆有安裝；files 保存實體檔案雜湊與 `platform-skill-link` 紀錄（path、target、target 路徑雜湊）。單平台 Repair 保留其他平台的紀錄；Verify 同時檢查連結身分與共用檔案內容。已安裝 Codex 時，Verify 也比對受管 handler 的事件、matcher 與命令，並檢查已納管 skill Markdown 的本機引用是否有目標。保留使用者 hook，不要求安裝未選取的選用 skill。退役的 canonical 副本是回復資料，仍以原紀錄判斷可否安全退役，Verify 只查核現行受管產物。既有 file 紀錄仍可讀，完成全平台 Repair 才會轉完所有平台。
 
-原生角色以 `platform-agent` 保存整份產物雜湊；Codex 入口以 `platform-entrypoint` 只保存受管區塊雜湊，Verify 檢查專用指示而容許使用者修改區塊外的文字。單平台 Repair 保留其他平台紀錄；來源或平台限制使角色不再適用時，只清除選取平台上雜湊未變的 managed 角色檔。
+Codex 入口以 `platform-entrypoint` 只保存受管區塊雜湊，Verify 檢查該區塊而容許使用者修改區塊外的文字。單平台 Repair 保留其他平台紀錄。
 
 ## Invariants and gotchas
 
@@ -70,9 +63,10 @@ managed-runtime.json 的 selected_skills 記錄 repo 選取結果，不代表每
 - 來源已刪除檔案的清理只套用在本次有重新寫入的 canonical 技能（選取的技能與選取平台上已存在的 catalog 技能）；本次未重新寫入的技能（退役技能，以及未選取且不在選取平台上的技能）其 canonical 實體與紀錄維持原狀，供回復與其他平台的退役判斷使用。
 - Uninstall 保留 canonical 技能實體與 migrations 備份，僅移除仍屬預期目標的 managed 平台連結。錯誤目標、使用者替換的目錄或未知連結保留。
 - Uninstall 在刪除 runtime 之前，對 `managed-runtime.json` 記錄的每個平台移除 agent-workflow 寫入的 hook（Claude `settings.json`、Codex `hooks.json`、Antigravity `config/hooks.json`），使用者自己的 hook 與設定原樣保留；Claude 的 orchestration `additionalDirectories` 項目在同一次讀寫中移除。內容沒有變化就不寫檔，dry-run 不寫檔。
-- Claude 與 Antigravity 的共用規則來自引入，Codex 的來自入口檔的指標，`~/.agents/AGENTS.md` 不存在時三者都讀不到共用規則。Uninstall 保留各平台入口檔及其引用的簡短 `delegation.md`；Verify 以雜湊檢查這些檔案。
-- Claude 與 Antigravity 的 `delegation.md` 只說明依共用規則判斷派工，沒有角色分流或模型／effort 指定。`tests-node/claude-delegation.test.mjs` 與 `tests-node/antigravity-delegation.test.mjs` 檢查平台指示的內容與隔離；`tests-node/platform-isolation.test.mjs` 檢查平台指示不進入共用 runtime。所有平台 adapter 的檔案（含設定與 hook template）亦不複製至 shared runtime，只有 `adapters/` 最上層的 manifest 在 runtime；hooks 與原生角色從安裝來源產生於各自的平台根目錄。
-- 每個入口檔在 managed 區塊以外保有自己的內容，Install 與 Repair 只替換區塊本身。內容不會在入口檔之間複製，也不會寫進 `~/.agents/AGENTS.md`，所以寫在某個平台入口檔的專屬規則只留在該平台。`~/.agents/AGENTS.md` 區塊以外的內容只會經由引入到達 Claude 與 Antigravity，或經由指標到達 Codex。之後才安裝的平台，入口檔一開始只有 managed 區塊。`delegation.md` 每次安裝都以來源覆寫，直接修改已安裝的檔案不會保留。`tests-node/entrypoint-content.test.mjs` 檢查這些行為。
+- Claude 與 Antigravity 的共用規則來自引入，Codex 的來自入口檔的指標，`~/.agents/AGENTS.md` 不存在時三者都讀不到共用規則。Uninstall 保留 Claude 與 Antigravity 的入口檔。
+- 舊版安裝在 managed state 留有 `platform-rule` 紀錄（`agent-workflow/delegation.md`）。選取該平台的 Install／Repair 改寫入口並移除雜湊未變的規則檔，使用者改過的檔案保留；未選取的平台維持原狀。Uninstall 保留該檔，因為舊入口仍引用它。
+- `tests-node/claude-delegation.test.mjs` 與 `tests-node/antigravity-delegation.test.mjs` 檢查平台入口的引入內容；`tests-node/platform-isolation.test.mjs` 檢查平台 adapter 檔案不進入共用 runtime。所有平台 adapter 的檔案（含設定與 hook template）亦不複製至 shared runtime，只有 `adapters/` 最上層的 manifest 在 runtime；hooks 從安裝來源產生於各自的平台根目錄。
+- 每個入口檔在 managed 區塊以外保有自己的內容，Install 與 Repair 只替換區塊本身。內容不會在入口檔之間複製，也不會寫進 `~/.agents/AGENTS.md`，所以寫在某個平台入口檔的專屬規則只留在該平台。`~/.agents/AGENTS.md` 區塊以外的內容只會經由引入到達 Claude 與 Antigravity，或經由指標到達 Codex。之後才安裝的平台，入口檔一開始只有 managed 區塊。`tests-node/entrypoint-content.test.mjs` 檢查這些行為。
 - Codex 入口的 Uninstall 僅移除與紀錄雜湊一致的受管區塊，保留使用者文字與入口檔；被使用者修改的區塊整段保留。其他平台入口沿用既有生命週期。
 - 變更 Codex target 時，Repair 只移除舊入口中雜湊未變的受管區塊；區塊外文字保留，被修改的舊區塊保留為使用者內容並解除納管。移除失敗時安裝失敗，不更新 target 與 managed state，供下次 Repair 重試。
 - dry-run 會執行前置檢查，不更新 runtime、canonical、備份、連結或 managed state。
@@ -89,4 +83,4 @@ managed-runtime.json 的 selected_skills 記錄 repo 選取結果，不代表每
 
 這是來源位置與一般安裝／載入範圍的隔離，不是作業系統讀取權限；其他 agent 若明確讀取 repo，仍可讀到 `adapters/codex/`。
 
-隔離安裝測試與 Verify 只能證明產物、來源與受管紀錄一致。角色自動發現、實際 spawn 接受選出的模型／effort、委派及獨立審查行為，需在目標 Codex consumer 另行驗證。
+隔離安裝測試與 Verify 只能證明產物、來源與受管紀錄一致。實際委派與獨立審查行為，需在目標 Codex consumer 另行驗證。
