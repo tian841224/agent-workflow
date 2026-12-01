@@ -113,7 +113,7 @@ Installer 不產生原生 agent 定義。
 
 - **初始分類由 AI 負責。** Runtime 無法分辨「這次真的沒有 authorization 風險」與「AI 漏判了 authorization 風險」，除非另建 static analysis 或分類驗證器。Runtime 的職責是保證**已宣告**的高風險不能被靜默繞過：`required` 不能靠少填 `workflow_request` 移除，移除 risk flag 或把 `managed_change` 改回 `false` 都必須走 `reclassify`。
 - **使用者確認是 attestation。** `task-init`／`approve-intent` 的 `--as-user` 與 `reclassify --confirmed-by-user` 都由 agent 提交，runtime 沒有 platform event bridge 可以密碼學地證明使用者真的按過確認。記錄的是「誰在什麼時間宣稱使用者確認了什麼」，不是使用者行為本身的證明。不加 `--as-user` 只記錄 agent attestation（`source: cli-attestation`），不能滿足 freeze-required 任務的結案 gate；gate 要求 `intent_approval.source === "user"`，未滿足時 `next` 指示先取得使用者確認再以 `--as-user` 記錄。`intent_hash` 同時負責偵測核准後 Goal／Scope／Completion criteria 被改動。
-- **Reviewer 的獨立性是 attestation。** `review-record` 由主對話提交，runtime 不記錄也不檢查這一輪是否真的派了獨立的 subagent。Runtime 保證的是 review 紀錄涵蓋當下交付的每個變更路徑、綁定 reviewed diff 的 digest，交付一變就失效；由誰複審、是否唯讀，依 [review.md](../.agents/skills/workflow/review.md) 的程序與各平台的派工規則。
+- **Reviewer 的獨立性是 attestation。** `review-record` 由主對話提交，runtime 不記錄也不檢查這一輪是否真的派了獨立的 subagent。Runtime 保證的是 review 紀錄涵蓋當下交付的每個變更路徑、綁定 reviewed diff 的 digest，交付一變就失效；由誰複審、是否唯讀，依 [AGENTS.md](../AGENTS.md) 的「Subagent」段落與 [review.md](../.agents/skills/workflow/review.md) 的程序。
 
 ## Hook trust boundary
 

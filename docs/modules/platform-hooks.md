@@ -21,9 +21,9 @@ Claude／Codex 的 `UserPromptSubmit` 執行 `locale-context` 與 `memory-contex
 
 Claude 的 `memory-context --auto` 在記憶檢視逾期時，於 `<agent-memory>` 區塊之外附上每週提示（提示記憶檢視，並列出達升級門檻的 review 起因），記下提示時間，所以最多每 7 天一次；Codex 與 Antigravity 目前沒有這則提示，手動的 `--query` 也不附。
 
-`task-reminder`：目前 worktree 有 `in_progress`、`paused` 或 `blocked` 的 task 時，每個 session 提醒一次，列出 task 路徑與 `close-task`／`pause`／`supersede`。Claude／Codex 掛在 `UserPromptSubmit`；Antigravity 掛在 `PreInvocation`，只在 `invocationNum === 0` 提醒，其餘回覆空的 `injectSteps`。
+`task-reminder`：目前 worktree 有 `in_progress`、`paused` 或 `blocked` 的 task 時，每個 session 提醒一次（Claude／Codex 在 context 壓縮後重新提醒），列出 task 路徑與 `close-task`／`pause`／`supersede`。Claude／Codex 掛在 `UserPromptSubmit`；Antigravity 掛在 `PreInvocation`，只在 `invocationNum === 0` 提醒，其餘回覆空的 `injectSteps`。
 
-`edit-reminder`：session 工作目錄內累計修改 5 個不同的非文件檔案（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc` 不算）、而且沒有未結案 task 時，提醒一次依 AGENTS.md 重新判斷 `managed_change`。Claude 的 `PostToolUse` matcher 是 `Edit|Write|MultiEdit`，路徑取自 `tool_input.file_path`；Codex 的 matcher 是 `apply_patch|Edit|Write`，路徑取自 patch 的 `*** Add File:`／`*** Update File:`／`*** Delete File:`／`*** Move to:` 標頭，一次 patch 可計入多個檔案。Antigravity 沒有這個提醒。
+`edit-reminder`：session 工作目錄內累計修改 5 個不同的非文件檔案（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc` 不算）、而且沒有未結案 task 時，提醒一次依 AGENTS.md 重新判斷 `managed_change`；context 壓縮後重新計數，達到門檻時再提醒。Claude 的 `PostToolUse` matcher 是 `Edit|Write|MultiEdit`，路徑取自 `tool_input.file_path`；Codex 的 matcher 是 `apply_patch|Edit|Write`，路徑取自 patch 的 `*** Add File:`／`*** Update File:`／`*** Delete File:`／`*** Move to:` 標頭，一次 patch 可計入多個檔案，改名時新舊路徑各算一個。Antigravity 沒有這個提醒。
 
 兩者只注入 context，失敗一律靜默結束；沒有 session id 時不提醒。payload 的 session id、工作目錄與 `invocationNum` 由 `src/core.ts` 的 `hookSessionId`／`hookCwd`／`hookInvocationNum` 解析，各 hook 共用。
 

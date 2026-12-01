@@ -25,7 +25,8 @@ export function localeContext(policy: LocalePolicy, includeRules = true): string
   return `localization-tw skill（輸出任何中文前先讀完，並照此撰寫）：\n${rules ? `${rules}\n` : ""}- 下列中國用語一律改用右側的臺灣用語：${pairs}`;
 }
 
-// The core rules stay in the transcript once injected, so a session receives them a single time.
+// The core rules stay in the transcript until it is compacted, so they are injected once and again
+// after `session-start` removes the marker on compaction.
 // Returns true when this call should carry them: the first call of a session, a payload without a
 // session id, or a marker that could not be written (repeating the rules beats losing them).
 function firstInjectionOfSession(sessionId: string | undefined): boolean {
