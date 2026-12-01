@@ -134,3 +134,13 @@ test("subagent decisions use direct assignments without a required orchestration
   const transitions = read("src/lifecycle/transitions.ts");
   assert.doesNotMatch(transitions, /parallelHint|parallel_hint/);
 });
+
+test("procedure pointers live in src/procedures.ts and the entrypoint routes undiagnosed defects to diagnosing-bugs", () => {
+  assert.equal(existsSync(join(root, "src", "procedures.ts")), true);
+  assert.equal(existsSync(join(root, "src", "execution")), false);
+  const tracked = spawnSync("git", ["grep", "-l", "-e", "execution-packet", "-e", "ExecutionPacket", "--", "src", "docs", ".agents", "adapters", "AGENTS.md", "README.md"], { cwd: root, encoding: "utf8" });
+  assert.equal(tracked.stdout.trim(), "", "retired pointer module name is still referenced");
+  const pointer = read("AGENTS.md").split(/\r?\n/).find((line) => line.includes("skills/diagnosing-bugs/SKILL.md"));
+  assert.ok(pointer, "AGENTS.md has no diagnosing-bugs pointer");
+  assert.match(pointer, /<!-- skill:diagnosing-bugs -->/);
+});

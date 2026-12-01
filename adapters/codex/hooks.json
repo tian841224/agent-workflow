@@ -33,7 +33,24 @@
           },
           {
             "type": "command",
+            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" task-reminder --platform Codex --state-root \"{{STATE_ROOT}}\"",
+            "timeout": 15
+          },
+          {
+            "type": "command",
             "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow.mjs\" memory-context --platform Codex --state-root \"{{STATE_ROOT}}\" --auto --event UserPromptSubmit",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" edit-reminder --platform Codex --state-root \"{{STATE_ROOT}}\"",
             "timeout": 15
           }
         ]

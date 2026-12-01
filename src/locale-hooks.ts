@@ -3,7 +3,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Json, JsonObject, output, readJson, sha256 } from "./core.js";
+import { hookInvocationNum, hookSessionId, JsonObject, output, readJson, sha256 } from "./core.js";
 
 export type LocaleTerm = { avoid: string; use: string; exceptions: string[] };
 export type LocalePolicy = { rules?: string[]; terms: LocaleTerm[] };
@@ -28,8 +28,8 @@ export function localeContext(policy: LocalePolicy, includeRules = true): string
 // The core rules stay in the transcript once injected, so a session receives them a single time.
 // Returns true when this call should carry them: the first call of a session, a payload without a
 // session id, or a marker that could not be written (repeating the rules beats losing them).
-function firstInjectionOfSession(sessionId: Json | undefined): boolean {
-  if (typeof sessionId !== "string" || !sessionId) return true;
+function firstInjectionOfSession(sessionId: string | undefined): boolean {
+  if (!sessionId) return true;
   const marker = join(tmpdir(), `agent-workflow-locale-${sha256(sessionId).slice(0, 16)}`);
   if (existsSync(marker)) return false;
   try { writeFileSync(marker, ""); } catch { return true; }
@@ -39,12 +39,11 @@ function firstInjectionOfSession(sessionId: Json | undefined): boolean {
 export function runLocaleContext(payload: JsonObject, root: string, platform = "Claude"): void {
   const policy = readLocalePolicy(root);
   const antigravity = platform.toLowerCase() === "antigravity";
-  const invocationNum = typeof payload.invocationNum === "number" ? payload.invocationNum : (typeof payload.invocation_num === "number" ? payload.invocation_num : undefined);
+  const invocationNum = hookInvocationNum(payload);
   // Antigravity fires PreInvocation on every model invocation, not once per session.
   if (antigravity && invocationNum !== 0) { output({ injectSteps: [] }); return; }
   if (!policy || !policy.terms.length) { if (antigravity) output({ injectSteps: [] }); return; }
-  const sessionId = typeof payload.session_id === "string" ? payload.session_id : (typeof payload.conversationId === "string" ? payload.conversationId : undefined);
-  const context = localeContext(policy, antigravity || firstInjectionOfSession(sessionId));
+  const context = localeContext(policy, antigravity || firstInjectionOfSession(hookSessionId(payload)));
   if (antigravity) output({ injectSteps: [{ ephemeralMessage: context }] });
   else output({ hookSpecificOutput: { hookEventName: typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit", additionalContext: context } });
 }

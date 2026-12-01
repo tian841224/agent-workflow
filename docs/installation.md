@@ -35,7 +35,7 @@
 
 | 平台 | 入口規則 | skills | hooks | 原生 agent |
 | --- | --- | --- | --- | --- |
-| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（含 orchestration CLI 使用的 `additionalDirectories`） | 無原生 agent 定義；由 Claude 原生能力決定 |
+| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（hooks 與 `permissions.ask`） | 無原生 agent 定義；由 Claude 原生能力決定 |
 | Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` | 無原生 agent 定義；由 Codex 原生能力決定 |
 | Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` | 無原生 worker 定義；agent 依可用工具決定 |
 

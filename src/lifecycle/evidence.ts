@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { changedPaths, diffFingerprint, JsonObject, mutateJsonState, now, output, projectIdentity, runCommand, sha256, stateRoot, workspaceFingerprint } from "../core.js";
 import { acceptanceCases, intentHash } from "../intent.js";
 import { compilePlanForTaskPath, CompiledWorkflowPlan } from "../workflow-policy.js";
-import { skillHints } from "../execution/execution-packet.js";
+import { skillHints } from "../procedures.js";
 import { recordReviewCause, ReviewCauseInput, roundIsValid } from "../records.js";
 import { covers } from "./ownership.js";
 import { nextForState } from "./task-gate.js";

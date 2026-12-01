@@ -38,7 +38,7 @@ Remember 不是固定步驟，gate 也不讀它。只有讀取結果需要在後
 
 ### 目標 repo 沒有任何專案文件
 
-Lookup 的 `docs` 與 `overview_candidates` 都是空的，代表沒有可快速理解專案的入口。先建立 `docs/architecture.md` 與 `docs/structure.md`，再開始修改；其餘 doc_type 維持第 2 節的按需建立，不批次補齊。
+Lookup 的 `docs` 與 `overview_candidates` 都是空的，代表沒有可快速理解專案的入口。先建立 `docs/architecture.md` 與 `docs/structure.md`，再開始修改；其餘 doc_type 維持第 2 節的按需建立，不批次補齊。這裡只建立讓本次 task 能進行的最小入口，不萃取編碼規範；使用者要求初始化或補齊開發規範時，改依 [project-bootstrap](../project-bootstrap/SKILL.md)。
 
 - 內容來自一次讀取 repo 頂層目錄、entrypoint、設定檔與既有 README，區塊規格見 [doc-types.md](references/doc-types.md)。
 - `architecture.md` 末尾列出已存在文件的連結與一行用途，作為後續文件的索引；新增文件時同步補一行。

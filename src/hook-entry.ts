@@ -27,7 +27,7 @@ if (!HOOK_COMMANDS.has(command)) {
     if (command === "locale-context") runLocaleContext(payload, root, option(parsed.values, "platform", "Claude"));
     else if (command === "session-start") runSessionStart(payload, root, option(parsed.values, "platform", "Claude"));
     else if (command === "session-cleanup") runSessionCleanup(payload, root, option(parsed.values, "platform", "Claude"));
-    else if (command === "task-reminder") runTaskReminder(payload, root);
+    else if (command === "task-reminder") runTaskReminder(payload, root, option(parsed.values, "platform", "Claude"));
     else runEditReminder(payload, root);
   }
 }

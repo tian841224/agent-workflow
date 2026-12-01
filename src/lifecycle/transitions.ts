@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { JsonObject, mutateJsonState, now, output, projectIdentity, readJson, stateRoot, withFileLock, writeJson } from "../core.js";
 import { intentHash, intentValidationErrors } from "../intent.js";
 import { compilePlanForTaskPath, planOutput } from "../workflow-policy.js";
-import { resolveProcedures, skillHints, suggestedSkills } from "../execution/execution-packet.js";
+import { resolveProcedures, skillHints, suggestedSkills } from "../procedures.js";
 import { taskContext } from "../task-context.js";
 import { nextActions } from "./next.js";
 import { evaluateTaskGate, nextForState } from "./task-gate.js";

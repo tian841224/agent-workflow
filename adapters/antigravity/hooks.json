@@ -24,6 +24,15 @@
       }
     ]
   },
+  "agent-workflow-task-reminder": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" task-reminder --platform Antigravity --state-root \"{{STATE_ROOT}}\"",
+        "timeout": 15
+      }
+    ]
+  },
   "agent-workflow-locale-context": {
     "PreInvocation": [
       {

@@ -1,4 +1,4 @@
-import { PRODUCT_VERSION, JsonObject, flag, option, optionList, parseArgs, runCommand, stateRoot, stdinJson } from "./core.js";
+import { PRODUCT_VERSION, JsonObject, flag, hookCwd, hookInvocationNum, hookSessionId, option, optionList, parseArgs, runCommand, stateRoot, stdinJson } from "./core.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -112,22 +112,14 @@ async function main(): Promise<void> {
     if (requestedEvent && !event) throw new Error("memory-context: --event must be SessionStart or UserPromptSubmit");
     let payload: JsonObject = {};
     if (event || platform.toLowerCase() === "antigravity") { try { payload = stdinJson(); } catch { payload = {}; } }
-    let invocationNum: number | undefined;
-    if (platform.toLowerCase() === "antigravity") {
-      invocationNum = typeof payload.invocationNum === "number" ? payload.invocationNum : (typeof payload.invocation_num === "number" ? payload.invocation_num : undefined);
-    }
+    const invocationNum = platform.toLowerCase() === "antigravity" ? hookInvocationNum(payload) : undefined;
     if (platform.toLowerCase() === "antigravity" && invocationNum !== 0) { process.stdout.write(`${JSON.stringify({ injectSteps: [] })}\n`); return; }
-    const hookCwd = typeof payload.cwd === "string" && payload.cwd
-      ? payload.cwd
-      : (Array.isArray(payload.workspacePaths) && typeof payload.workspacePaths[0] === "string" && payload.workspacePaths[0]
-          ? payload.workspacePaths[0]
-          : process.cwd());
-    const sessionId = typeof payload.session_id === "string" ? payload.session_id : (typeof payload.conversationId === "string" ? payload.conversationId : undefined);
+    const sessionId = hookSessionId(payload);
     (await import("./knowledge.js")).memoryContext(
       platform,
       option(parsed.values, "state-root", stateRoot()),
       option(parsed.values, "query"),
-      option(parsed.values, "cwd", hookCwd),
+      option(parsed.values, "cwd", hookCwd(payload)),
       invocationNum,
       flag(parsed.values, "auto"),
       event ? { event, prompt: typeof payload.prompt === "string" ? payload.prompt : undefined, sessionId } : undefined

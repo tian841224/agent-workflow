@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { JsonObject } from "../core.js";
-import type { CompiledWorkflowPlan } from "../workflow-policy.js";
+import { JsonObject } from "./core.js";
+import type { CompiledWorkflowPlan } from "./workflow-policy.js";
 
 // Named references only — pointers to real documents this repo ships, never invented ones.
 // Capabilities without a dedicated skill fall back to the compact evidence procedure;

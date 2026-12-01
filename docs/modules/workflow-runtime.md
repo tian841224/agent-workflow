@@ -7,7 +7,7 @@ covers:
   - src/project-doc.ts
   - src/task-context.ts
   - src/task-report.ts
-  - src/execution/
+  - src/procedures.ts
   - scripts/run-tests.mjs
   - schemas/task.schema.json
   - schemas/workflow-policy.json

@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Json, JsonObject, output, projectIdentity, readJson, sha256, writeAtomic } from "./core.js";
+import { hookCwd, hookInvocationNum, hookSessionId, Json, JsonObject, output, projectIdentity, readJson, sha256, writeAtomic } from "./core.js";
 import { OPEN_STATUSES } from "./lifecycle/task-store.js";
 
 const EDIT_THRESHOLD = 5;
@@ -59,36 +59,56 @@ function context(event: string, text: string): Json {
   return { hookSpecificOutput: { hookEventName: event, additionalContext: text } };
 }
 
-// UserPromptSubmit: unfinished work is easy to lose across prompts, so it is named once per session.
-export function runTaskReminder(payload: JsonObject, root: string): void {
-  const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
-  const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
-  if (!sessionId) return;
-  const file = stateFile(sessionId); const state = loadState(file);
-  if (state.tasks) return;
-  state.tasks = true;
-  if (!saveState(file, state)) return;
-  const open = openTasks(root, cwd);
-  if (!open.length) return;
-  // The path comes from the state directory; control characters and backticks are dropped so a name cannot reshape the message.
-  const lines = open.map((task) => `- ${[...task.path].filter((char) => char.charCodeAt(0) > 31 && char !== "\u007f" && char !== "`").join("")} (${task.status})`).join("\n");
-  output(context("UserPromptSubmit", `agent-workflow: this worktree has unfinished task(s):\n${lines}\nFinish one with \`agent-workflow close-task --task-path <task>\`, or park it with \`agent-workflow resume --task <task>\` / \`agent-workflow supersede --task <task>\`. Skip this when the current request is unrelated to them.`));
+// Unfinished work is easy to lose across prompts, so it is named once per session: on Claude and
+// Codex with the first submitted prompt, on Antigravity with the conversation's first PreInvocation.
+// Antigravity reads every PreInvocation answer, so it always gets an injectSteps array.
+export function runTaskReminder(payload: JsonObject, root: string, platform = "Claude"): void {
+  const antigravity = platform.toLowerCase() === "antigravity";
+  const text = antigravity && hookInvocationNum(payload) !== 0 ? "" : taskReminderText(payload, root);
+  if (antigravity) output({ injectSteps: text ? [{ ephemeralMessage: text }] : [] });
+  else if (text) output(context("UserPromptSubmit", text));
 }
 
-// PostToolUse (Edit/Write): the entry gate for managed work is the agent's own judgment, so a session
+function taskReminderText(payload: JsonObject, root: string): string {
+  const sessionId = hookSessionId(payload);
+  if (!sessionId) return "";
+  const file = stateFile(sessionId); const state = loadState(file);
+  if (state.tasks) return "";
+  state.tasks = true;
+  if (!saveState(file, state)) return "";
+  const open = openTasks(root, hookCwd(payload));
+  if (!open.length) return "";
+  // The path comes from the state directory; control characters and backticks are dropped so a name cannot reshape the message.
+  const lines = open.map((task) => `- ${[...task.path].filter((char) => char.charCodeAt(0) > 31 && char !== "\u007f" && char !== "`").join("")} (${task.status})`).join("\n");
+  return `agent-workflow: this worktree has unfinished task(s):\n${lines}\nFinish one with \`agent-workflow close-task --task-path <task>\`, park it with \`agent-workflow pause --task <task>\`, or drop it with \`agent-workflow supersede --task <task>\`. Skip this when the current request is unrelated to them.`;
+}
+
+// Claude names the edited file in tool_input.file_path. Codex edits through apply_patch, whose
+// patch text names each file in a header line; the field that carries the text is not relied on.
+const PATCH_FILE_HEADER = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm;
+function editedPaths(input: Json | undefined): string[] {
+  if (typeof input === "string") return [...input.matchAll(PATCH_FILE_HEADER)].map((match) => match[1].trim());
+  if (!input || typeof input !== "object") return [];
+  if (!Array.isArray(input) && typeof input.file_path === "string") return [input.file_path];
+  return (Array.isArray(input) ? input : Object.values(input)).flatMap(editedPaths);
+}
+
+// PostToolUse (file edits): the entry gate for managed work is the agent's own judgment, so a session
 // that has changed several source files without opening a task is asked to make that judgment again.
 // Only the counter file is touched until the threshold is reached.
 export function runEditReminder(payload: JsonObject, root: string): void {
-  const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
-  const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
-  const input = payload.tool_input && typeof payload.tool_input === "object" && !Array.isArray(payload.tool_input) ? payload.tool_input as JsonObject : {};
-  const target = typeof input.file_path === "string" ? input.file_path : "";
-  if (!sessionId || !target || DOCUMENT_EXTENSIONS.has(extname(target).toLowerCase())) return;
-  const inside = relative(resolve(cwd), resolve(cwd, target));
-  if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return;
+  const sessionId = hookSessionId(payload);
+  const cwd = hookCwd(payload);
+  if (!sessionId) return;
+  const counted = editedPaths(payload.tool_input).flatMap((target) => {
+    if (DOCUMENT_EXTENSIONS.has(extname(target).toLowerCase())) return [];
+    const inside = relative(resolve(cwd), resolve(cwd, target));
+    return !inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside) ? [] : [inside.replaceAll("\\", "/").toLowerCase()];
+  });
+  if (!counted.length) return;
   const file = stateFile(sessionId); const state = loadState(file);
   if (state.edits) return;
-  const files = new Set(state.files || []); files.add(inside.replaceAll("\\", "/").toLowerCase());
+  const files = new Set([...(state.files || []), ...counted]);
   if (files.size < EDIT_THRESHOLD) { saveState(file, { ...state, files: [...files] }); return; }
   if (!saveState(file, { ...state, edits: true, files: [...files] })) return;
   if (openTasks(root, cwd).length) return;

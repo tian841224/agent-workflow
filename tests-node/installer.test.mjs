@@ -42,7 +42,9 @@ test("verify identifies missing or changed Codex handlers while accepting user h
   const repaired = run("repair", "Codex");
   assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);
   config = JSON.parse(readFileSync(path, "utf8"));
-  assert.deepEqual(config.hooks.UserPromptSubmit[0].hooks.slice(2), userHooks);
+  // User handlers stay behind however many managed handlers the template declares.
+  const managedCount = JSON.parse(readFileSync("adapters/codex/hooks.json", "utf8")).hooks.UserPromptSubmit[0].hooks.length;
+  assert.deepEqual(config.hooks.UserPromptSubmit[0].hooks.slice(managedCount), userHooks);
   assert.deepEqual(config.hooks.UserPromptSubmit[1], userGroup);
   const good = run("verify", "Codex");
   assert.equal(good.status, 0, good.stdout + good.stderr);

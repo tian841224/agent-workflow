@@ -3,7 +3,7 @@
 Read this when the compiled plan reports `exploration_profile: expanded`. Exploration then covers the
 callers, shared state and boundaries the compiled plan selected, beyond the direct path a focused task
 keeps to; record what it finds in the task's [shared evidence map](evidence.md#shared-analysis).
-Reviewer scope lives in [review.md](review.md) and role boundaries in each role document.
+Reviewer scope and role boundaries live in [review.md](review.md).
 
 ## Ordered implementation slices
 
@@ -12,5 +12,5 @@ coordinator writes ordered slices before implementation. Every slice names its g
 acceptance criteria, local verification command, and dependencies. A dependent slice waits until the
 previous slice's local feedback passes. Each slice receives local feedback only; the whole task gets
 one Reviewer after every slice is stable. Keep slices in the coordinator's working plan; they
-are not new task state or ExecutionPacket authority. Subagent decisions follow the entrypoint's `Subagent` section; dependent work stays ordered. Once all slices are stable,
+are not new task state. Subagent decisions follow the entrypoint's `Subagent` section; dependent work stays ordered. Once all slices are stable,
 follow [Finalization](evidence.md#finalization).

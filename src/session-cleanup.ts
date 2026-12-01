@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync,
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { Json, JsonObject, output, readJson, sha256, writeJson } from "./core.js";
+import { hookInvocationNum, hookSessionId, Json, JsonObject, output, readJson, sha256, writeJson } from "./core.js";
 
 import { createScratch, reuseSessionScratch, sweepScratch, type Scratch } from "./scratch.js";
 
@@ -27,11 +27,6 @@ function platformOf(value: string): Platform {
   return lower === "codex" || lower === "antigravity" ? lower : "claude";
 }
 
-function sessionIdOf(payload: JsonObject): string | undefined {
-  const id = typeof payload.session_id === "string" ? payload.session_id : payload.conversationId;
-  return typeof id === "string" && id ? id : undefined;
-}
-
 function recordPath(root: string, platform: Platform, sessionId: string): string {
   return join(root, "sessions", `${platform}-${sha256(sessionId).slice(0, 16)}.json`);
 }
@@ -43,13 +38,19 @@ function sessionMarkers(hash: string): string[] {
 
 export function runSessionStart(payload: JsonObject, root: string, platformName: string): void {
   const platform = platformOf(platformName);
-  const invocationNum = typeof payload.invocationNum === "number" ? payload.invocationNum : undefined;
-  const sessionId = sessionIdOf(payload);
+  const invocationNum = hookInvocationNum(payload);
+  const sessionId = hookSessionId(payload);
   const file = sessionId ? recordPath(root, platform, sessionId) : "";
   const existing = file ? readRecord(file) : undefined;
   // PreInvocation fires on every model call, and compaction continues the same session: only the
   // first call, a new turn after an idle Stop, or a real start moves the recorded origin.
-  const skip = platform === "antigravity" ? invocationNum !== 0 && !(existing && existing.idle === true) : payload.source === "compact";
+  const compacted = platform !== "antigravity" && payload.source === "compact";
+  const skip = platform === "antigravity" ? invocationNum !== 0 && !(existing && existing.idle === true) : compacted;
+  // Compaction drops what the session's one-shot hooks injected, so their markers are cleared and
+  // the next prompt carries the locale rules, matching memory and reminders again.
+  if (compacted && sessionId) for (const marker of sessionMarkers(sha256(sessionId).slice(0, 16))) {
+    try { rmSync(marker, { force: true }); } catch { /* a marker that stays only suppresses a repeat */ }
+  }
   const deadline = Date.now() + BUDGET_MS[platform];
   if (!skip && sessionId) {
     try {
@@ -194,7 +195,7 @@ function appendLog(root: string, entry: JsonObject): void {
 export function runSessionCleanup(payload: JsonObject, root: string, platformName: string): void {
   const platform = platformOf(platformName);
   const reason = typeof payload.reason === "string" ? payload.reason : (typeof payload.terminationReason === "string" ? payload.terminationReason : "");
-  const sessionId = sessionIdOf(payload);
+  const sessionId = hookSessionId(payload);
   const nowMs = Date.now();
   const entry: JsonObject = { at: new Date(nowMs).toISOString(), platform, reason, session: sessionId ? sha256(sessionId).slice(0, 16) : "", killed: [], deleted: [], deleted_count: 0, skipped: 0, notes: [] };
   const notes = entry.notes as string[];

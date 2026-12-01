@@ -62,6 +62,22 @@ export function stdinJson(): JsonObject {
   return parsed as JsonObject;
 }
 
+// Hook payload fields differ by platform: Claude and Codex send `session_id` and `cwd`; Antigravity
+// sends `conversationId`, `workspacePaths` and a per-conversation `invocationNum`.
+export function hookSessionId(payload: JsonObject): string | undefined {
+  for (const value of [payload.session_id, payload.conversationId]) if (typeof value === "string" && value) return value;
+  return undefined;
+}
+export function hookCwd(payload: JsonObject): string {
+  if (typeof payload.cwd === "string" && payload.cwd) return payload.cwd;
+  const workspace = Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : undefined;
+  return typeof workspace === "string" && workspace ? workspace : process.cwd();
+}
+export function hookInvocationNum(payload: JsonObject): number | undefined {
+  for (const value of [payload.invocationNum, payload.invocation_num]) if (typeof value === "number") return value;
+  return undefined;
+}
+
 export function output(value: Json): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }

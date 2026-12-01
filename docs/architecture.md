@@ -109,22 +109,23 @@ Installer 不產生原生 agent 定義。
 
 ## Classification 與 confirmation 的 trust boundary
 
-兩件事本框架明確不保證，設計上以 attestation 而非密碼學 proof 處理：
+三件事本框架明確不保證，設計上以 attestation 而非密碼學 proof 處理：
 
 - **初始分類由 AI 負責。** Runtime 無法分辨「這次真的沒有 authorization 風險」與「AI 漏判了 authorization 風險」，除非另建 static analysis 或分類驗證器。Runtime 的職責是保證**已宣告**的高風險不能被靜默繞過：`required` 不能靠少填 `workflow_request` 移除，移除 risk flag 或把 `managed_change` 改回 `false` 都必須走 `reclassify`。
 - **使用者確認是 attestation。** `task-init`／`approve-intent` 的 `--as-user` 與 `reclassify --confirmed-by-user` 都由 agent 提交，runtime 沒有 platform event bridge 可以密碼學地證明使用者真的按過確認。記錄的是「誰在什麼時間宣稱使用者確認了什麼」，不是使用者行為本身的證明。不加 `--as-user` 只記錄 agent attestation（`source: cli-attestation`），不能滿足 freeze-required 任務的結案 gate；gate 要求 `intent_approval.source === "user"`，未滿足時 `next` 指示先取得使用者確認再以 `--as-user` 記錄。`intent_hash` 同時負責偵測核准後 Goal／Scope／Completion criteria 被改動。
+- **Reviewer 的獨立性是 attestation。** `review-record` 由主對話提交，runtime 不記錄也不檢查這一輪是否真的派了獨立的 subagent。Runtime 保證的是 review 紀錄涵蓋當下交付的每個變更路徑、綁定 reviewed diff 的 digest，交付一變就失效；由誰複審、是否唯讀，依 [review.md](../.agents/skills/workflow/review.md) 的程序與各平台的派工規則。
 
 ## Hook trust boundary
 
-自動 hook 提供 locale 與 memory context、session 結束時的資源清理，以及 Claude 的兩個一次性提醒（未結案 task、未開 task 卻累計修改多個檔案）；這些都只注入 context，不阻擋操作。平台模板不註冊 `PreToolUse` Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的行為規則管理，只有使用者明確授權才可執行受限操作，agent attestation 或平台放行不能代替使用者授權。Claude 另由 installer 把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，讓平台自己跳出確認；非破壞性指令只需使用者在對話中同意，平台不再另外詢問。
+自動 hook 提供 locale 與 memory context、session 結束時的資源清理，以及兩個一次性提醒（未結案 task：三個平台；未開 task 卻累計修改多個檔案：Claude 與 Codex）；這些都只注入 context，不阻擋操作。平台模板不註冊 `PreToolUse` Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的行為規則管理，只有使用者明確授權才可執行受限操作，agent attestation 或平台放行不能代替使用者授權。Claude 另由 installer 把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，讓平台自己跳出確認；非破壞性指令只需使用者在對話中同意，平台不再另外詢問。
 
 Session 清理 hook 與 context 注入分開：Claude／Codex 的 `SessionStart` 建立已登記的 session scratch 並補清已無使用者的紀錄，`SessionEnd` 回收自己的 scratch。Codex 保留共用 app server 的程序與暫存檔，Claude 依 session 結束原因處理子程序。Antigravity 沒有 session 事件，改在閒置的 `Stop` 清自己的 scratch、不關閉程序。`src/scratch.ts` 是 runtime、session 與測試共用的暫存擁有權及刪除 owner；task 清理沿用 close-task／supersede，不由 hook 判定結案。不依時間掃描共用 OS Temp。
 
-它只處理這個 session 自己產生的一次性資源，失敗一律放行（exit 0）並寫入 `<state-root>/logs/session-cleanup.jsonl`，不判定 task 結案，也不影響 task runtime 的 authority。`.agents/` 文件品質由 AGENTS pointer、`writing-for-agents`、review 與 contract lint 維持，不保存或驗證 session read proof，也沒有會阻擋操作的 PostToolUse guard（Claude 的 PostToolUse 只有 `edit-reminder`，它只注入提醒）。
+它只處理這個 session 自己產生的一次性資源，失敗一律放行（exit 0）並寫入 `<state-root>/logs/session-cleanup.jsonl`，不判定 task 結案，也不影響 task runtime 的 authority。`.agents/` 文件品質由 AGENTS pointer、`writing-for-agents`、review 與 contract lint 維持，不保存或驗證 session read proof，也沒有會阻擋操作的 PostToolUse guard（Claude 與 Codex 的 PostToolUse 只有 `edit-reminder`，它只注入提醒）。
 
 三平台共用同一組 context hook 功能：輸出前注入的 localization-tw skill 規則，以及依任務自動篩選的 memory hook。
 
-localization-tw skill 的核心規則（`locale.md` 的 Core rules）與用詞清單由 `locale-context` 注入，來源是安裝時由 vocabulary.md 產生的 policy：Claude／Codex 的每次 `UserPromptSubmit` 都注入用詞清單，核心規則同一個 session 只在第一次注入（以 `os.tmpdir()` 的 session 標記判斷，payload 沒有 session id 時每次都注入）；Antigravity 在首次 `PreInvocation` 注入兩者。
+localization-tw skill 的核心規則（`locale.md` 的 Core rules）與用詞清單由 `locale-context` 注入，來源是安裝時由 vocabulary.md 產生的 policy：Claude／Codex 的每次 `UserPromptSubmit` 都注入用詞清單，核心規則同一個 session 只在第一次與每次壓縮後注入（以 `os.tmpdir()` 的 session 標記判斷，壓縮時由 `session-start` 移除標記；payload 沒有 session id 時每次都注入）；Antigravity 在首次 `PreInvocation` 注入兩者。
 
 注入內容緊接在要寫的回覆之前，讓 agent 在輸出前先讀過 skill 再寫，而不是另外多一次工具往返去載入整個 skill；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者，事後更正只會重複內容。用詞清單每一輪都進 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）。
 
@@ -173,13 +174,13 @@ managed state 記錄 package version、runtime hash、Node 路徑、platform tar
 
 `~/.agent-workflow` 是跨平台共用的可寫 curated store；安裝時把同一個絕對 state root 寫入三平台 hooks。自動路徑（Claude／Codex 的 `UserPromptSubmit`、Antigravity 首次 `PreInvocation` 的主題導航）只掃共用記憶（排除已標記為被取代，或綁定的來源檔內容已改變的項目），有 6 筆／800 字元上限與專案隔離；prompt 只作資料，不放進 shell。
 
-同一 session 已注入的紀錄以 `os.tmpdir()` 的暫存標記跳過，不重複注入。平台原生記憶由各平台自己載入，自動路徑不注入；只有 explicit query 才額外唯讀掃描三個平台的原生記憶，作為線索。何時明確查詢、query 語意與寫入規則以 [memory.md](../.agents/skills/workflow/memory.md) 為準；詞彙匹配不宣稱語意搜尋，也沒有 persistent index。
+同一 session 已注入的紀錄以 `os.tmpdir()` 的暫存標記跳過，不重複注入；壓縮後標記重設，相符的紀錄重新注入。平台原生記憶由各平台自己載入，自動路徑不注入；只有 explicit query 才額外唯讀掃描三個平台的原生記憶，作為線索。何時明確查詢、query 語意與寫入規則以 [memory.md](../.agents/skills/workflow/memory.md) 為準；詞彙匹配不宣稱語意搜尋，也沒有 persistent index。
 
 ## 模組文件索引
 
 - [程式測試](modules/testing.md)：程式測試範圍、執行入口與修改時的文件檢查。
 - [Platform hooks](modules/platform-hooks.md)：context hook templates、managed hook 清理與平台授權邊界。
-- [Workflow runtime](modules/workflow-runtime.md)：lifecycle、evidence 與 Codex 拆分／原生觀察 gate。
+- [Workflow runtime](modules/workflow-runtime.md)：lifecycle、compiled plan、evidence、專案文件檢查與 task report。
 
 ## 使用文件索引
 
