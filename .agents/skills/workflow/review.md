@@ -14,12 +14,13 @@
 2. 依入口文件的複審派工規則，派新的 reviewer subagent，訊息只帶下列內容：
    - brief 本身：`paths` 與 base、`anchors`、驗收案例、checklist
    - 這次強度要求的檢查與推翻假設（見下節）
+   - 入口文件「Code review」段落的等級定義
    - 第 2 輪起加上 `previous` 的 findings
 
    完整背景與已確認的 PASS 不重複貼上。
 3. reviewer 回報 finding、blocker、FAIL 或未驗證限制，每項附依據、影響與可重現位置（repo-relative path、symbol、diff hunk）；全部通過時回傳單行 `PASS`。
 4. 主對話依第 5 步核對 finding 後，用 `review-record --expected-workspace-sha256 <sha>` 記錄結果。runtime 會自行計算 `reviewed_base`、`reviewed_paths`、`reviewed_diff_sha256` 與每個路徑的 digest；工作樹在快照後有變動，就拒絕這筆紀錄。
-5. 主對話先核對每個 finding。有確認要修正的 finding 時，這一輪以 `--result fail` 記錄，修正後的下一輪才記 pass；同一輪修好不改記 pass，否則 finding 不會留下紀錄。查證後不成立或決定不修的 finding 不算，全部屬於這一類時記 pass，並在 summary 寫明各項不修的理由。確認要修正：主對話修正 → 重跑受影響的 `evidence-run` → 回到第 1 步；第 2 輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正的關係。下一輪的 `scope` 是 `delta`，`paths` 只包含上一輪之後內容有變動的路徑。
+5. 主對話先核對每個 finding，依入口文件「Code review」段落決定哪些要修正。有確認要修正的 finding 時，這一輪以 `--result fail` 記錄，修正後的下一輪才記 pass；同一輪修好不改記 pass，否則 finding 不會留下紀錄。查證後不成立或依等級不修的 finding 不算，全部屬於這一類時記 pass，並在 summary 寫明各項不修的理由。確認要修正：主對話修正 → 重跑受影響的 `evidence-run` → 回到第 1 步；第 2 輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正的關係。下一輪的 `scope` 是 `delta`，`paths` 只包含上一輪之後內容有變動的路徑。
 
 ## 強度依 brief 調整
 
