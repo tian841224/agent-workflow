@@ -42,7 +42,7 @@ scope 的 owner sidecar 保留到資料目錄刪除完成；鎖定與逾時會�
 ## Invariants and gotchas
 
 - 建立與刪除共用同一模組；任何寫入暫存的測試必須使用 fixture helper 或擁有等效 teardown 的明確隔離環境。
-- registry 祖先路徑有符號連結時拒絕操作。資料內的 symlink／junction 只移除連結本身，不遍歷目標。
+- 從 registry root 本身到 `scratch` 目錄與 scope 目錄，任何一層是符號連結時拒絕操作，避免被導向 root 以外的位置刪除。root 以上的路徑屬於系統或選定 root 的使用者，不檢查，例如 macOS 的暫存目錄位於系統連結 `/var` 之下。資料內的 symlink／junction 只移除連結本身，不遍歷目標。
 - 刪除逐項檢查 deadline；pending 不代表 task 驗收失敗，也不會改寫 evidence。hook 的平台輸出維持既有契約。
 - 活躍 PID 或無法確認的程序保守保留，不因一段時間沒有更新便視為死亡。PID 被重用時可能延後回收；確認 PID 已不存在後才補清。uptime 降低可確認重新開機，不能用系統時間變更推測程序死亡。
 - spawn 前持久化 `launching`；指令 PID 成功發布後才解除。發布失敗會終止指令並等待退出；若程序在無法確認子程序 PID 的空窗中止，scope 保守保留供人工確認，不宣稱可自動清空所有異常殘留。

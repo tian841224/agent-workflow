@@ -1,6 +1,6 @@
 // Session hooks reclaim registered scratch and known markers without scanning shared OS temp.
 // Cleanup failures stay recorded for a later attempt and never block the platform end event.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -164,7 +164,28 @@ export function agentDescendants(table: ProcessInfo[], hookPid: number): { agent
 }
 
 function sleep(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-function alive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch { return false; } }
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); } catch { return false; }
+  return !zombie(pid);
+}
+
+// A terminated child keeps its process-table entry until its parent reaps it, and kill(pid, 0) still
+// succeeds for it; the parent here is often the agent blocked on this very hook, so it is counted as gone.
+function zombie(pid: number): boolean {
+  if (process.platform === "win32") return false;
+  if (process.platform === "linux") {
+    try { return zombieFromStatus(readFileSync(`/proc/${pid}/status`, "utf8")); } catch { return false; }
+  }
+  try { return execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 }).trim().startsWith("Z"); } catch { return false; }
+}
+
+// Linux also reports Z once a process's main thread exits while other threads keep running, so a
+// zombie is gone only when it has a single thread left.
+export function zombieFromStatus(status: string): boolean {
+  const state = /^State:\s*(\S)/m.exec(status)?.[1];
+  const threads = Number(/^Threads:\s*(\d+)/m.exec(status)?.[1] ?? NaN);
+  return state === "Z" && threads === 1;
+}
 
 // Returns the targets that are gone afterwards; a survivor is reported by its absence from the list.
 function killTargets(targets: ProcessInfo[]): Cleaned[] {

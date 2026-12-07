@@ -116,6 +116,18 @@ test("AC5 invalid ids, metadata and redirected registry roots are retained", (t)
   assert.deepEqual(readdirSync(outside), ["keep"]);
 });
 
+test("AC5 a link above the registry root is accepted while a linked root is refused", (t) => {
+  const root = box(t);
+  const real = join(root, "real"); mkdirSync(real);
+  const linked = join(root, "linked");
+  symlinkSync(real, linked, process.platform === "win32" ? "junction" : "dir");
+  const scope = createScratch({ root: join(linked, "state"), kind: "run", owner: "above-root-link" });
+  assert.ok(existsSync(scope.temp));
+  assert.equal(releaseScratch(scope).deleted, true);
+  assert.equal(existsSync(scope.temp), false);
+  assert.throws(() => createScratch({ root: linked, kind: "run", owner: "root-is-link" }), /link/);
+});
+
 test("AC6 repeated cleanup is idempotent and does not trust the supplied temp path", (t) => {
   const root = box(t);
   const scope = createScratch({ root, kind: "run", owner: "repeat" });

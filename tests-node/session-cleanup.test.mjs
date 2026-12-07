@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
 import { createScratch } from "../dist/agent-workflow-scratch.mjs";
+import { sourceModule } from "./source-module.mjs";
 
 const hookBundle = join(process.cwd(), "dist", "agent-workflow-hook.mjs");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -129,6 +130,13 @@ test("AC1 session end kills the agent's descendants and leaves other processes a
   assert.ok(await dead(report.victim), "the agent's child must be terminated");
   assert.ok(alive(outsider), "a process outside the agent's tree must survive");
   assert.ok(box.lastLog().killed.some((entry) => entry.pid === report.victim), "the log names the killed process");
+});
+
+test("a Linux zombie counts as gone only when no other thread of it still runs", async () => {
+  const { zombieFromStatus } = await sourceModule("src/session-cleanup.ts");
+  assert.equal(zombieFromStatus("Name:\tnode\nState:\tZ (zombie)\nTgid:\t42\nThreads:\t1\n"), true, "a terminated, unreaped process is gone");
+  assert.equal(zombieFromStatus("Name:\tpython3\nState:\tZ (zombie)\nTgid:\t42\nThreads:\t2\n"), false, "a main thread that exited while another thread runs leaves the process alive");
+  assert.equal(zombieFromStatus("Name:\tnode\nState:\tS (sleeping)\nTgid:\t42\nThreads:\t1\n"), false, "a sleeping process is alive");
 });
 
 test("AC2 clear and resume keep processes running but still sweep temp files", async (t) => {

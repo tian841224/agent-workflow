@@ -12,20 +12,22 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
 
 function defaultRoot(): string { return resolve(process.env.AGENT_WORKFLOW_SCRATCH_ROOT || process.env.AGENT_WORKFLOW_STATE_ROOT || join(homedir(), ".agent-workflow")); }
 
-// Never traverse a redirected registry root. Child links are unlinked by the cleaner itself.
-function checkedDirectory(path: string): void {
-  const full = resolve(path);
-  for (let current = full; ; current = dirname(current)) {
+// Refuses a link anywhere from `path` up to and including the registry root, so a redirected registry
+// never leads deletion outside it; child links are unlinked by the cleaner itself. Ancestors above the
+// root belong to the system or the user who chose the root (macOS keeps temp under the `/var` link).
+function checkedDirectory(path: string, root: string): void {
+  const top = resolve(root);
+  for (let current = resolve(path); ; current = dirname(current)) {
     if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error(`scratch root contains a link: ${current}`);
-    if (dirname(current) === current) break;
+    if (current === top || dirname(current) === current) break;
   }
 }
 function directory(scope: Scratch): string {
   if (!ID.test(scope.id)) throw new Error("invalid scratch id");
   const base = join(resolve(scope.root), "scratch");
-  checkedDirectory(base);
+  checkedDirectory(base, scope.root);
   const dir = join(base, scope.id);
-  checkedDirectory(dir);
+  checkedDirectory(dir, scope.root);
   return dir;
 }
 function metadata(scope: Scratch): string { return join(dirname(directory(scope)), `${scope.id}.json`); }
@@ -149,7 +151,7 @@ export function sweepScratch(root = defaultRoot(), options: { owner?: string; ta
   const result = { deleted: [] as string[], pending: 0, errors: [] as string[] };
   const base = join(resolve(root), "scratch");
   try {
-    checkedDirectory(base);
+    checkedDirectory(base, root);
     if (!existsSync(base)) return result;
     const names = readdirSync(base);
     const ids = [...new Set(names.map((name) => name.replace(/\.(json|ended)$/, "")))].filter((id) => ID.test(id));

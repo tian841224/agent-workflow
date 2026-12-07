@@ -46,6 +46,7 @@ Uninstall 也只移除 `claude_permissions.ask` 記錄的規則。Uninstall 以�
 `session-cleanup > persist exact-owner end proof and reclaim registered session scratch > clean up Claude descendants when allowed > remove own known markers and record > append logs/session-cleanup.jsonl`
 
 - agent 程序是 hook 往上第一個非 shell 的祖先；hook 自己的祖先鏈不會被終止。
+- 已終止、但父程序尚未回收的 zombie 程序算已結束，會列進 `killed`：Linux 讀 `/proc/<pid>/status`，狀態為 `Z` 而且只剩一個執行緒才算（主執行緒結束、其他執行緒仍在跑的程序同樣顯示 `Z`，但仍存活），macOS 用 `ps -o stat=`。hook 執行期間，agent 常卡在等待 hook 結束，來不及回收自己的子程序，而 `kill(pid, 0)` 對 zombie 仍會成功。
 - 子孫的判定排除 Windows 的 PID 重用：子程序的建立時間早於父程序，代表它是已結束父程序的孤兒，不是真正的子孫，不終止。終止時逐一指定 PID，不用 `taskkill /T`，避免它沿著同樣過期的父子連結走到不相干的程序。
 - Claude `SessionEnd` 的 reason 為 `clear`／`resume` 時 agent 仍在執行，只清暫存檔、不終止程序。Codex 保留共用 app server 的程序與暫存檔。Antigravity 永不終止程序，且 `fullyIdle: false` 時什麼都不清。
 - 暫存只處理指定 registry 中擁有者完全相符的 session scratch；結束證明保存在 UUID 專屬 marker，session record 被修剪或有重複 start 時仍可清理。不掃描共用 Temp，也不直接刪 payload 宣告的任意 scratchpad。其他 session 與 task 的資料保留。Antigravity 在 `Stop`（`fullyIdle !== false`）清完 scratch 後將紀錄推進並標記 `idle: true`，下一輪 `PreInvocation` 再重設起點；各平台清理流程會修剪 12 小時未更新的 session 紀錄與過期暫存標記。完整暫存契約見 [暫存擁有權與清理](scratch-cleanup.md)。

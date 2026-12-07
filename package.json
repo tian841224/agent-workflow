@@ -10,6 +10,7 @@
     "node": ">=20"
   },
   "files": [
+    "AGENTS.md",
     "dist/",
     ".agents/",
     "adapters/",
