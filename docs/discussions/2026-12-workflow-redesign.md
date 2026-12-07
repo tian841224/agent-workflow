@@ -212,6 +212,7 @@
 
 **規格確認**
 
+- **取消強制 Plan mode，保留「未確認不動手」強規則**：Plan mode 改為完全選用，不強制切換；但於 `AGENTS.md` 與規格 skill 明確規定**非小修改在規格與具體例子未經使用者明確確認前，禁止開始修改程式、測試或設定**。
 - **規格確認留在對話與輕量開發紀錄裡**，拿掉 runtime 的核准紀錄（`intent_approval`、`intent_hash`、`approve-intent`、`--as-user`）。非小修改在確認後順手寫進開發紀錄 markdown（見 5.11），防止單一 session 觸發 context 自動壓縮後遺失原始需求原文與具體例子。
 - **小修改**：意圖已完全明確且無隱藏假設時可直接實作；有任何歧義或假設時，一句「改完後會變成什麼」請使用者確認。「小修改」的定義見 5.14。
 - **規格確認後有實質變更**（行為、範圍、對外契約、具體例子），要重新請使用者確認，再繼續實作。
@@ -318,7 +319,8 @@
   - 資安、權限：trust boundary 與權限假設
   - 對外契約：consumer 的相容性
   - UI：用瀏覽器實際驗證，不以閱讀程式碼代替
-- 現有 policy 中各類風險的檢查項目不刪除，搬進對應的 skill，作為判斷時的參考。
+- 現有 policy 中各類風險的檢查項目不刪除，集中搬進 `workflow/risk-checklist.md`。
+- **確保高風險情境必讀 skill**：於 `AGENTS.md` pointers 與 `workflow/review.md` 明確訂定觸發條件——凡變更涉及**金流、schema／migration、認證／權限、對外契約或不可逆操作**，實作者動手前與 reviewer 審查前**必須先讀取** `workflow/risk-checklist.md`；`review-mark --prepare` 輸出亦固定附上該檔案路徑提示，不設填表 gate 但確保雙邊都不漏讀。
 
 ### 5.7 Review（目標 5）
 
@@ -331,13 +333,18 @@
 - 順帶看到的既有問題只附帶一提，不算 finding，不擋結束。
 - 同時修改由使用習慣避免，不做任何時機相關的機制。
 
-**review 指示的必要內容**
+**review 指示的必要內容（搭配 `review-mark --prepare` 自動組裝）**
 
-reviewer 是 subagent，看不到對話。主 agent 派工時，指示必須附上：
+reviewer 是 subagent，看不到對話。主 agent 派工前先執行 `review-mark --prepare`（唯讀），由程式從 session 快照自動輸出客觀清單，避免長對話或壓縮後漏列檔案：
+
+- 本次變更檔案清單（第一輪為相對快照的全量變更；**第二輪起自動計算上一輪 review 後的 delta 檔案清單**）
+- 已通過的 `check-run` 指令與結果摘要
+- 本次改動路徑命中的專案文件與未涵蓋路徑（只讀 `Lookup` 提醒，無填表 gate）
+- 高風險檢查指引路徑提示（`workflow/risk-checklist.md`，涉及金流／migration／權限／契約時必讀）
+
+主 agent 派工時將上述輸出連同以下內容一起附上：
 
 - 使用者的原始需求原文與確認過的規格
-- 本次的變更範圍
-- 跑過的檢查指令與結果
 - 第二輪起：上一輪的 findings 與 anchors
 
 **code-reviewer 的核心檢查項目**（聚焦核心，避免單一 reviewer 清單疲勞）
@@ -378,7 +385,7 @@ reviewer 是 subagent，看不到對話。主 agent 派工時，指示必須附�
 | 文件內容是否仍正確 | agent 在 review 前更新，reviewer 核對 |
 | 缺了哪些文件 | reviewer 檢查（見 5.7） |
 | `updated`／`unchanged`／`not_warranted` 宣告與 gate | 刪除 |
-| 每個沒有文件涵蓋的路徑都要補文件或寫理由（`doc_gap` gate） | 刪除，改由 agent 依 project-docs 的判準判斷 |
+| 每個沒有文件涵蓋的路徑都要補文件或寫理由（`doc_gap` gate） | 刪除填表 gate；改在 `review-mark --prepare` 與 `stop-check` 輸出時附帶一次**只讀 `Lookup` 提示**（列出命中既有文件與未涵蓋路徑），由實作者與 reviewer 依 project-docs 判準判斷 |
 | 開發前先建模組文件 | 移到開發後 |
 | 記錄讀過哪些文件（Remember、digest） | 刪除 |
 | Stale 檢查 | 移出流程，需要時再查 |
@@ -523,9 +530,10 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 **新增或調整**
 
-- 硬護欄新增「開發時不碰真實環境」。
+- 硬護欄新增「開發時不碰真實環境」，以及「非小修改在規格與具體例子未經使用者確認前，不開始修改程式、測試或設定」（取消強制 Plan mode，以明確規則取代）。
 - 新增 3～4 行測試核心鐵律（TDD 先紅後綠、不碰真實環境、預期值不用正式演算法算），取代獨立的 testing SessionStart hook。
 - 新增「改過程式後若需停下來詢問使用者，先執行暫停紀錄指令再回覆」。
+- pointers 新增強制觸發條目：**涉及金流、schema／migration、認證／權限、對外契約或不可逆操作時，實作前與 review 前必讀 `workflow/risk-checklist.md`**。
 - 「最小正確變更」的長段落搬進架構 skill，入口只留一句原則。入口越短，跨模型的差異越小。
 - **定義「小修改」一次，並附例子**，並與「可略過 review」解耦：「小修改」用於省去事前成本（意圖明確無假設可直接做、不做事前設計檢查、不建開發紀錄、無 `docs/` 時不強制先建 `architecture.md`）；可略過 review 另限縮為「純非邏輯變更」（文案、註解、log 文字、排版）。
 - pointers 依新的 skill 調整。
@@ -534,7 +542,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 | 調整後 | 來源 |
 |---|---|
-| workflow | 重寫成短版；刪除 `capability-selection`、`risk-flags`、`evidence`、`elevated`、`memory` 子文件；保留並改寫 `review.md` |
+| workflow | 重寫成短版；刪除 `capability-selection`、`risk-flags`、`evidence`、`elevated`、`memory` 子文件；保留並改寫 `review.md`，新增集中式的 `risk-checklist.md`（金流／migration／權限／契約／不可逆操作必讀） |
 | 規格 skill | `planning` + `implementation-spec`（含 `expansion.md`） |
 | 架構 skill | `codebase-design` + `architecture-review` |
 | refactor-sweep | 保留 |
@@ -652,6 +660,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | testing 規則注入與 scratch 系統 | testing 核心鐵律改為 3～4 行常駐 `AGENTS.md`，不另設 SessionStart hook（見 5.4、5.13）；`scratch` 保留 `run` 模式 supervisor 供檢查指令逾時與獨立 `TEMP`，刪除 `task`／`session` 模式（見 5.13） |
 | 無文件 repo、框架慣例與整合測試 | 小修改不強制先建 `architecture.md`；跨模組框架慣例可放 `docs/conventions/` 並由 `architecture.md` 索引（見 5.8）；無 Docker 時直接原生編譯測試，`project-bootstrap` 補齊有外部服務專案的一次性整合測試環境（見 5.5） |
 | 原專案殘留與入口串聯 | `session-start` 直接印出本專案開發紀錄目錄路徑並刪除 `project-resolver`；刪除 `templates/task.md`、`migrate-state`、對外 `scratch-run` 與 `build:scratch`、`scripts/weekly-memory-review.mjs`、`schemas/` 與 `ajv` 依賴（零 runtime 依賴）；8 個舊 skill 加入 `retired_skills`；`project-doc` 剝除 `--task-path` 與 `Remember`；明確劃分 `hook-entry.ts` 與 `cli.ts` 指令介面（見 5.15、5.16） |
+| 風險必讀、文件保鮮與自動 delta | 涉及金流／migration／權限／對外契約／不可逆操作時，於 `AGENTS.md` pointer 與 `review.md` 明確要求實作前與 review 前必讀 `workflow/risk-checklist.md`；`review-mark --prepare` 自動輸出全量／第二輪 delta 變更清單、已跑檢查摘要、只讀文件 `Lookup` 提醒（命中文件與未涵蓋路徑）與風險清單路徑；`stop-check` 同步附帶只讀文件提醒（無填表 gate）；取消強制 Plan mode，改以「非小修改未確認規格不動手」強規則把關（見 5.2、5.6、5.7、5.8） |
 
 ---
 

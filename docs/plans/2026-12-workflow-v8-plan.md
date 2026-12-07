@@ -42,7 +42,7 @@
 | 指令 | 觸發時機 | 行為契約 |
 |---|---|---|
 | `session-start` | Session 開始 | 1. 掃描工作樹並寫入初始快照 JSON（`{ head_sha, file_digests }`，涵蓋已追蹤異動與未追蹤檔案）。<br>2. 印出本專案的開發紀錄目錄路徑（`~/.agent-workflow/projects/<project_id>/records/`）與狀態為進行中的紀錄清單（標題與路徑）。 |
-| `stop-check` | Agent 結束工作 | 1. Antigravity 須先檢查 stdin `terminationReason === "NO_TOOL_CALL"`，非正常結束一律直接放行。<br>2. 比對目前工作樹與基準快照；無「程式類」變更直接放行。<br>3. 有程式類變更時，檢驗條件 A（開發完畢）或條件 B（明確暫停）：符合 A 則將基準快照推進為當前狀態並放行；符合 B 則消耗一次性暫停並放行；兩者皆不符則擋下並輸出缺少項目與精確的一行補救指令。 |
+| `stop-check` | Agent 結束工作 | 1. Antigravity 須先檢查 stdin `terminationReason === "NO_TOOL_CALL"`，非正常結束一律直接放行。<br>2. 比對目前工作樹與基準快照；無「程式類」變更直接放行。<br>3. 有程式類變更時，檢驗條件 A（開發完畢）或條件 B（明確暫停）：符合 A 則將基準快照推進為當前狀態並放行；符合 B 則消耗一次性暫停並放行；兩者皆不符則擋下並輸出缺少項目、精確補救指令，以及只讀的文件 `Lookup` 提醒（命中既有文件與未涵蓋路徑，不設填表 gate）。 |
 | `locale-context` | 每次提交訊息 | 僅注入臺灣慣用詞表（核心語言規則常駐 `AGENTS.md`，不再於 SessionStart 重複注入）。 |
 | `memory-context` | 每次提交訊息（Antigravity 為 Session 開始） | 讀取**其他平台**的原生記憶，依兩層上限（總量 1,500 字內）注入。 |
 
@@ -52,7 +52,7 @@
 |---|---|---|
 | `install`／`repair`／`verify`／`uninstall` | 跨平台安裝、修復、驗證、解除安裝 | 移除舊版 hooks／`templates/`／`schemas/`；依 `retired_skills` 自動清理 8 個舊 skill。 |
 | `check-run` | 執行測試／lint／型別／文件檢查並記錄結果與程式碼指紋 | 內部沿用 `src/scratch.ts` 的 `run` 模式 supervisor，支援跨平台逾時終止（含 Windows 子行程樹）與獨立 `TEMP` 自動清理。 |
-| `review-mark` | 記錄本次 review 結果（含程式＋文件指紋），或記錄「純非邏輯變更」的略過理由 | 程式自動重算當下指紋，不接受外部偽造指紋。 |
+| `review-mark` | 1. `--prepare`（唯讀）：自動輸出本次全量／第二輪後 delta 變更清單、已通過的 `check-run` 摘要、只讀文件 `Lookup` 提醒（命中既有文件與未涵蓋路徑）與 `workflow/risk-checklist.md` 路徑提示。<br>2. 記錄模式：記錄本次 review 結果（含程式＋文件指紋），或記錄「純非邏輯變更」的略過理由 | 程式自動重算當下指紋與多輪 delta，不接受外部偽造指紋；檔案提醒為只讀參考、無填表 gate。 |
 | `pause` | 記錄開發中途的合法暫停理由（一次性，下一次結束即失效） | 拒絕無效理由（如「詢問是否跑測試」或「回報已完成」）。 |
 | `project-doc` | `Lookup`、`Check`、按需 `Stale` | 剝除 `--task-path` 與 `Remember` action。 |
 | `memory-context` | 主動查詢跨平台原生記憶 | 與 hook 共用查詢引擎。 |
@@ -102,8 +102,8 @@
   - 實作檔案鎖寫入與 session 狀態讀寫（存於 `~/.agent-workflow/sessions/`）。
 - 實作 `session-start`：建立初始快照、計算 `project_id`、輸出開發紀錄目錄路徑與進行中紀錄清單。
 - 實作 `check-run`：接上 `src/scratch.ts` 的 `run` 模式 supervisor（跨平台逾時終止與獨立 `TEMP` 清理），記錄指令、exit code 與程式碼指紋。
-- 實作 `review-mark` 與 `pause`：記錄 review 通過指紋／純非邏輯略過理由／一次性暫停理由（拒絕不合法理由）。
-- 實作 `stop-check`：驗證條件 A（含「至少 1 筆檢查通過」與放行推進基準）與條件 B；實作 Claude Code 與 Antigravity（檢查 `terminationReason === "NO_TOOL_CALL"`）的輸出格式，擋下時附精確補救指令。
+- 實作 `review-mark` 與 `pause`：`review-mark --prepare` 自動輸出全量／第二輪 delta 變更清單、已跑檢查摘要、只讀文件 `Lookup` 提醒與風險檢查清單路徑提示；記錄模式保存 review 通過指紋／純非邏輯略過理由；`pause` 記錄一次性暫停理由（拒絕不合法理由）。
+- 實作 `stop-check`：驗證條件 A（含「至少 1 筆檢查通過」與放行推進基準）與條件 B；擋下時附精確補救指令與只讀文件 `Lookup` 提醒；實作 Claude Code 與 Antigravity（檢查 `terminationReason === "NO_TOOL_CALL"`）的輸出格式。
 - 接線至 `src/hook-entry.ts` 與 `src/cli.ts`（此階段先與舊指令並存）。
 - 撰寫完整單元與整合測試（涵蓋：未追蹤檔案、同一 session 多輪基準推進、0 筆檢查漏洞、改文件不使測試失效但使 review 失效、agent 指令型 markdown 視同程式、Antigravity `USER_CANCELED`/`ERROR` 放行、逾時強制終止）。
 
@@ -120,13 +120,14 @@
 **主要任務**：
 - **改寫 `AGENTS.md`**：
   - 移除 `managed_change` 入口閘門與 `scratch-run` pointer。
-  - 硬護欄新增「開發時不碰真實環境」。
+  - 硬護欄新增「開發時不碰真實環境」，以及「非小修改在規格與具體例子未經使用者確認前，不開始修改程式、測試或設定」（取消強制 Plan mode）。
   - 新增 3～4 行測試核心鐵律（TDD 先紅後綠、不碰真實環境、預期值不用正式演算法算）與「改過程式後若需停下來詢問使用者，先執行暫停紀錄指令再回覆」。
+  - pointers 新增強制觸發：**涉及金流、schema／migration、認證／權限、對外契約或不可逆操作時，實作前與 review 前必讀 `workflow/risk-checklist.md`**。
   - 精簡「最小正確變更」為一句原則（細則移至架構 skill）。
   - 統一定義「小修改」（省去事前成本），並與「可略過 review（僅純非邏輯變更）」解耦。
   - 保留語言核心規則於此處（不再由 SessionStart 重複注入）。
 - **重寫與整併 Skills（19 → 13，不含 `writing-for-agents`）**：
-  - `workflow`：重寫成短版，保留並改寫 `review.md`（聚焦 `code-reviewer` 核心清單＋碰到資安邊界平行派出 `security-reviewer`＋第二輪沿 anchors 走完整流程＋無 subagent 平台標註）；刪除 5 份舊子文件（`capability-selection`、`risk-flags`、`evidence`、`elevated`、`memory`）。
+  - `workflow`：重寫成短版，保留並改寫 `review.md`（搭配 `review-mark --prepare`、聚焦 `code-reviewer` 核心清單＋碰到資安邊界平行派出 `security-reviewer`＋第二輪沿 anchors 走完整流程＋無 subagent 平台標註），新增集中式的 `risk-checklist.md`（金流／migration／權限／契約／不可逆操作必讀）；刪除 5 份舊子文件（`capability-selection`、`risk-flags`、`evidence`、`elevated`、`memory`）。
   - 規格 skill：合併 `planning`＋`implementation-spec`（保留 `expansion.md` 作為大型開發選用段落；非小修改寫入輕量開發紀錄 markdown；明確無假設小修改可直接做）。
   - 架構 skill：合併 `codebase-design`＋`architecture-review`（分設計與診斷兩種用法；同目錄局部重構與功能合併一次 review，跨模組／公開介面重構拆獨立任務）。
   - `testing`（新增）：整合測試分層、原生編譯與無 Docker 策略、一次性 Docker 環境、外部邊界 mock、預期值來源、完整性規範，並將 `tdd` 收進其中一節。
