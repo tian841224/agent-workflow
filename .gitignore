@@ -24,3 +24,4 @@ docs/modules/*
 !docs/installation.md
 !docs/history.md
 !docs/discussions/
+!docs/plans/
