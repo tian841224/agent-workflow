@@ -23,3 +23,4 @@ docs/modules/*
 !docs/usage.md
 !docs/installation.md
 !docs/history.md
+!docs/discussions/
