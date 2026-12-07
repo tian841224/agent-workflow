@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { changedPaths, diffFingerprint, JsonObject, mutateJsonState, now, output, projectIdentity, runCommand, sha256, stateRoot, workspaceFingerprint } from "../core.js";
+import { changedPaths, diffFingerprint, JsonObject, mutateJsonState, now, output, projectIdentity, runCommand, stateRoot, workspaceFingerprint } from "../core.js";
 import { acceptanceCases, intentHash } from "../intent.js";
 import { compilePlanForTaskPath, CompiledWorkflowPlan } from "../workflow-policy.js";
 import { skillHints } from "../procedures.js";
@@ -11,6 +11,9 @@ import { covers } from "./ownership.js";
 import { nextForState } from "./task-gate.js";
 import { schemaErrors } from "./task-schema.js";
 import { assertMutable, RUNNING_STATUSES, task, taskPath } from "./task-store.js";
+import { fileDigest, pathDigests } from "./worktree-lease.js";
+
+export { pathDigests };
 
 // Reads the sibling task.md's current intent_hash so evidence can be stamped with the requirement
 // version it was actually recorded against, not just the policy plan.
@@ -34,14 +37,14 @@ export type DeliveryObservation = { snapshot?: DeliverySnapshot; error?: string 
 
 // Role evidence goes stale only when the diff it actually reviewed changes, or when the task's
 // classification moved under it — not when some unrelated file elsewhere in the repo is touched.
-export function roleFreshnessErrors(item: JsonObject, key: string, repoRoot: string, liveSnapshot?: DeliverySnapshot): string[] {
+export function roleFreshnessErrors(item: JsonObject, key: string, repoRoot: string, liveSnapshot?: DeliverySnapshot, state?: JsonObject): string[] {
   const paths = Array.isArray(item.reviewed_paths) ? item.reviewed_paths.map(String) : [];
   const base = String(item.reviewed_base || "");
   try {
     // A digest over a scope the reviewer chose freely proves nothing on its own: pointing
     // reviewed_paths at an untouched file yields a constant digest that never goes stale, so the
     // review has to cover every path this task delivers.
-    const livePaths = liveSnapshot && String(liveSnapshot.base || "") === base ? liveSnapshot.paths : changedPaths(repoRoot, base);
+    const livePaths = liveSnapshot && String(liveSnapshot.base || "") === base ? liveSnapshot.paths : state ? deliveredPaths(repoRoot, base, state) : changedPaths(repoRoot, base);
     const uncovered = livePaths.filter((changed) => !covers(paths, changed));
     if (uncovered.length) return [`role evidence does not cover every changed path (${uncovered.slice(0, 3).join(", ")}${uncovered.length > 3 ? `, +${uncovered.length - 3} more` : ""}), re-review required: ${key}`];
     const reviewedPaths = [...new Set(paths.map((value) => value.trim()).filter(Boolean))].sort();
@@ -55,17 +58,31 @@ export function roleFreshnessErrors(item: JsonObject, key: string, repoRoot: str
   return [];
 }
 
+// Excludes preexisting dirty paths that remained byte-identical to their snapshot at activation.
+// Any preexisting path modified again during this task re-enters delivery automatically.
+export function hasPreexistingDirtyBaseline(state: JsonObject): boolean {
+  const ignored = state.preexisting_dirty_digests;
+  return Boolean(ignored && typeof ignored === "object" && !Array.isArray(ignored) && Object.keys(ignored).length > 0);
+}
+
+export function deliveredPaths(repoRoot: string, base: string, state: JsonObject): string[] {
+  const all = changedPaths(repoRoot, base);
+  if (!hasPreexistingDirtyBaseline(state)) return all;
+  const baseline = state.preexisting_dirty_digests as Record<string, string>;
+  return all.filter((path) => !Object.prototype.hasOwnProperty.call(baseline, path) || fileDigest(repoRoot, path) !== baseline[path]);
+}
+
 // Execution evidence is tied to the complete delivery visible from the task's repository. Code
 // tasks use their immutable activation baseline; managed non-code tasks fall back to the current
 // HEAD/worktree fingerprint because they do not acquire a code-task lease.
 export function deliverySnapshot(repoRoot: string, state: JsonObject): DeliverySnapshot {
   const base = String(state.base_commit || "");
   if (base) {
-    const paths = changedPaths(repoRoot, base);
+    const paths = deliveredPaths(repoRoot, base, state);
     return { mode: "base", base, paths, fingerprint: diffFingerprint(repoRoot, base, paths) };
   }
   const head = gitHead(repoRoot);
-  const paths = head ? changedPaths(repoRoot, head) : [];
+  const paths = head ? deliveredPaths(repoRoot, head, state) : [];
   return { mode: "workspace", ...(head ? { base: head } : {}), paths, fingerprint: workspaceFingerprint(repoRoot) };
 }
 
@@ -117,7 +134,7 @@ export function evidenceValidityErrors(item: JsonObject | undefined, key: string
   if (!isAcceptance && Number(item.plan_revision || 0) !== Number(state.plan_revision || 0)) return [`evidence predates the current plan revision, re-verification required: ${key}`];
   if (String(item.intent_hash || "") !== liveIntentHash) return [`evidence was recorded against a different intent (task.md Goal/Scope/Completion criteria changed), re-verification required: ${key}`];
   const delivery = readDelivery();
-  if (key.startsWith("role.")) return roleFreshnessErrors(item, key, repoRoot, delivery.snapshot);
+  if (key.startsWith("role.")) return roleFreshnessErrors(item, key, repoRoot, delivery.snapshot, state);
   return delivery.error ? [`execution evidence freshness cannot be recomputed for ${key}: ${delivery.error}`] : executionFreshnessErrors(item, key, repoRoot, state, delivery.snapshot);
 }
 
@@ -137,12 +154,7 @@ function runnableEvidenceIds(plan: ReturnType<typeof compilePlanForTaskPath>, ta
 
 // Per-path content digests of a reviewed delivery, so the next review round can be scoped to the
 // paths that changed since this one instead of re-reviewing the whole delivery.
-export function pathDigests(repoRoot: string, paths: string[]): Record<string, string> {
-  return Object.fromEntries(paths.map((path) => {
-    const absolute = join(repoRoot, path);
-    return [path, existsSync(absolute) && statSync(absolute).isFile() ? sha256(readFileSync(absolute)) : "deleted"];
-  }));
-}
+// (pathDigests is shared with worktree-lease.ts and re-exported above.)
 
 // Without the cause an agent re-runs the same command blind; a command that writes build or test
 // output into the delivery fails the same way every time.
@@ -189,12 +201,17 @@ function appendRunEvidence(path: string, ids: string[], summary: string, actor: 
 }
 
 // Runs the command itself and records the execution proof and delivery freshness it observed.
-export function evidenceRun(value: string, requirementId: string | string[], summary: string, actor: string, argv: string[], cwdValue = process.cwd()): number {
+export function evidenceRun(value: string, requirementId: string | string[], summary: string, actor: string, argv: string[], cwdValue = process.cwd(), timeoutSeconds?: number): number {
   const path = taskPath(value);
   if (!existsSync(path)) { output({ valid: false, errors: [`task state is missing: ${path}`] }); return 1; }
   const ids = requirementIds(requirementId);
   if (!ids.length || !summary) { output({ valid: false, errors: ["evidence-run requires --requirement-id and --summary"] }); return 1; }
   if (!argv.length) { output({ valid: false, errors: ["evidence-run requires a command after `--`"] }); return 1; }
+  let timeoutMs: number | undefined;
+  if (timeoutSeconds !== undefined) {
+    if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) { output({ valid: false, errors: ["evidence-run: --timeout must be a positive number of seconds"] }); return 1; }
+    timeoutMs = Math.round(timeoutSeconds * 1000);
+  }
   let expected: { plan_hash: string; intent_hash: string; delivery: DeliverySnapshot };
   // Checked before the spawn as well as inside the lock: a task that can never accept the result has
   // no business running the command at all.
@@ -211,8 +228,8 @@ export function evidenceRun(value: string, requirementId: string | string[], sum
   catch (error) { output({ valid: false, errors: [String((error as Error).message || error)] }); return 1; }
   // Nothing holds the task lock across the spawn: a long command must not block every other writer.
   // appendRunEvidence re-checks both hashes afterwards, so a task edited meanwhile is rejected.
-  const result = runCommand(argv, cwdValue, { taskPath: path });
-  if (result.error) { output({ valid: false, errors: [`evidence-run: command could not be started: ${String(result.error.message)}`] }); return 1; }
+  const result = runCommand(argv, cwdValue, { taskPath: path, ...(timeoutMs ? { timeoutMs } : {}) });
+  if (result.error) { output({ valid: false, errors: [`evidence-run: ${(result.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? result.error.message : `command could not be started: ${String(result.error.message)}`}`] }); return 1; }
   const execution: ExecutionProof = {
     command: argv.join(" "), cwd: cwdValue, exitCode: result.status ?? 1,
     outputDigest: createHash("sha256").update(result.stdout).update(result.stderr).digest("hex")
@@ -247,8 +264,9 @@ export function reviewRecord(value: string, roleId: string, result: string, summ
       // A managed non-code task never activates, so HEAD is its only baseline — the same fallback deliverySnapshot already uses for that case.
       const base = String(current.base_commit || "") || gitHead(repoRoot) || "";
       if (!base) throw new Error("review-record: repository has no HEAD commit to use as the reviewed baseline");
-      if (expectedWorkspaceSha256 && workspaceFingerprint(repoRoot) !== expectedWorkspaceSha256) throw new Error("review-record: workspace changed since the pre-review fingerprint; re-run the review");
-      const paths = changedPaths(repoRoot, base);
+      const currentFingerprint = hasPreexistingDirtyBaseline(current) ? deliverySnapshot(repoRoot, current).fingerprint : workspaceFingerprint(repoRoot);
+      if (expectedWorkspaceSha256 && currentFingerprint !== expectedWorkspaceSha256) throw new Error("review-record: workspace changed since the pre-review fingerprint; re-run the review");
+      const paths = deliveredPaths(repoRoot, base, current);
       if (!paths.length) throw new Error(`review-record: no changed paths found between reviewed_base (${base}) and the working tree; nothing to review${String(current.base_commit || "") ? "" : " (this task has no base_commit, so its baseline is the current HEAD: a delivery that was already committed is no longer reviewable)"}`);
       const reviewedDiffSha256 = diffFingerprint(repoRoot, base, paths);
       const delivery = reviewedDiffSha256;

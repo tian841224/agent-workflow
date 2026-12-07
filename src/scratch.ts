@@ -232,19 +232,21 @@ const owner=JSON.parse(fs.readFileSync(c.meta,'utf8'));
 function publish(){const p=c.outcome+'.owner.tmp';fs.writeFileSync(p,JSON.stringify(owner));fs.renameSync(p,c.meta)}
 owner.pids=[...(owner.pids||[]),process.pid];publish();
 const child=cp.spawn(c.file,c.args,{cwd:c.cwd,stdio:'inherit',windowsVerbatimArguments:c.verbatim,windowsHide:true});
-let error;child.on('error',e=>{error={message:e.message,code:e.code}});
-child.on('close',(status,signal)=>{fs.writeFileSync(c.outcome,JSON.stringify({status,signal,error}));process.exitCode=status===null?1:status});
+let error,timedOut=false,timer;
+if(c.timeoutMs>0){timer=setTimeout(()=>{timedOut=true;error={message:'command timed out after '+Math.round(c.timeoutMs/1000)+'s',code:'ETIMEDOUT'};if(process.platform==='win32'&&child.pid){try{cp.spawnSync('taskkill',['/pid',String(child.pid),'/T','/F'],{stdio:'ignore',windowsHide:true})}catch{}}try{child.kill('SIGTERM')}catch{}setTimeout(()=>{try{child.kill('SIGKILL')}catch{}},2000).unref()},c.timeoutMs);timer.unref()}
+child.on('error',e=>{error={message:e.message,code:e.code}});
+child.on('close',(status,signal)=>{if(timer)clearTimeout(timer);fs.writeFileSync(c.outcome,JSON.stringify({status:timedOut?124:status,signal,error}));process.exitCode=timedOut?124:(status===null?1:status)});
 try{if(child.pid)owner.pids.push(child.pid);owner.launching=false;publish()}
 catch(e){error={message:e.message,code:e.code};child.kill('SIGKILL')}
 `;
 
-export function runScratchCommand(scope: Scratch, options: { file: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; verbatim?: boolean; inherit?: boolean }): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
+export function runScratchCommand(scope: Scratch, options: { file: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv; maxBuffer?: number; verbatim?: boolean; inherit?: boolean; timeoutMs?: number }): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
   const dir = directory(scope);
   const owner = readOwner(scope);
   const script = join(dir, "supervisor.cjs"), outcome = join(dir, "outcome.json");
   const cwd = resolve(options.cwd);
   writeFileSync(script, SUPERVISOR);
-  const input = JSON.stringify({ file: options.file, args: options.args, cwd, verbatim: options.verbatim, meta: metadata(scope), outcome });
+  const input = JSON.stringify({ file: options.file, args: options.args, cwd, verbatim: options.verbatim, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}), meta: metadata(scope), outcome });
   // A crash between OS spawn and child PID publication cannot prove that no child survived.
   // Preserve that scope conservatively until a completed outcome resolves the uncertainty.
   writeOwner(scope, { ...owner, launching: true });

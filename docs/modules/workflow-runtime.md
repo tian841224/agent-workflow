@@ -41,9 +41,9 @@ Reviewer. Review timing is owned by [workflow review procedure](../../.agents/sk
 
 `task-init` 與 `task-write` 共用 procedure resolver；在本 repo checkout 執行時回傳 `.agents/skills/...` 相對路徑，已安裝的 runtime 回傳 home 目錄下 `.agents/skills/...` 的絕對路徑，讓其他專案也解析得到（未安裝的選裝技能會回退至預設 `evidence.md`）。focused task 取得 selected capability 的文件，expanded task 另加入對應的探索文件，`doc_gap` 成立時加入 `project-docs`。一次 gate evaluation 對同一個 repository snapshot 只建立一份 delivery snapshot，所有 execution evidence 共用它做 freshness 檢查。
 
-`pre-review > reviewer > review-record`：`pre-review` 一次回傳 `git diff --check` 結果與該工作樹的 `workspace_sha256`；帶 `--task-path` 時另外回傳這一輪的 review brief（第一輪是完整 delivery，之後只有上一輪之後內容有變動的路徑，並附上一輪的結論、驗收案例與 checklist；每一輪都另外帶 `anchors`，內容是 task.md `## Review anchors` 的清單項目，沒有該章節時是空陣列）。`review-record` 可接受這個 transient `--expected-workspace-sha256`；若工作樹已變更就拒絕寫入，review 欄位與每個路徑的 digest 仍由 runtime 依目前 diff 計算。
+`pre-review > reviewer > review-record`：`pre-review` 一次回傳 `git diff --check` 結果與該工作樹的 `workspace_sha256`；帶 `--task-path` 時另外回傳這一輪的 review brief（第一輪是完整 delivery，之後只有上一輪之後內容有變動的路徑，並附上一輪的結論、驗收案例與 checklist；每一輪都另外帶 `anchors`，內容是 task.md `## Review anchors` 的清單項目，沒有該章節時是空陣列），且 `git diff --check` 只檢查該輪的交付路徑，不被工作樹中無關檔案的換行或空白警告擋下。`review-record` 可接受這個 transient `--expected-workspace-sha256`；若工作樹（或 `--ignore-preexisting` 任務的交付範圍）已變更就拒絕寫入，review 欄位與每個路徑的 digest 仍由 runtime 依目前 diff 計算。
 
-每個 task 指令的輸出都附上 `next`：由 gate 的缺口（intent、分類、專案文件、驗收案例、proofs、Reviewer）推出補上缺口的完整指令，全部滿足時指向 `close-task`。專案文件排在所有 run 之前，因為修改文件會改變 delivery 並使 receipt 失效。
+每個 task 指令的輸出都附上 `next`：由 gate 的缺口（intent、分類、專案文件、驗收案例、proofs、Reviewer）推出補上缺口的完整指令，全部滿足時指向 `close-task`。專案文件排在所有 run 之前，因為修改文件會改變 delivery 並使 receipt 失效；多個待驗收項目與 proofs 會合併成單一 `evidence-run` 建議，在 Finalization 一次執行完畢。
 
 `project-doc Lookup/Check/Remember > document metadata and section validation > project_docs task state`
 
@@ -53,9 +53,9 @@ Reviewer. Review timing is owned by [workflow review procedure](../../.agents/sk
 
 Runtime execution evidence is recorded only after the command exits. It keeps the command, cwd,
 exit code, output digest, and delivery freshness; `evidence.at` is the record timestamp, not an
-execution-time measurement. The pre-spawn snapshot and the in-lock post-command snapshot must agree
-on plan hash, intent hash, and delivery fingerprint. Code tasks fingerprint every path from
-`base_commit`; managed non-code tasks fingerprint the current repository worktree.
+execution-time measurement. Pass `--timeout` on `evidence-run` to bound long-running test commands and terminate hung child trees cleanly. The pre-spawn snapshot and the in-lock post-command snapshot must agree
+on plan hash, intent hash, and delivery fingerprint. Code tasks fingerprint every delivered path from
+`base_commit` (excluding paths unchanged from `preexisting_dirty_digests` when initialized with `--ignore-preexisting`); managed non-code tasks fingerprint the current repository worktree.
 
 `runCommand` 將已登記 scratch 的 TEMP/TMP/TMPDIR 傳給子程序；evidence-run 的 scope 綁定 canonical task 路徑，命令完成解除 process lease，close-task／supersede 成功寫入終端狀態後才清 task scratch。pause／block 保留資料；清理 pending 與 task evidence／gate 分開，後續啟動補清。未綁 task 的 run scope 在 finally 清理。詳見 [scratch cleanup](scratch-cleanup.md)。
 
@@ -78,7 +78,8 @@ on plan hash, intent hash, and delivery fingerprint. Code tasks fingerprint ever
 - Explicit test paths are validated; a missing path fails instead of silently running zero tests. `scripts/run-tests.mjs` makes the validation scope explicit: focused and affected require selected paths, regression accepts a selected subsystem or all tests, and full runs the complete suite.
 - `project-doc Remember` records only documents that were actually checked and read; Lookup reports `reusable` only when both the path and current `content_sha256` are present in task state.
 - A code task's gate requires every non-overview doc that Lookup routes the delivered paths to be edited in the delivery or named in `project_docs.updated`/`unchanged`. `unchanged` merges across `task-write` calls and is not bound to the delivery fingerprint, so the Reviewer's doc check is what catches a doc that drifted after it was recorded.
-- A code task's gate also requires every delivered path outside `docs/` that no doc covers to gain a covering doc in the delivery or be named in `project_docs.not_warranted` with a reason; `next` asks for this before any run. `not_warranted` merges across `task-write` calls by path.
+- `task-init` 支援 `--slug`（自動在 `task_root` 下建立符合 schema 的時間戳目錄，可搭配 `--task-md` 複製現有規格檔）與 `--ignore-preexisting`（將當下既有未提交檔案的內容雜湊存進 `preexisting_dirty_digests`，只要該檔未被本任務修改就不算進交付、文件檢查或 review；一旦被修改則自動重新納入）。
+- A code task's gate also requires every non-exempt delivered path that no doc covers to gain a covering doc in the delivery or be named in `project_docs.not_warranted` with a reason; `next` asks for this before any run. `not_warranted` merges across `task-write` calls by path. Docs (`docs/`), test files/directories, generated code/build outputs, agent/CI directories, and standard root metadata/lockfiles are exempt from `doc_gap`.
 - `review-record` never accepts persisted review scope or digest fields from the caller; `--expected-workspace-sha256` is only a pre-review freshness guard and is not stored as role evidence.
 - Role evidence is fail-closed on scope: a changed path that `reviewed_paths` does not cover invalidates the review, so a delivery that grows after a PASS needs another review round.
 

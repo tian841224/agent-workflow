@@ -21,7 +21,10 @@ anchor needs no new approval.
 ## Recording
 
 Only runtime-executed runs count. `evidence-run` executes the command itself and records its exit code,
-output digest and the delivery fingerprint. A run that exits non-zero is recorded as a
+output digest and the delivery fingerprint; pass `--timeout <seconds>` on slow suites so a hung test
+fails fast instead of stalling. During implementation and debugging, run the project's native test
+commands directly for fast feedback and leave `evidence-run` for [Finalization](#finalization), because
+any later edit invalidates earlier receipts. A run that exits non-zero is recorded as a
 failure; fix the delivery and run again until it passes. When the same requirement fails again after a
 fix, read [fix-convergence](../fix-convergence/SKILL.md) before the next fix.
 
@@ -52,7 +55,7 @@ Runs once, after source, tests, and any repo-file updates from root-cause or lea
    [project-docs](../project-docs/SKILL.md): update the ones whose recorded facts no longer hold and
    record the rest in `project_docs.unchanged`. A delivered path no doc covers gets a doc covering it, or a
    `project_docs.not_warranted` entry with its reason. A doc edit changes the delivery, so this comes before any run.
-2. `evidence-run` every acceptance case and proof, batching the ids each distinct command covers.
+2. `evidence-run` every acceptance case and proof, batching the ids each distinct command covers — prefer one combined final verification command covering all acceptance cases and proofs via comma-separated `--requirement-id` when they can run together.
 3. When the plan selects a Reviewer, run it per [review.md](review.md). Read-only review leaves the runs
    reusable; findings that change the delivery require running each distinct final command once more.
 4. `close-task`, which evaluates the gate itself and returns `next` when something is still missing.

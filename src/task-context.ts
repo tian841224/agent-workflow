@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { frontmatterBody, JsonObject, normalizeRepoPath, parseFrontmatter } from "./core.js";
 import { sections } from "./intent.js";
 import { entries, sourceStillValid } from "./knowledge.js";
-import { lookupDocs } from "./project-doc.js";
+import { isDocExemptPath, lookupDocs } from "./project-doc.js";
 
 const MAX_MEMORY = 8;
 const MAX_HISTORY = 5;
@@ -62,7 +62,7 @@ function historyFor(stateRoot: string, projectId: string, paths: string[], curre
 // memory entries recorded for them, and closed tasks that changed them.
 export function taskContext(repoRoot: string, stateRoot: string, projectId: string, paths: string[], currentTaskId = "", taskValue = ""): JsonObject {
   const docs = lookupDocs(repoRoot, "docs", paths, taskValue);
-  const uncovered = list(docs.uncovered);
+  const uncovered = list(docs.uncovered).filter((path) => !isDocExemptPath(path));
   return {
     paths,
     docs,

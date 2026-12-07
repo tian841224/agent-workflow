@@ -202,10 +202,29 @@ export function unsettledDocs(root: string, deliveryPaths: string[], projectDocs
   return (lookupDocs(root, "docs", deliveryPaths).docs as JsonObject[]).map((doc) => projectDocPath(root, String(doc.path))).filter((path) => !settled.has(path));
 }
 
+// Paths that do not warrant a standalone module document: docs themselves, test suites, generated
+// code/build output, agent/CI configuration, and root repository metadata/lockfiles.
+const DOC_EXEMPT_PATTERNS: RegExp[] = [
+  /^docs\//i,
+  /(?:^|\/)(?:tests?|__tests__|tests-node)\//i,
+  /(?:_test\.go|\.(?:test|spec)\.[a-z0-9]+)$/i,
+  /(?:^|\/)(?:sqlcgen|generated|__generated__|dist|build)\//i,
+  /\.pb\.go$/i,
+  /(?:^|\/)\.(?:claude|codex|gemini|agents|github)\//i,
+  /^(?:AGENTS|CLAUDE|README|CHANGELOG|LICENSE)\.md$/i,
+  /^(?:Makefile|Dockerfile|sqlc\.yaml|go\.mod|go\.sum|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig\.json|eslint\.config\.[a-z]+)$/i
+];
+
+export function isDocExemptPath(path: string): boolean {
+  const normalized = path.replaceAll("\\", "/").replace(/^\.\//, "");
+  return DOC_EXEMPT_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 // The close gate's other doc check: a delivered path no doc covers must get a doc or an explicit
-// not_warranted reason, so task-init's doc_gap cannot be skipped silently. Docs themselves are exempt.
+// not_warranted reason, so task-init's doc_gap cannot be skipped silently. Docs, tests, generated
+// files, agent/CI config, and root metadata files are exempt.
 export function uncoveredPaths(root: string, deliveryPaths: string[], projectDocs: JsonObject = {}): string[] {
-  const candidates = deliveryPaths.filter((path) => !normalizeRepoPath(path.replaceAll("\\", "/")).startsWith("docs/"));
+  const candidates = deliveryPaths.filter((path) => !isDocExemptPath(path));
   if (!candidates.length) return [];
   const waived = new Set((Array.isArray(projectDocs.not_warranted) ? projectDocs.not_warranted : []).map((item) => normalizeRepoPath(String((item as JsonObject)?.path || "").replaceAll("\\", "/"))));
   return (lookupDocs(root, "docs", candidates).uncovered as string[]).filter((path) => !waived.has(normalizeRepoPath(path)));

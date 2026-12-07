@@ -174,7 +174,7 @@ export function windowsShim(argv: string[], cwd: string): { file: string; args: 
 
 // Runs a recorded command for evidence-run. Its output is hashed, never parsed, so the
 // buffer cap only has to be large enough that a verbose test run is not misreported as a failure.
-export function runCommand(argv: string[], cwd: string, context: { taskPath?: string; root?: string } = {}): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
+export function runCommand(argv: string[], cwd: string, context: { taskPath?: string; root?: string; timeoutMs?: number } = {}): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
   let shim: ReturnType<typeof windowsShim>;
   try { shim = windowsShim(argv, cwd); }
   catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String((error as Error).message)), error: error as Error }; }
@@ -183,7 +183,7 @@ export function runCommand(argv: string[], cwd: string, context: { taskPath?: st
   sweepScratch(root, { deadline: Date.now() + 100 });
   const scratch = createScratch({ root, kind: context.taskPath ? "task" : "run", owner: context.taskPath || `command:${process.pid}`, taskPath: context.taskPath });
   try {
-    return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim });
+    return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim, ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}) });
     } finally {
       releaseScratch(scratch, !context.taskPath);
       if (context.taskPath) sweepScratch(root, { taskPath: context.taskPath });
@@ -382,6 +382,8 @@ export function workspaceFingerprint(cwd: string): string {
 // invalidates the review, while any change inside the reviewed scope still does.
 export function diffFingerprint(cwd: string, base: string, paths: string[]): string {
   const scope = [...new Set(paths.map((value) => value.trim()).filter(Boolean))].sort();
+  // An empty pathspec makes `git diff base --` and `git ls-files --` scan the whole repository.
+  if (!scope.length) return sha256(`${base}||${sha256("")}|`);
   const diff = git(cwd, ["diff", "--binary", base, "--", ...scope]);
   if (diff.status !== 0) throw new Error(`diff-fingerprint: git diff failed for base ${base}: ${diff.stderr.trim()}`);
   // An untracked-file listing this runtime cannot complete must never be read as "there are none":

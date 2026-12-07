@@ -14,15 +14,15 @@ export const commandOptions: Record<string, string[]> = {
   "migrate-state": ["state-root", "dry-run"],
   "scratch-run": [...TASK_TARGET_OPTIONS, "cwd"],
   "memory-context": ["platform", "state-root", "query", "cwd", "auto", "event"],
-  "task-init": [...TASK_TARGET_OPTIONS, "actor", "state-root", "repo-root", "adopt-current-diff", "paths", "confirmed-by", "as-user"],
-  "task-write": [...TASK_TARGET_OPTIONS, "state-root", "repo-root", "adopt-current-diff"],
+  "task-init": [...TASK_TARGET_OPTIONS, "slug", "task-md", "actor", "state-root", "repo-root", "adopt-current-diff", "ignore-preexisting", "paths", "confirmed-by", "as-user"],
+  "task-write": [...TASK_TARGET_OPTIONS, "state-root", "repo-root", "adopt-current-diff", "ignore-preexisting"],
   reclassify: [...TASK_TARGET_OPTIONS, "confirmed-by-user", "reason", "actor", "state-root", "repo-root"],
   "task-report": [...TASK_TARGET_OPTIONS, "repo-root"],
   "close-task": [...TASK_TARGET_OPTIONS, "actor", "confirmed-by-user", "repo-root"],
   pause: ["task", "actor"], block: ["task", "actor"], resume: ["task", "actor"], supersede: ["task", "actor"],
   waive: ["task", "actor", "confirmed-by-user", "requirement-id"],
   "approve-intent": [...TASK_TARGET_OPTIONS, "confirmed-by", "as-user"],
-  "evidence-run": [...TASK_TARGET_OPTIONS, "requirement-id", "summary", "actor", "cwd"],
+  "evidence-run": [...TASK_TARGET_OPTIONS, "requirement-id", "summary", "actor", "cwd", "timeout"],
   "review-record": [...TASK_TARGET_OPTIONS, "role", "result", "summary", "repo-root", "state-root", "expected-workspace-sha256", "cause", "cause-evidence", "cause-round", "cause-paths", "cause-miss-category", "cause-introduced-by", "cause-proposed-change"],
   learn: ["action", "state-root", "scope", "project-id", "cwd", "kind", "topic", "content", "source-event", "supersedes", "forget", "id", "reason", "approved-by-user", "tags", "paths"],
   knowledge: ["action", "state-root", "scope", "project-id", "cwd", "query", "limit", "topic", "content", "id", "approved-by-user"],
@@ -134,8 +134,17 @@ async function main(): Promise<void> {
   else if (command === "learn") process.exitCode = (await import("./learning.js")).learn(parsed.values);
   else if (command === "skill-draft") process.exitCode = (await import("./learning.js")).skillDraft(parsed.values);
   else if (command === "project-doc") process.exitCode = (await import("./project-doc.js")).projectDoc(parsed.values);
-  else if (command === "task-init") process.exitCode = (await import("./lifecycle/index.js")).taskInit(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"), true, {}, optionList(parsed.values, "paths"), { confirmedBy: option(parsed.values, "confirmed-by"), asUser: flag(parsed.values, "as-user") });
-  else if (command === "task-write") process.exitCode = (await import("./lifecycle/index.js")).taskWrite(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"));
+  else if (command === "task-init") {
+    const slug = option(parsed.values, "slug");
+    const explicitTask = option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ""));
+    if (slug && explicitTask) {
+      process.stdout.write(`${JSON.stringify({ valid: false, errors: ["task-init: pass either --task-path or --slug, not both"] })}\n`);
+      process.exitCode = 1;
+    } else {
+      process.exitCode = (await import("./lifecycle/index.js")).taskInit(explicitTask || ".", stdinJson(), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"), true, {}, optionList(parsed.values, "paths"), { confirmedBy: option(parsed.values, "confirmed-by"), asUser: flag(parsed.values, "as-user") }, flag(parsed.values, "ignore-preexisting"), slug, option(parsed.values, "task-md"));
+    }
+  }
+  else if (command === "task-write") process.exitCode = (await import("./lifecycle/index.js")).taskWrite(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"), undefined, true, false, flag(parsed.values, "ignore-preexisting"));
   else if (command === "task-report") process.exitCode = (await import("./task-report.js")).taskReport(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "close-task") process.exitCode = (await import("./lifecycle/index.js")).closeTask(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "actor", "cli"), option(parsed.values, "confirmed-by-user"), option(parsed.values, "repo-root", process.cwd()));
   else if (command === "approve-intent") process.exitCode = (await import("./lifecycle/index.js")).approveIntent(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "confirmed-by"), flag(parsed.values, "as-user"));
@@ -152,7 +161,11 @@ async function main(): Promise<void> {
     process.stdout.write(`${JSON.stringify({ valid: !result.error && result.status === 0, exit_code: result.status ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString(), ...(result.error ? { errors: [result.error.message] } : {}) })}\n`);
     process.exitCode = result.error ? 1 : result.status ?? 1;
   }
-  else if (command === "evidence-run") process.exitCode = (await import("./lifecycle/index.js")).evidenceRun(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), optionList(parsed.values, "requirement-id"), option(parsed.values, "summary"), option(parsed.values, "actor", "agent"), trailing, option(parsed.values, "cwd", process.cwd()));
+  else if (command === "evidence-run") {
+    const rawTimeout = parsed.values.has("timeout") ? option(parsed.values, "timeout") : undefined;
+    const timeoutSeconds = rawTimeout !== undefined ? (rawTimeout ? Number(rawTimeout) : Number.NaN) : undefined;
+    process.exitCode = (await import("./lifecycle/index.js")).evidenceRun(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), optionList(parsed.values, "requirement-id"), option(parsed.values, "summary"), option(parsed.values, "actor", "agent"), trailing, option(parsed.values, "cwd", process.cwd()), timeoutSeconds);
+  }
   else if (command === "reclassify") process.exitCode = (await import("./lifecycle/index.js")).reclassify(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "confirmed-by-user"), option(parsed.values, "reason"), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()));
   else if (command === "review-record") {
     const cause = option(parsed.values, "cause"); const causeEvidence = option(parsed.values, "cause-evidence"); const causeRound = option(parsed.values, "cause-round"); const causePaths = optionList(parsed.values, "cause-paths");

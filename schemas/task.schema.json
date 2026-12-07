@@ -57,6 +57,11 @@
       "additionalProperties": false
     },
     "base_commit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "preexisting_dirty_digests": {
+      "type": "object",
+      "description": "Content sha256 (or \"deleted\") of preexisting uncommitted paths captured at task-init or task-write with --ignore-preexisting, so unchanged unrelated edits in a shared worktree stay out of this task's delivery.",
+      "additionalProperties": { "type": "string", "pattern": "^([a-f0-9]{64}|deleted)$" }
+    },
     "intent_approval": {
       "description": "Written by `agent-workflow approve-intent`, and by `task-init` when it records `--confirmed-by` or attests a freeze-required intent; intent_hash covers only task.md's Goal/Scope/Completion criteria sections, not the whole file, so unrelated edits (typos, evidence prose) do not invalidate it.",
       "type": ["object", "null"],

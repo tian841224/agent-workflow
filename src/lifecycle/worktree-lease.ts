@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { git, JsonObject, ProjectIdentity, now, readJson, writeJson } from "../core.js";
+import { changedPaths, git, JsonObject, ProjectIdentity, now, readJson, sha256, writeJson } from "../core.js";
 
 const ACTIVE_STATUSES = new Set(["in_progress", "paused", "blocked"]);
 export function worktreeLeasePath(root: string, worktreeId: string): string { return join(root, "worktree-leases", `${worktreeId}.json`); }
@@ -34,16 +34,32 @@ export function activeLeaseConflict(root: string, worktreeId: string, excludeTas
 export function writeLease(root: string, worktreeId: string, taskId: string, taskJsonPath: string): void {
   writeJson(worktreeLeasePath(root, worktreeId), { worktree_id: worktreeId, task_id: taskId, task_path: taskJsonPath, acquired_at: now() });
 }
+export function fileDigest(repoRoot: string, relPath: string): string {
+  const absolute = join(repoRoot, relPath);
+  return existsSync(absolute) && statSync(absolute).isFile() ? sha256(readFileSync(absolute)) : "deleted";
+}
+
+export function pathDigests(repoRoot: string, paths: string[]): Record<string, string> {
+  return Object.fromEntries(paths.map((path) => [path, fileDigest(repoRoot, path)]));
+}
+
+export type CodeTaskActivation = { baseCommit: string; preexistingDirtyDigests?: Record<string, string> };
+
 // Shared by task-init and task-write so a code task's activation — worktree lease, dirty check,
 // base_commit — is defined exactly once regardless of whether code_change starts true or flips
 // true partway through the task's life.
-export function activateCodeTask(label: string, taskId: string, root: string, identity: ProjectIdentity, repoRootValue: string, adoptCurrentDiff: boolean, taskJsonPath: string): string {
+export function activateCodeTask(label: string, taskId: string, root: string, identity: ProjectIdentity, repoRootValue: string, adoptCurrentDiff: boolean, taskJsonPath: string, ignorePreexisting = false): CodeTaskActivation {
+  if (adoptCurrentDiff && ignorePreexisting) throw new Error(`${label}: pass either --adopt-current-diff or --ignore-preexisting, not both`);
   const conflict = activeLeaseConflict(root, identity.worktreeId, taskId, taskJsonPath);
   if (conflict) throw new Error(`${label}: worktree already has an active code task (${conflict.id}); close/supersede it first, or use a different worktree`);
   const status = git(repoRootValue, ["status", "--porcelain", "--untracked-files=all"]);
   if (status.status !== 0) throw new Error(`${label}: cannot read git status for ${repoRootValue}: ${status.stderr.trim()}`);
-  if (status.stdout.trim() && !adoptCurrentDiff) throw new Error(`${label}: worktree has uncommitted changes; commit/stash them first, or pass --adopt-current-diff to treat the current diff as this task's delivery`);
+  const dirty = Boolean(status.stdout.trim());
+  if (dirty && !adoptCurrentDiff && !ignorePreexisting) throw new Error(`${label}: worktree has uncommitted changes; commit/stash them first, use a separate git worktree, pass --adopt-current-diff to treat the current diff as this task's delivery, or pass --ignore-preexisting to exclude unchanged preexisting dirty files`);
   const head = git(repoRootValue, ["rev-parse", "HEAD"]);
   if (head.status !== 0 || !head.stdout.trim()) throw new Error(`${label}: cannot resolve HEAD for base_commit in ${repoRootValue}: ${head.stderr.trim()}`);
-  return head.stdout.trim();
+  const baseCommit = head.stdout.trim();
+  if (!dirty || !ignorePreexisting) return { baseCommit };
+  const preexisting = changedPaths(identity.root, baseCommit);
+  return preexisting.length ? { baseCommit, preexistingDirtyDigests: pathDigests(identity.root, preexisting) } : { baseCommit };
 }

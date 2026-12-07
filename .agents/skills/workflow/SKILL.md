@@ -41,10 +41,10 @@ description: "需要判斷是否進入 managed workflow，或執行已編譯計�
 
 task 狀態一律經由下列指令寫入。`<task>` 是 task 目錄，也可以給其中的 task.md。參數錯誤時，錯誤訊息會列出合法參數。
 
-- 建立（`<task>` 在 `project-resolver --path <repo>` 的 `task_root` 底下）：`echo '<分類 JSON>' | agent-workflow task-init --task-path <task> --repo-root <repo> --paths <path1,path2>`。使用者已確認規格時加上 `--confirmed-by <確認來源> --as-user`。規格在計畫檔時，同一次 shell 呼叫先執行 `cp <計畫檔> <task>/task.md` 再建立。
+- 建立（自動依 `--slug` 在 `task_root` 建目錄，或自行指定 `--task-path <task>`）：`echo '<分類 JSON>' | agent-workflow task-init --slug <name> --task-md <計畫檔> --repo-root <repo> --paths <path1,path2>`。使用者已確認規格時加上 `--confirmed-by <確認來源> --as-user`。共用工作樹已有無關未提交異動時加 `--ignore-preexisting`（只追蹤本任務改動的檔案），要納入既有 diff 則加 `--adopt-current-diff`。
 - intent 變動後重新確認：`agent-workflow approve-intent --task-path <task> --confirmed-by <確認來源> --as-user`
 - 補分類、加 flag 或調高 confidence：`echo '{...}' | agent-workflow task-write --task-path <task>`。移除 flag 或降級只能用 `reclassify --confirmed-by-user <文字> --reason <文字>`。
-- 驗收案例與 proof，Verify 指令相同的可以合併成一次：`agent-workflow evidence-run --task-path <task> --requirement-id acceptance.AC1,acceptance.AC2 --summary <結論> --cwd <repo> -- <command>`
+- 驗收案例與 proof（開發除錯期直接跑原生測試；收尾定稿後再執行，可合併成單一指令一次滿足多筆）：`agent-workflow evidence-run --task-path <task> --requirement-id acceptance.AC1,acceptance.AC2,regression_validation.RV3 --timeout <秒數> --summary <結論> --cwd <repo> -- <command>`
   - 「改壞後測試變紅」這類 proof：用一支放在 repo 外的腳本，在同一個 command 內完成改壞 → 跑測試 → 以檔案複本還原，測試失敗時回傳 0。還原不要用 git，交付檔也要回到原樣。
 - Reviewer：`agent-workflow pre-review --path <repo> --task-path <task>` 回傳這一輪的 review 範圍與 `workspace_sha256`；review 完成後執行 `agent-workflow review-record --task-path <task> --role reviewer --result <pass|fail> --summary <text> --expected-workspace-sha256 <sha>`。
 - 結案：`agent-workflow close-task --task-path <task>`。它會自己執行 gate；失敗時的輸出已附 `next`。

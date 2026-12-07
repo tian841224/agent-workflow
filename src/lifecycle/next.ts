@@ -35,11 +35,24 @@ export function nextActions(taskJsonPath: string, repoRoot: string, gate: Pick<G
   if (docs.length) actions.push({ command: `echo '${JSON.stringify({ project_docs: { unchanged: docs } })}' | agent-workflow task-write --task-path ${task}`, why: `these docs cover delivered paths: update any whose recorded facts changed (project-docs skill), then record only the still-accurate ones as unchanged: ${docs.join(", ")}` });
   const gaps = of("doc_gap").map((item) => item.path);
   if (gaps.length) actions.push({ command: `echo '${JSON.stringify({ project_docs: { not_warranted: gaps.map((path) => ({ path, reason: "<why no doc is warranted>" })) } })}' | agent-workflow task-write --task-path ${task}`, why: `no project doc covers ${gaps.join(", ")}: write a module doc covering the touched module (project-docs skill); record only paths that meet no documentation criterion as not_warranted` });
-  // One run can prove several cases that share a command, so cases are grouped by their Verify command.
+  // One run can prove several acceptance cases and proofs together; emit a single batched run when
+  // multiple requirements remain so Finalization executes one combined verification command.
+  const acceptances = of("acceptance");
+  const proofs = of("proof");
   const byCommand = new Map<string, string[]>();
-  for (const item of of("acceptance")) byCommand.set(item.command, [...(byCommand.get(item.command) || []), `acceptance.${item.id}`]);
-  for (const [command, ids] of byCommand) actions.push({ command: `agent-workflow evidence-run --task-path ${task} --requirement-id ${ids.join(",")} --summary "<result>" --cwd ${repo} -- ${command || "<verify command>"}`, why: `run the Verify command of ${ids.map((id) => id.slice("acceptance.".length)).join(", ")}` });
-  for (const item of of("proof")) actions.push({ command: `agent-workflow evidence-run --task-path ${task} --requirement-id ${item.id} --summary "<result>" --cwd ${repo} -- <command>`, why: item.title || item.id });
+  for (const item of acceptances) byCommand.set(item.command, [...(byCommand.get(item.command) || []), `acceptance.${item.id}`]);
+  const totalGroups = byCommand.size + proofs.length;
+  if (totalGroups === 1) {
+    for (const [command, ids] of byCommand) actions.push({ command: `agent-workflow evidence-run --task-path ${task} --requirement-id ${ids.join(",")} --summary "<result>" --cwd ${repo} -- ${command || "<verify command>"}`, why: `run the Verify command of ${ids.map((id) => id.slice("acceptance.".length)).join(", ")}` });
+    for (const item of proofs) actions.push({ command: `agent-workflow evidence-run --task-path ${task} --requirement-id ${item.id} --summary "<result>" --cwd ${repo} -- <command>`, why: item.title || item.id });
+  } else if (totalGroups > 1) {
+    const allIds = [...acceptances.map((item) => `acceptance.${item.id}`), ...proofs.map((item) => item.id)];
+    const labels = [...acceptances.map((item) => item.id), ...proofs.map((item) => item.id)];
+    actions.push({
+      command: `agent-workflow evidence-run --task-path ${task} --requirement-id ${allIds.join(",")} --summary "<result>" --cwd ${repo} -- <combined verify command>`,
+      why: `run one final command covering ${labels.join(", ")} after code and docs are stable (split only if commands cannot run together)`
+    });
+  }
   if (of("role").length) {
     actions.push({ command: `agent-workflow pre-review --path ${repo} --task-path ${task}`, why: "opens the review round and returns its scope; dispatch the reviewer only after every run above passes" });
     actions.push({ command: `agent-workflow review-record --task-path ${task} --role reviewer --result <pass|fail> --summary "<findings or PASS>" --expected-workspace-sha256 <workspace_sha256>`, why: "records the independent reviewer's result against the tree it reviewed" });

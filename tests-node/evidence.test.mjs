@@ -392,3 +392,106 @@ test("an unknown option lists the options the command accepts", () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /Unknown option\(s\) for pre-review: --bogus; allowed: --path, --task-path/);
 });
+
+test("task-init --slug, --task-md, and --ignore-preexisting isolate unrelated dirty files across evidence, docs, and pre-review", () => {
+  const root = fixtureTemp("agent-workflow-ignore-preexisting-");
+  const repo = join(root, "repo");
+  const stateRoot = join(root, "state");
+  mkdirSync(join(repo, "src", "feature"), { recursive: true });
+  mkdirSync(join(repo, "docs", "modules"), { recursive: true });
+  vcs(repo, ["init", "-q"]); vcs(repo, ["config", "user.email", "t@e.com"]); vcs(repo, ["config", "user.name", "t"]);
+  writeFileSync(join(repo, "unrelated.txt"), "clean\n");
+  writeFileSync(join(repo, "src", "feature", "main.ts"), "export const v = 1;\n");
+  writeFileSync(join(repo, "docs", "modules", "feature.md"), "---\ndoc_type: module\ncovers:\n  - src/feature/\n---\n\n# Feature\n");
+  vcs(repo, ["add", "."]); vcs(repo, ["commit", "-q", "-m", "init"]);
+
+  // Preexisting dirty file with trailing whitespace (would fail whole-repo `git diff --check`).
+  writeFileSync(join(repo, "unrelated.txt"), "dirty with trailing space   \n");
+  const planFile = join(root, "plan.md");
+  writeFileSync(planFile, "# Isolated\n\n## Goal\n\nIsolate preexisting dirty edits.\n\n## Scope\n\nsrc/feature/main.ts\n\n## Completion criteria\n\n- [ ] passes cleanly\n\n### Acceptance cases\n\n- **AC1** isolated check\n  - Given a shared dirty worktree\n  - When the task runs\n  - Then unrelated files stay excluded\n  - Verify: `node -e 0`\n");
+
+  const cls = JSON.stringify({ code_change: true, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", risk_flags: [] });
+  const both = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--slug", "bad-mix", "--repo-root", repo, "--state-root", stateRoot, "--adopt-current-diff", "--ignore-preexisting"], { cwd: process.cwd(), encoding: "utf8", input: cls });
+  assert.notEqual(both.status, 0);
+  assert.match(both.stdout, /not both/);
+
+  const badSlug = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--slug", "Bad_Slug", "--repo-root", repo, "--state-root", stateRoot, "--ignore-preexisting"], { cwd: process.cwd(), encoding: "utf8", input: cls });
+  assert.notEqual(badSlug.status, 0);
+  assert.match(badSlug.stdout, /--slug must match/);
+
+  const conflict = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--slug", "ok", "--task-path", join(root, "x"), "--repo-root", repo, "--state-root", stateRoot, "--ignore-preexisting"], { cwd: process.cwd(), encoding: "utf8", input: cls });
+  assert.notEqual(conflict.status, 0);
+  assert.match(conflict.stdout, /either --task-path or --slug/);
+
+  const init = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "task-init", "--slug", "isolated-task", "--task-md", planFile, "--repo-root", repo, "--state-root", stateRoot, "--ignore-preexisting", "--confirmed-by", "user", "--as-user"], { cwd: process.cwd(), encoding: "utf8", input: cls });
+  assert.equal(init.status, 0, init.stdout || init.stderr);
+  const initBody = JSON.parse(init.stdout);
+  assert.match(initBody.task, /[0-9]{8}-[0-9]{6}-isolated-task[\\/]task\.json$/);
+  const taskPath = initBody.task;
+  const saved = JSON.parse(readFileSync(taskPath, "utf8"));
+  assert.ok(saved.preexisting_dirty_digests?.["unrelated.txt"], "preexisting dirty file digest must be recorded");
+
+  // Edit task's own file + doc-exempt files (tests, generated, README, .github).
+  writeFileSync(join(repo, "src", "feature", "main.ts"), "export const v = 2;\n");
+  writeFileSync(join(repo, "src", "feature", "main_test.go"), "package feature\n");
+  mkdirSync(join(repo, "internal", "mod", "sqlcgen"), { recursive: true });
+  writeFileSync(join(repo, "internal", "mod", "sqlcgen", "models.go"), "package sqlcgen\n");
+  mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
+  writeFileSync(join(repo, ".github", "workflows", "ci.yml"), "name: ci\n");
+  writeFileSync(join(repo, "README.md"), "# readme\n");
+  writeFileSync(join(repo, "docs", "modules", "feature.md"), "---\ndoc_type: module\ncovers:\n  - src/feature/\n---\n\n# Feature v2\n");
+
+  const runRes = run(["evidence-run", "--task-path", taskPath, "--cwd", repo, "--requirement-id", "acceptance.AC1", "--summary", "ok", "--", process.execPath, "-e", "0"]);
+  assert.equal(runRes.status, 0, runRes.stdout || runRes.stderr);
+  const afterRun = JSON.parse(readFileSync(taskPath, "utf8"));
+  assert.ok(!afterRun.evidence.at(-1).delivery_paths.includes("unrelated.txt"), "unchanged preexisting dirty file stays out of delivery");
+  assert.ok(afterRun.evidence.at(-1).delivery_paths.includes("src/feature/main.ts"));
+
+  // pre-review with --task-path ignores unrelated.txt's trailing whitespace and excludes it from review paths.
+  const pre = run(["pre-review", "--path", repo, "--task-path", taskPath]);
+  assert.equal(pre.status, 0, pre.stdout || pre.stderr);
+  const preBody = JSON.parse(pre.stdout);
+  assert.equal(preBody.valid, true);
+  assert.ok(!preBody.review.paths.includes("unrelated.txt"));
+
+  const rev = run(["review-record", "--task-path", taskPath, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "pass", "--summary", "PASS", "--expected-workspace-sha256", preBody.workspace_sha256]);
+  assert.equal(rev.status, 0, rev.stdout || rev.stderr);
+
+  // Gate must have zero doc_gap errors (doc-exempt files and unrelated.txt do not block).
+  const gate = JSON.parse(runGate(["--task-path", taskPath, "--repo-root", repo]).stdout);
+  assert.equal(gate.valid, true, JSON.stringify(gate.errors));
+
+  // Fail-closed: modifying unrelated.txt brings it back into delivery and invalidates evidence.
+  writeFileSync(join(repo, "unrelated.txt"), "touched by task\n");
+  const touchedGate = JSON.parse(runGate(["--task-path", taskPath, "--repo-root", repo]).stdout);
+  assert.equal(touchedGate.valid, false);
+  assert.ok(touchedGate.errors.some((error) => /execution evidence is stale/.test(error)), touchedGate.errors.join("; "));
+});
+
+test("evidence-run --timeout terminates hung commands and rejects invalid timeout values", () => {
+  const root = fixtureTemp("agent-workflow-timeout-");
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  vcs(repo, ["init", "-q"]); vcs(repo, ["config", "user.email", "t@e.com"]); vcs(repo, ["config", "user.name", "t"]);
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  vcs(repo, ["add", "."]); vcs(repo, ["commit", "-q", "-m", "init"]);
+  const head = vcs(repo, ["rev-parse", "HEAD"]).stdout.trim();
+  const task = join(root, "state", "task");
+  mkdirSync(task, { recursive: true });
+  writeFileSync(join(task, "task.md"), "# Timeout\n\n## Goal\n\nBound hung runs.\n\n## Scope\n\nOne file.\n\n## Completion criteria\n\n- [ ] timeout works\n\n### Acceptance cases\n\n- **AC1** timeout\n  - Given a hung command\n  - When --timeout expires\n  - Then it aborts\n  - Verify: `node -e 0`\n");
+  const path = join(task, "task.json");
+  writeFileSync(path, JSON.stringify(validTask({ task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", workflow_request: [], base_commit: head })));
+
+  for (const bad of ["0", "-5", "abc"]) {
+    const res = run(["evidence-run", "--task-path", path, "--cwd", repo, "--requirement-id", "acceptance.AC1", "--summary", "s", "--timeout", bad, "--", process.execPath, "-e", "0"]);
+    assert.equal(res.status, 1);
+    assert.match(res.stdout, /--timeout must be a positive number/);
+  }
+
+  const started = Date.now();
+  const timedOut = run(["evidence-run", "--task-path", path, "--cwd", repo, "--requirement-id", "acceptance.AC1", "--summary", "s", "--timeout", "1", "--", process.execPath, "-e", "setTimeout(() => {}, 30000)"]);
+  const elapsed = Date.now() - started;
+  assert.equal(timedOut.status, 1);
+  assert.match(timedOut.stdout, /command timed out/);
+  assert.ok(elapsed < 10000, `expected timeout to abort quickly, took ${elapsed}ms`);
+});

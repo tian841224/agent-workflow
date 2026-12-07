@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { JsonObject, mutateJsonState, now, output, projectIdentity, readJson, stateRoot, withFileLock, writeJson } from "../core.js";
 import { intentHash, intentValidationErrors } from "../intent.js";
 import { compilePlanForTaskPath, planOutput } from "../workflow-policy.js";
@@ -99,8 +99,25 @@ function recordIntentConfirmation(state: JsonObject, path: string, confirmation?
   if (intentValidationErrors(markdown).length) return;
   state.intent_approval = { intent_hash: intentHash(markdown), confirmed_at: now(), confirmed_by: confirmation.confirmedBy, source: confirmation.asUser ? "user" : "cli-attestation" };
 }
-export function taskInit(value: string, patch: JsonObject, actor = "cli", stateRootValue?: string, repoRootValue = process.cwd(), adoptCurrentDiff = false, emitOutput = true, runtimeSeed: JsonObject = {}, contextPaths: string[] = [], confirmation?: IntentConfirmation): number {
-  const path = taskPath(value);
+const SLUG_PATTERN = /^[a-z0-9-]+$/;
+
+function resolveSlugTaskPath(slug: string, repoRootValue: string, stateRootValue?: string): string {
+  if (!SLUG_PATTERN.test(slug)) throw new Error(`task-init: --slug must match /^[a-z0-9-]+$/ (got '${slug}')`);
+  const identity = projectIdentity(repoRootValue);
+  const root = stateRoot(stateRootValue);
+  const stamp = now().slice(0, 19).replace(/[-:T]/g, "");
+  const taskId = `${stamp.slice(0, 8)}-${stamp.slice(8, 14)}-${slug}`;
+  return join(root, "projects", identity.projectId, "tasks", taskId, "task.json");
+}
+
+export function taskInit(value: string, patch: JsonObject, actor = "cli", stateRootValue?: string, repoRootValue = process.cwd(), adoptCurrentDiff = false, emitOutput = true, runtimeSeed: JsonObject = {}, contextPaths: string[] = [], confirmation?: IntentConfirmation, ignorePreexisting = false, slug = "", taskMdSource = ""): number {
+  let path: string;
+  try {
+    path = slug ? resolveSlugTaskPath(slug, repoRootValue, stateRootValue) : taskPath(value);
+  } catch (error) {
+    if (emitOutput) output({ valid: false, errors: [String((error as Error).message || error)] });
+    return 1;
+  }
   return withFileLock(`${path}.lock`, () => {
     if (existsSync(path)) { if (emitOutput) output({ valid: false, errors: [`task state already exists: ${path}`] }); return 1; }
     try {
@@ -108,6 +125,12 @@ export function taskInit(value: string, patch: JsonObject, actor = "cli", stateR
       const disallowed = Object.keys(patch).filter((key) => !TASK_INIT_WRITABLE_FIELDS.has(key));
       if (disallowed.length) throw new Error(`task-init: field(s) are not writable via task-init: ${disallowed.join(", ")} (identity/evidence/intent_approval/lifecycle are runtime-managed)`);
       assertProjectDocsUpdateOnly(patch, "task-init");
+      if (taskMdSource) {
+        const source = resolve(taskMdSource);
+        if (!existsSync(source)) throw new Error(`task-init: --task-md source does not exist: ${taskMdSource}`);
+        mkdirSync(dirname(path), { recursive: true });
+        copyFileSync(source, join(dirname(path), "task.md"));
+      }
       // Task identity always comes from the real repository being worked in (repoRootValue), never
       // from the task directory itself — that directory normally lives in the state root, not the
       // repo, so hashing it would produce a project_id/worktree_id no gate or lease could match.
@@ -121,14 +144,15 @@ export function taskInit(value: string, patch: JsonObject, actor = "cli", stateR
       // by task.json path, so it actually serializes against a concurrent task in a different
       // task.json (the outer `${path}.lock` above only serializes against itself).
       const createTask = (): JsonObject => {
-        const baseCommit = codeChange ? activateCodeTask("task-init", taskId, root, identity, repoRootValue, adoptCurrentDiff, path) : undefined;
+        const activation = codeChange ? activateCodeTask("task-init", taskId, root, identity, repoRootValue, adoptCurrentDiff, path, ignorePreexisting) : undefined;
         const stamp = now();
         const state: JsonObject = {
           schema_version: 7, id: taskId, project_id: identity.projectId, worktree_id: identity.worktreeId,
           code_change: false, managed_change: false, risk_flags: [], created_at: stamp, updated_at: stamp, state_revision: 1, plan_revision: 1,
           lifecycle: { status: "in_progress", transitions: [{ at: stamp, action: "create", from: "new", to: "in_progress", actor }] },
           evidence: [], waivers: [],
-          ...(baseCommit ? { base_commit: baseCommit } : {}),
+          ...(activation?.baseCommit ? { base_commit: activation.baseCommit } : {}),
+          ...(activation?.preexistingDirtyDigests ? { preexisting_dirty_digests: activation.preexistingDirtyDigests } : {}),
           ...patch,
           ...runtimeSeed
         };
@@ -175,7 +199,7 @@ function downgradeErrors(before: JsonObject, patch: JsonObject): string[] {
 
 const TASK_WRITABLE_FIELDS = new Set(["code_change", "managed_change", "task_type", "impact_scope", "impact_effect", "impact_confidence", "risk_flags", "workflow_facts", "workflow_request", "workflow_decision", "project_docs"]);
 const CLASSIFICATION_KEYS = new Set(["code_change", "managed_change", "task_type", "impact_scope", "impact_effect", "impact_confidence", "risk_flags", "workflow_facts", "workflow_request"]);
-export function taskWrite(value: string, patch: JsonObject, stateRootValue?: string, repoRootValue = process.cwd(), adoptCurrentDiff = false, reclassification?: { confirmedByUser: string; reason: string; actor: string }, emitOutput = true, allowProjectDocEvidence = false): number {
+export function taskWrite(value: string, patch: JsonObject, stateRootValue?: string, repoRootValue = process.cwd(), adoptCurrentDiff = false, reclassification?: { confirmedByUser: string; reason: string; actor: string }, emitOutput = true, allowProjectDocEvidence = false, ignorePreexisting = false): number {
   const path = taskPath(value);
   if (!existsSync(path)) { if (emitOutput) output({ valid: false, errors: [`task state is missing: ${path}`] }); return 1; }
   try {
@@ -199,7 +223,7 @@ export function taskWrite(value: string, patch: JsonObject, stateRootValue?: str
     // lease write lands, letting both end up "active" at once.
     let postPatchPlan: ReturnType<typeof compilePlanForTaskPath> | undefined;
     const applyWrite = (): JsonObject => {
-      const baseCommit = root && identity ? activateCodeTask("task-write", String(before.id || ""), root, identity, repoRootValue, adoptCurrentDiff, path) : undefined;
+      const activation = root && identity ? activateCodeTask("task-write", String(before.id || ""), root, identity, repoRootValue, adoptCurrentDiff, path, ignorePreexisting) : undefined;
       const state = mutateJsonState<JsonObject>(path, (current) => {
         // Checked against `current` (read inside this task's file lock), not the pre-lock `before`:
         // a stale writer racing another write must not be able to slip a downgrade past this check
@@ -238,7 +262,8 @@ export function taskWrite(value: string, patch: JsonObject, stateRootValue?: str
         // recorded, so a task-write --repo-root pointed at the real repo still self-corrects a task
         // created against the wrong one.
         if (identity) { current.project_id = identity.projectId; current.worktree_id = identity.worktreeId; }
-        if (baseCommit) current.base_commit = baseCommit;
+        if (activation?.baseCommit) current.base_commit = activation.baseCommit;
+        if (activation?.preexistingDirtyDigests) current.preexisting_dirty_digests = activation.preexistingDirtyDigests;
         attestIntentIfFrozen(current, path);
         // Same actor/at/reason/confirmed_by_user shape a waiver records, kept in the existing
         // workflow_decision prose so a downgrade cannot be performed without leaving a trace.

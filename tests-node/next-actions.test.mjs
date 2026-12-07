@@ -46,6 +46,17 @@ test("an invalid gate with no scripted gap still returns a next step", () => {
   assert.match(actions[0].why, /base_commit/);
 });
 
+test("multiple distinct acceptance commands and proofs batch into one combined evidence-run", () => {
+  const actions = nextActions(task, "/repo", gate([
+    { kind: "acceptance", id: "AC1", command: "go test ./pkg/a" },
+    { kind: "acceptance", id: "AC2", command: "go test ./pkg/b" },
+    { kind: "proof", id: "regression_validation.RV3", title: "run affected tests" }
+  ]));
+  const runs = actions.filter((action) => /agent-workflow evidence-run/.test(action.command));
+  assert.equal(runs.length, 1, JSON.stringify(runs));
+  assert.match(runs[0].command, /--requirement-id acceptance\.AC1,acceptance\.AC2,regression_validation\.RV3/);
+});
+
 test("a runtime step the classification cannot decide stays a proof and carries undecided_by", () => {
   const policy = JSON.parse(readFileSync("schemas/workflow-policy.json", "utf8"));
   const regression = policy.capabilities.find((capability) => capability.name === "regression_validation");
