@@ -549,6 +549,26 @@ test("existing extra skills share one version and conflicts or linked roots fail
   assert.ok(existsSync(join(shared, "local-skill", "SKILL.md")));
 });
 
+test("managed roots under a linked ancestor install, while a linked managed root is still refused", () => {
+  const root = fixtureTemp("agent-workflow-linked-ancestor-");
+  const real = join(root, "real"); mkdirSync(real);
+  const base = join(root, "linked");
+  symlinkSync(real, base, process.platform === "win32" ? "junction" : "dir");
+  const home = join(base, "home");
+  const run = () => spawnSync(process.execPath, ["dist/agent-workflow.mjs", "install", "--non-interactive", "--target-agent", "All", "--state-root", join(base, "state"), "--claude-target", join(base, "claude"), "--codex-target", join(base, "codex"), "--antigravity-target", join(base, "gemini")], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+  const installed = run();
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.ok(lstatSync(join(base, "claude", "skills", "workflow")).isSymbolicLink());
+  assert.ok(existsSync(join(home, ".agents", "AGENTS.md")));
+  const elsewhere = join(root, "elsewhere"); mkdirSync(elsewhere);
+  rmSync(join(home, ".agents", "skills"), { recursive: true });
+  symlinkSync(elsewhere, join(home, ".agents", "skills"), process.platform === "win32" ? "junction" : "dir");
+  const refused = run();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /shared skills root must be an ordinary directory/);
+  assert.deepEqual(readdirSync(elsewhere), []);
+});
+
 test("platform target relocation removes old managed links and keeps other platform records", () => {
   const root = fixtureTemp("agent-workflow-relocate-");
   const state = join(root, "state"); const oldCodex = join(root, "codex-a"); const newCodex = join(root, "codex-b");

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as outputStream } from "node:process";
 import { schemaErrors } from "./lifecycle/task-schema.js";
+import { linkedWithin } from "./path-guard.js";
 import { Frontmatter, Json, JsonObject, PRODUCT_VERSION, canonicalJson, frontmatterBody, now, output, parseFrontmatter, projectIdentity, readJson, sha256, stateRoot, writeAtomic, writeJson } from "./core.js";
 
 type Platform = "Claude" | "Codex" | "Antigravity";
@@ -109,12 +110,10 @@ function copyFile(source: string, destination: string, records: FileRecord[], ki
 function copyTree(source: string, destination: string, records: FileRecord[], kind: string, dryRun: boolean): void {
   for (const file of filesAt(source)) copyFile(file, join(destination, relative(source, file)), records, kind, dryRun);
 }
-function linkedAncestor(path: string): boolean {
-  for (let current = resolve(path); ; current = dirname(current)) {
-    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
-    if (dirname(current) === current) return false;
-  }
-}
+// The home directory, state root and every current or previous platform target this run manages; install()
+// sets them before any check, and each CLI run installs once, so no stale value carries over.
+let managedRoots: string[] = [];
+function linkedAncestor(path: string): boolean { return linkedWithin(path, managedRoots) !== undefined; }
 function pathKey(path: string): string { return process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path); }
 function rootIdentity(path: string): string {
   let parent = resolve(path); const suffix: string[] = [];
@@ -733,6 +732,8 @@ export function migrateState(root = stateRoot(), dryRun = false): JsonObject {
 }
 export async function install(options: InstallOptions): Promise<number> {
   const state = stateRoot(options.root); const runtime = join(state, "runtime"); const source = sourceRoot(); const managedPath = join(state, "managed-runtime.json"); const previous = existsSync(managedPath) ? readJson(managedPath) : {};
+  const previousTargetRoots = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? Object.values(previous.targets as JsonObject).filter((value): value is string => typeof value === "string") : [];
+  managedRoots = [home(), state, ...Object.values(roots(options)), ...previousTargetRoots];
   if (options.action === "Verify") return verify(options);
   if (options.action === "Uninstall") return uninstall(options);
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) {

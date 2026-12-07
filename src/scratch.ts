@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { linkedWithin } from "./path-guard.js";
 
 export type ScratchKind = "run" | "task" | "session";
 export type Scratch = { root: string; id: string; temp: string };
@@ -12,15 +13,10 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}
 
 function defaultRoot(): string { return resolve(process.env.AGENT_WORKFLOW_SCRATCH_ROOT || process.env.AGENT_WORKFLOW_STATE_ROOT || join(homedir(), ".agent-workflow")); }
 
-// Refuses a link anywhere from `path` up to and including the registry root, so a redirected registry
-// never leads deletion outside it; child links are unlinked by the cleaner itself. Ancestors above the
-// root belong to the system or the user who chose the root (macOS keeps temp under the `/var` link).
+// The registry root bounds the link check (see linkedWithin); child links are unlinked by the cleaner itself.
 function checkedDirectory(path: string, root: string): void {
-  const top = resolve(root);
-  for (let current = resolve(path); ; current = dirname(current)) {
-    if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error(`scratch root contains a link: ${current}`);
-    if (current === top || dirname(current) === current) break;
-  }
+  const link = linkedWithin(path, [root]);
+  if (link) throw new Error(`scratch root contains a link: ${link}`);
 }
 function directory(scope: Scratch): string {
   if (!ID.test(scope.id)) throw new Error("invalid scratch id");
