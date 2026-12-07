@@ -841,10 +841,10 @@ test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own
   const repaired = JSON.parse(readFileSync(hooksPath, "utf8"));
   const managed = Object.fromEntries(Object.entries(repaired).filter(([name]) => name.startsWith("agent-workflow-")));
   for (const definition of Object.values(managed)) {
-    assert.equal(definition.SessionStart, undefined, "Antigravity must not declare SessionStart");
     assert.equal(definition.SessionEnd, undefined, "Antigravity must not declare SessionEnd");
   }
-  assert.ok(repaired["agent-workflow-memory-context"].PreInvocation, "repair must install the PreInvocation memory hook");
+  assert.ok(repaired["agent-workflow-memory-context"].SessionStart, "repair must install the SessionStart memory hook");
+  assert.equal(repaired["agent-workflow-memory-context"].SessionStart[0].type, "command", "SessionStart handler must use the flat command shape");
   assert.match(JSON.stringify(repaired["user-own-hook"]), /user's own stop hook/);
 });
 
@@ -901,7 +901,7 @@ test("the installed entrypoint drops repo-only lines and points .agents links at
   assert.match(claudeEntry, /^@~\/\.agents\/AGENTS\.md$/m);
   assert.doesNotMatch(claudeEntry, /shared rule|repository rule|installed skill rule/);
   const geminiEntry = readFileSync(join(root, "gemini", "GEMINI.md"), "utf8");
-  assert.match(geminiEntry, /^@\.\.\/home\/\.agents\/AGENTS\.md$/m);
+  assert.match(geminiEntry, /^@\[AGENTS\.md\]\(\.\.\/home\/\.agents\/AGENTS\.md\)$/m);
   assert.doesNotMatch(geminiEntry, /shared rule|repository rule|installed skill rule/);
   {
     const entry = join(root, "home", ".agents", "AGENTS.md");
@@ -1038,8 +1038,8 @@ test("Antigravity hook command assembly outputs clean node on Windows and avoids
 
   const hooksPath = join(geminiTarget, "config", "hooks.json");
   const config = JSON.parse(readFileSync(hooksPath, "utf8"));
-  const memoryCmd = config["agent-workflow-memory-context"].PreInvocation[0].command;
-  const localeCmd = config["agent-workflow-locale-context"].PreInvocation[0].command;
+  const memoryCmd = config["agent-workflow-memory-context"].SessionStart[0].command;
+  const localeCmd = config["agent-workflow-locale-context"].SessionStart[0].command;
 
   assert.match(memoryCmd, /^node\s+"/, "memory-context hook must start with clean node invocation");
   assert.match(localeCmd, /^node\s+"/, "locale-context hook must start with clean node invocation");

@@ -49,11 +49,12 @@ test("locale-context injects the core rules once per session and the vocabulary 
   for (let call = 0; call < 2; call++) assertPolicy(context({}));
 });
 
-test("locale-context on Antigravity injects only on the first invocation", () => {
+test("locale-context on Antigravity injects systemMessage on SessionStart and skips later invocations", () => {
+  const sessionStart = JSON.parse(hookContext(installedRoot, "Antigravity", { hookEventName: "SessionStart" }).stdout);
+  assertPolicy(sessionStart.injectSteps[0].systemMessage.systemMessage);
   const first = JSON.parse(hookContext(installedRoot, "Antigravity", { invocationNum: 0 }).stdout);
-  assertPolicy(first.injectSteps[0].ephemeralMessage);
+  assertPolicy(first.injectSteps[0].systemMessage.systemMessage);
   assert.deepEqual(JSON.parse(hookContext(installedRoot, "Antigravity", { invocationNum: 2 }).stdout), { injectSteps: [] });
-  assert.deepEqual(JSON.parse(hookContext(installedRoot, "Antigravity", {}).stdout), { injectSteps: [] });
 });
 
 test("there is no after-reply lint: the retired locale-lint hook command is rejected", () => {

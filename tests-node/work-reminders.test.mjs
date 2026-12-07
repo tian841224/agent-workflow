@@ -52,15 +52,15 @@ test("AC1 no unfinished task means no reminder", () => {
   assert.equal(box.hook("task-reminder", "Codex", { session_id: "quiet", cwd: box.cwd }), undefined);
 });
 
-test("AC2 Antigravity reminds on the first PreInvocation only and always answers with injectSteps", () => {
+test("AC2 Antigravity reminds at SessionStart with systemMessage and always answers with injectSteps", () => {
   const box = sandbox(); const directory = box.openTask();
   const payload = { conversationId: "conversation-1", workspacePaths: [box.cwd] };
-  const first = box.hook("task-reminder", "Antigravity", { ...payload, invocationNum: 0 });
+  const first = box.hook("task-reminder", "Antigravity", { ...payload, hookEventName: "SessionStart" });
   assert.equal(first.injectSteps.length, 1);
-  assert.ok(first.injectSteps[0].ephemeralMessage.includes(directory));
+  assert.ok(first.injectSteps[0].systemMessage.systemMessage.includes(directory));
   assert.deepEqual(box.hook("task-reminder", "Antigravity", { ...payload, invocationNum: 1 }), { injectSteps: [] });
   const quiet = sandbox();
-  assert.deepEqual(quiet.hook("task-reminder", "Antigravity", { conversationId: "conversation-2", workspacePaths: [quiet.cwd], invocationNum: 0 }), { injectSteps: [] });
+  assert.deepEqual(quiet.hook("task-reminder", "Antigravity", { conversationId: "conversation-2", workspacePaths: [quiet.cwd], hookEventName: "SessionStart" }), { injectSteps: [] });
 });
 
 test("AC3 Codex apply_patch edits count toward the edit reminder; documents and outside paths do not", () => {

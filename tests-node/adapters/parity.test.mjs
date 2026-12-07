@@ -80,18 +80,18 @@ test("required localization skill and the before-reply vocabulary are the locale
   assert.equal((JSON.stringify(codexHooks.UserPromptSubmit).match(/locale-context --platform Codex/g) || []).length, 1);
   // SessionStart exists only to record when a session began for cleanup, never to inject context.
   for (const hooks of [claudeHooks, codexHooks]) assert.doesNotMatch(JSON.stringify(hooks.SessionStart), /locale-context|memory-context/);
-  assert.equal((JSON.stringify(antigravityHooks["agent-workflow-locale-context"].PreInvocation).match(/locale-context --platform Antigravity/g) || []).length, 1);
+  assert.equal((JSON.stringify(antigravityHooks["agent-workflow-locale-context"].SessionStart).match(/locale-context --platform Antigravity/g) || []).length, 1);
 });
 
 test("the Antigravity adapter declares only lifecycle events the platform still supports", () => {
-  const allowed = new Set(["PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"]);
+  const allowed = new Set(["SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"]);
   const hooks = JSON.parse(readFileSync("adapters/antigravity/hooks.json", "utf8"));
   for (const [name, definition] of Object.entries(hooks)) {
     for (const event of Object.keys(definition)) assert.ok(allowed.has(event), `${name} declares '${event}', which Antigravity does not support`);
   }
-  // PreInvocation takes a handler directly; the matcher/hooks wrapper is a PreToolUse/PostToolUse shape.
-  for (const handler of hooks["agent-workflow-memory-context"].PreInvocation) {
-    assert.equal(handler.type, "command", "PreInvocation handlers are declared directly, not wrapped in matcher/hooks");
+  // SessionStart takes a handler directly; the matcher/hooks wrapper is a PreToolUse/PostToolUse shape.
+  for (const handler of hooks["agent-workflow-memory-context"].SessionStart) {
+    assert.equal(handler.type, "command", "SessionStart handlers are declared directly, not wrapped in matcher/hooks");
     assert.match(handler.command, /memory-context --platform Antigravity --state-root ".*" --auto/);
   }
 });
@@ -118,11 +118,13 @@ test("automatic memory context requires relevance and Antigravity still injects 
   assert.deepEqual(memory({ invocationNum: 0 }, "unrelated topic"), { injectSteps: [] }, "an unrelated query must inject nothing");
   const first = memory({ invocationNum: 0 }, "demo memory");
   assert.equal(first.injectSteps.length, 1, `relevant first invocation must inject: ${JSON.stringify(first)}`);
-  assert.match(first.injectSteps[0].ephemeralMessage, /demo-memory/);
-  // Every later invocation in the same conversation still has to answer, but must not re-scan and
-  // re-inject: PreInvocation fires per model invocation, not once per session.
+  assert.match(first.injectSteps[0].systemMessage.systemMessage, /demo-memory/);
+  // SessionStart omits invocationNum, so a payload without it also injects.
+  const sessionStart = memory({}, "demo memory");
+  assert.equal(sessionStart.injectSteps.length, 1, `SessionStart payload without invocationNum must inject: ${JSON.stringify(sessionStart)}`);
+  assert.match(sessionStart.injectSteps[0].systemMessage.systemMessage, /demo-memory/);
+  // Legacy PreInvocation payloads after invocation 0 still return empty injectSteps.
   assert.deepEqual(memory({ invocationNum: 3 }, "demo memory"), { injectSteps: [] });
-  assert.deepEqual(memory({}, "demo memory"), { injectSteps: [] });
 });
 
 test("Antigravity payload resolves workspacePaths when cwd is omitted", () => {
@@ -135,13 +137,12 @@ test("Antigravity payload resolves workspacePaths when cwd is omitted", () => {
   const runMemory = (payload, query = "demo memory") =>
     JSON.parse(run(["memory-context", "--platform", "Antigravity", "--state-root", state, "--auto", "--query", query], payload).stdout);
 
-  const withoutCwdInvocationZero = runMemory({
-    workspacePaths: [projectDir],
-    invocationNum: 0
+  const withoutCwdSessionStart = runMemory({
+    workspacePaths: [projectDir]
   });
-  assert.equal(withoutCwdInvocationZero.injectSteps.length, 1,
-    `Must inject when invocationNum is 0: ${JSON.stringify(withoutCwdInvocationZero)}`);
-  assert.match(withoutCwdInvocationZero.injectSteps[0].ephemeralMessage, /demo-memory/);
+  assert.equal(withoutCwdSessionStart.injectSteps.length, 1,
+    `Must inject on SessionStart payload without cwd: ${JSON.stringify(withoutCwdSessionStart)}`);
+  assert.match(withoutCwdSessionStart.injectSteps[0].systemMessage.systemMessage, /demo-memory/);
 
   const invocationOne = runMemory({
     workspacePaths: [projectDir],

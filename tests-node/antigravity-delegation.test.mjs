@@ -28,15 +28,20 @@ const managedLines = (entry) => {
   assert.ok(block, `${entry} has no managed block`);
   return block[1].split("\n").filter(Boolean);
 };
-// Antigravity resolves a reference against the rule file's directory, so the shared rules are named by a relative path.
-const sharedImport = (entry, canonical) => `@${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")}`;
+// Antigravity expands `@[label](path)` against the rule file's directory, so the shared rules are named by a relative path.
+const sharedImport = (entry, canonical) => `@[AGENTS.md](${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")})`;
+const importTarget = (line) => {
+  const match = line.match(/^@\[[^\]]+\]\(([^)]+)\)$/);
+  assert.ok(match, `${line} is not an Antigravity @[label](path) include`);
+  return match[1];
+};
 
 test("the Antigravity entrypoint references the canonical rules instead of carrying a copy", () => {
   const target = installed("entry");
   const lines = managedLines(target.entry);
   assert.deepEqual(lines, [sharedImport(target.entry, target.canonical)]);
   assert.doesNotMatch(readFileSync(target.entry, "utf8"), SHARED_RULE);
-  for (const line of lines) assert.ok(statSync(resolve(dirname(target.entry), line.slice(1))).isFile(), `${line} resolves to a file`);
+  for (const line of lines) assert.ok(statSync(resolve(dirname(target.entry), importTarget(line))).isFile(), `${line} resolves to a file`);
   assert.match(readFileSync(join(target.canonical, "AGENTS.md"), "utf8"), SHARED_RULE);
 });
 
@@ -71,6 +76,6 @@ test("moving the Antigravity target installs a resolvable reference in the new r
   const entry = join(moved, "GEMINI.md");
   const lines = managedLines(entry);
   assert.deepEqual(lines, [sharedImport(entry, target.canonical)]);
-  for (const line of lines) assert.ok(statSync(resolve(dirname(entry), line.slice(1))).isFile(), `${line} resolves to a file`);
+  for (const line of lines) assert.ok(statSync(resolve(dirname(entry), importTarget(line))).isFile(), `${line} resolves to a file`);
   assert.match(target.run("verify").stdout, /"valid":true/);
 });

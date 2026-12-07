@@ -17,11 +17,11 @@ covers:
 
 ## Entrypoints
 
-Claude／Codex 的 `UserPromptSubmit` 執行 `locale-context` 與 `memory-context`；Antigravity 的首次 `PreInvocation` 提供語言規則與記憶導航。`src/installer.ts` 的 `mergeHook` 將 templates 寫入平台設定。
+Claude／Codex 的 `UserPromptSubmit` 執行 `locale-context` 與 `memory-context`；Antigravity 的 `SessionStart` 提供語言規則與記憶導航（以 `systemMessage` 格式注入）。`src/installer.ts` 的 `mergeHook` 將 templates 寫入平台設定。
 
 Claude 的 `memory-context --auto` 在記憶檢視逾期時，於 `<agent-memory>` 區塊之外附上每週提示（提示記憶檢視，並列出達升級門檻的 review 起因），記下提示時間，所以最多每 7 天一次；Codex 與 Antigravity 目前沒有這則提示，手動的 `--query` 也不附。
 
-`task-reminder`：目前 worktree 有 `in_progress`、`paused` 或 `blocked` 的 task 時，每個 session 提醒一次（Claude／Codex 在 context 壓縮後重新提醒），列出 task 路徑與 `close-task`／`pause`／`supersede`。Claude／Codex 掛在 `UserPromptSubmit`；Antigravity 掛在 `PreInvocation`，只在 `invocationNum === 0` 提醒，其餘回覆空的 `injectSteps`。
+`task-reminder`：目前 worktree 有 `in_progress`、`paused` 或 `blocked` 的 task 時，每個 session 提醒一次（Claude／Codex 在 context 壓縮後重新提醒），列出 task 路徑與 `close-task`／`pause`／`supersede`。Claude／Codex 掛在 `UserPromptSubmit`；Antigravity 掛在 `SessionStart`，回傳 `injectSteps`（無未結案 task 時為空陣列）。
 
 `edit-reminder`：session 工作目錄內累計修改 5 個不同的非文件檔案（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc` 不算）、而且沒有未結案 task 時，提醒一次依 AGENTS.md 重新判斷 `managed_change`；context 壓縮後重新計數，達到門檻時再提醒。Claude 的 `PostToolUse` matcher 是 `Edit|Write|MultiEdit`，路徑取自 `tool_input.file_path`；Codex 的 matcher 是 `apply_patch|Edit|Write`，路徑取自 patch 的 `*** Add File:`／`*** Update File:`／`*** Delete File:`／`*** Move to:` 標頭，一次 patch 可計入多個檔案，改名時新舊路徑各算一個。Antigravity 沒有這個提醒。
 
@@ -62,10 +62,10 @@ Uninstall 也只移除 `claude_permissions.ask` 記錄的規則。Uninstall 以�
 - `session-start`／`session-cleanup` 一律 exit 0，失敗只寫進清理紀錄；Antigravity `Stop` 回覆 `{"decision":"stop"}`，不阻止停止。
 - Codex 的 `SessionEnd` 上限是 3 秒，因此執行路徑只處理當前 session 的暫存登記、紀錄與輕量的過期標記清理，省去程序查詢與共用暫存目錄掃描。
 - 用 `Start-Process`、`nohup` 脫離父程序的程式，以及 session 異常中止後遺留的程序，不在清理範圍。
-- `locale-context` 在 Claude／Codex 每次提交訊息都注入用詞清單（核心規則同一個 session 只在第一次與每次壓縮後注入）；Antigravity 在 `invocationNum === 0` 注入核心規則與用詞清單。
+- `locale-context` 在 Claude／Codex 每次提交訊息都注入用詞清單（核心規則同一個 session 只在第一次與每次壓縮後注入）；Antigravity 在 `SessionStart` 以 `systemMessage` 注入核心規則與用詞清單。
 - 平台放行或 agent intent attestation 不構成使用者 Git 授權；具體要求依 AGENTS.md。
 - `tests-node/adapters/parity.test.mjs` 檢查 templates 的跨平台契約；installer tests 檢查舊 guard 清除及使用者 hooks 保留。
 
 ## Unverified
 
-隔離 install／repair 測試不證明使用者本機設定已更新，也不證明既有 session 已重新載入 hooks。Claude 桌面版封存 session 或關閉 App 時是否觸發 `SessionEnd`，官方文件沒有記載，需看 `logs/session-cleanup.jsonl` 是否有紀錄；Codex 的 3 秒上限在 Windows 上是否足夠、Antigravity 的實際 hook 行為，也只能在實機確認。Codex 實際送出的 `apply_patch` `tool_input` 形狀、Antigravity `PreInvocation` payload 的 `workspacePaths`，以及兩個平台壓縮時是否觸發帶 `source: compact` 的 `SessionStart`，測試用的是依平台 schema 建構的 payload，未在實機確認。
+隔離 install／repair 測試不證明使用者本機設定已更新，也不證明既有 session 已重新載入 hooks。Claude 桌面版封存 session 或關閉 App 時是否觸發 `SessionEnd`，官方文件沒有記載，需看 `logs/session-cleanup.jsonl` 是否有紀錄；Codex 的 3 秒上限在 Windows 上是否足夠、Antigravity 的實際 hook 行為，也只能在實機確認。Codex 實際送出的 apply_patch tool_input 形狀、Antigravity `PreInvocation` payload 的 `workspacePaths`，以及兩個平台壓縮時是否觸發帶 `source: compact` 的 `SessionStart`，測試用的是依平台 schema 建構的 payload，未在實機確認。

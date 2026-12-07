@@ -862,8 +862,10 @@ export async function install(options: InstallOptions): Promise<number> {
   for (const platform of ["Claude", "Antigravity"] as const) {
     if (!selected.includes(platform)) continue;
     const entry = join(targetRoots[platform], platforms[platform].entrypoint);
-    // Claude expands the home directory; Antigravity resolves a reference against the rule file's own directory.
-    const shared = platform === "Claude" ? "@~/.agents/AGENTS.md" : `@${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")}`;
+    // Claude expands `@~/...`; Antigravity expands `@[label](path)` relative to the rule file's directory.
+    const shared = platform === "Claude"
+      ? "@~/.agents/AGENTS.md"
+      : `@[AGENTS.md](${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")})`;
     entryImports.set(entry, shared);
   }
   if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), destinations, records, options.dryRun, presentSkills, entryImports);

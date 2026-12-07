@@ -60,13 +60,13 @@ function context(event: string, text: string): Json {
 }
 
 // Unfinished work is easy to lose across prompts, so it is named once per session: on Claude and
-// Codex with the first submitted prompt (and again after compaction), on Antigravity with the
-// conversation's first PreInvocation.
-// Antigravity reads every PreInvocation answer, so it always gets an injectSteps array.
+// Codex with the first submitted prompt (and again after compaction), on Antigravity at SessionStart.
+// Antigravity expects an injectSteps array in every SessionStart/PreInvocation answer.
 export function runTaskReminder(payload: JsonObject, root: string, platform = "Claude"): void {
   const antigravity = platform.toLowerCase() === "antigravity";
-  const text = antigravity && hookInvocationNum(payload) !== 0 ? "" : taskReminderText(payload, root);
-  if (antigravity) output({ injectSteps: text ? [{ ephemeralMessage: text }] : [] });
+  const invocationNum = hookInvocationNum(payload);
+  const text = antigravity && invocationNum !== undefined && invocationNum !== 0 ? "" : taskReminderText(payload, root);
+  if (antigravity) output({ injectSteps: text ? [{ systemMessage: { systemMessage: text } }] : [] });
   else if (text) output(context("UserPromptSubmit", text));
 }
 

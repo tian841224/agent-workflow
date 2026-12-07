@@ -113,7 +113,7 @@ async function main(): Promise<void> {
     let payload: JsonObject = {};
     if (event || platform.toLowerCase() === "antigravity") { try { payload = stdinJson(); } catch { payload = {}; } }
     const invocationNum = platform.toLowerCase() === "antigravity" ? hookInvocationNum(payload) : undefined;
-    if (platform.toLowerCase() === "antigravity" && invocationNum !== 0) { process.stdout.write(`${JSON.stringify({ injectSteps: [] })}\n`); return; }
+    if (platform.toLowerCase() === "antigravity" && invocationNum !== undefined && invocationNum !== 0) { process.stdout.write(`${JSON.stringify({ injectSteps: [] })}\n`); return; }
     const sessionId = hookSessionId(payload);
     (await import("./knowledge.js")).memoryContext(
       platform,

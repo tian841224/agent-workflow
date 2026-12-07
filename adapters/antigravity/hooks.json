@@ -1,6 +1,6 @@
 {
   "agent-workflow-memory-context": {
-    "PreInvocation": [
+    "SessionStart": [
       {
         "type": "command",
         "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow.mjs\" memory-context --platform Antigravity --state-root \"{{STATE_ROOT}}\" --auto --event SessionStart",
@@ -25,7 +25,7 @@
     ]
   },
   "agent-workflow-task-reminder": {
-    "PreInvocation": [
+    "SessionStart": [
       {
         "type": "command",
         "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" task-reminder --platform Antigravity --state-root \"{{STATE_ROOT}}\"",
@@ -34,7 +34,7 @@
     ]
   },
   "agent-workflow-locale-context": {
-    "PreInvocation": [
+    "SessionStart": [
       {
         "type": "command",
         "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" locale-context --platform Antigravity --state-root \"{{STATE_ROOT}}\"",

@@ -24,7 +24,7 @@ covers:
 
 `install` 與 `repair` 共用 `src/installer.ts` 的安裝流程。入口檔由 repo 的 `AGENTS.md` 產生：帶 `<!-- repo-only -->` 的行與指向未安裝 skill 的 `<!-- skill:<name> -->` 行不寫入，`.agents/` 連結改寫成 `~/.agents/`，在任何專案都解析得到。`required: true` 的技能自動加入選取清單，不受 `--skills` 省略影響。Manifest 的 unmanaged_skills 清單列出留在 repo、但不在 catalog 也不安裝的技能，只在編輯本 repo 時讀取；已安裝過的同名技能另列進 retired_skills，repair 時移除。
 
-產生的內容只寫入 `~/.agents/AGENTS.md`，各平台入口檔不複製這份內文。Claude 的 `CLAUDE.md` 支援引入語法，managed 區塊只引入共用入口。Antigravity 的 `GEMINI.md` 同樣只引用共用入口。Antigravity 以規則檔所在位置解析 `@` 檔名，所以共用入口採 installer 依 `GEMINI.md` 所在目錄算出的相對路徑。
+產生的內容只寫入 `~/.agents/AGENTS.md`，各平台入口檔不複製這份內文。Claude 的 `CLAUDE.md` 支援 `@~/...` 引入語法，managed 區塊只引入共用入口。Antigravity 的 `GEMINI.md` 支援 `@[label](path)` 引入語法並以規則檔所在位置解析相對路徑，所以共用入口採 installer 依 `GEMINI.md` 所在目錄算出的相對路徑（例如 `@[AGENTS.md](../.agents/AGENTS.md)`）。
 
 平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬派工指示，角色、模型與 effort 由平台原生能力決定。
 

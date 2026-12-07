@@ -41,10 +41,10 @@ export function runLocaleContext(payload: JsonObject, root: string, platform = "
   const policy = readLocalePolicy(root);
   const antigravity = platform.toLowerCase() === "antigravity";
   const invocationNum = hookInvocationNum(payload);
-  // Antigravity fires PreInvocation on every model invocation, not once per session.
-  if (antigravity && invocationNum !== 0) { output({ injectSteps: [] }); return; }
+  // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
+  if (antigravity && invocationNum !== undefined && invocationNum !== 0) { output({ injectSteps: [] }); return; }
   if (!policy || !policy.terms.length) { if (antigravity) output({ injectSteps: [] }); return; }
   const context = localeContext(policy, antigravity || firstInjectionOfSession(hookSessionId(payload)));
-  if (antigravity) output({ injectSteps: [{ ephemeralMessage: context }] });
+  if (antigravity) output({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
   else output({ hookSpecificOutput: { hookEventName: typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit", additionalContext: context } });
 }

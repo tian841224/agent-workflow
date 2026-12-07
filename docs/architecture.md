@@ -125,11 +125,11 @@ Session 清理 hook 與 context 注入分開：Claude／Codex 的 `SessionStart`
 
 三平台共用同一組 context hook 功能：輸出前注入的 localization-tw skill 規則，以及依任務自動篩選的 memory hook。
 
-localization-tw skill 的核心規則（`locale.md` 的 Core rules）與用詞清單由 `locale-context` 注入，來源是安裝時由 vocabulary.md 產生的 policy：Claude／Codex 的每次 `UserPromptSubmit` 都注入用詞清單，核心規則同一個 session 只在第一次與每次壓縮後注入（以 `os.tmpdir()` 的 session 標記判斷，壓縮時由 `session-start` 移除標記；payload 沒有 session id 時每次都注入）；Antigravity 在首次 `PreInvocation` 注入兩者。
+localization-tw skill 的核心規則（`locale.md` 的 Core rules）與用詞清單由 `locale-context` 注入，來源是安裝時由 vocabulary.md 產生的 policy：Claude／Codex 的每次 `UserPromptSubmit` 都注入用詞清單，核心規則同一個 session 只在第一次與每次壓縮後注入（以 `os.tmpdir()` 的 session 標記判斷，壓縮時由 `session-start` 移除標記；payload 沒有 session id 時每次都注入）；Antigravity 在 `SessionStart` 以 `systemMessage` 注入兩者。
 
 注入內容緊接在要寫的回覆之前，讓 agent 在輸出前先讀過 skill 再寫，而不是另外多一次工具往返去載入整個 skill；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者，事後更正只會重複內容。用詞清單每一輪都進 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）。
 
-Claude／Codex 在 `UserPromptSubmit` 觸發；Antigravity 沒有等價的 prompt-submit lifecycle，在首次 `PreInvocation` 提供 skill 規則與主題導航。
+Claude／Codex 在 `UserPromptSubmit` 觸發；Antigravity 沒有等價的 prompt-submit lifecycle，在 `SessionStart` 提供 skill 規則與主題導航。
 
 平台權限由平台管理；agent 行為規則不是 shell sandbox，也不提供密碼學的使用者授權證明。task runtime 的 schema、鎖、evidence freshness 與 reviewer gate 的 authority 不受 hook 影響。安裝與舊 managed hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
 
@@ -172,7 +172,7 @@ managed state 記錄 package version、runtime hash、Node 路徑、platform tar
 
 ## Memory 的有界選取
 
-`~/.agent-workflow` 是跨平台共用的可寫 curated store；安裝時把同一個絕對 state root 寫入三平台 hooks。自動路徑（Claude／Codex 的 `UserPromptSubmit`、Antigravity 首次 `PreInvocation` 的主題導航）只掃共用記憶（排除已標記為被取代，或綁定的來源檔內容已改變的項目），有 6 筆／800 字元上限與專案隔離；prompt 只作資料，不放進 shell。
+`~/.agent-workflow` 是跨平台共用的可寫 curated store；安裝時把同一個絕對 state root 寫入三平台 hooks。自動路徑（Claude／Codex 的 `UserPromptSubmit`、Antigravity `SessionStart` 的主題導航）只掃共用記憶（排除已標記為被取代，或綁定的來源檔內容已改變的項目），有 6 筆／800 字元上限與專案隔離；prompt 只作資料，不放進 shell。
 
 同一 session 已注入的紀錄以 `os.tmpdir()` 的暫存標記跳過，不重複注入；壓縮後標記重設，相符的紀錄重新注入。平台原生記憶由各平台自己載入，自動路徑不注入；只有 explicit query 才額外唯讀掃描三個平台的原生記憶，作為線索。何時明確查詢、query 語意與寫入規則以 [memory.md](../.agents/skills/workflow/memory.md) 為準；詞彙匹配不宣稱語意搜尋，也沒有 persistent index。
 
