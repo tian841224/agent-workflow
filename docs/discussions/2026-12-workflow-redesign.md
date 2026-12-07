@@ -175,6 +175,37 @@
 - **架構與流程收斂**：收緊「小修改略過 review」為僅限「純非邏輯變更」；碰到資安邊界時改由主 agent 直接平行派出 `code-reviewer` 與 `security-reviewer`；同目錄局部重構允許與功能合併走一次 review；非小修改一律寫入輕量開發紀錄防止 context 壓縮遺失規格；記憶注入改為兩層（極短全文＋極簡索引，1,500 字內）；testing 核心鐵律常駐 `AGENTS.md`、省去獨立注入 hook。
 - **實證確認三項待確認事項**：Antigravity 的 `Stop` hook 確認可擋下（須檢查 `terminationReason === "NO_TOOL_CALL"`）；Gemini／Antigravity 原生記憶改讀既有原生位置且不再掃描 `brain/`；`scratch` 僅保留單次指令逾時與獨立 `TEMP` 的 `run` 模式 supervisor。
 
+### 4.9 第五輪檢視：對照程式碼的可行性修正
+
+對照兩份文件（本紀錄與 [v8 開發計畫](../plans/2026-12-workflow-v8-plan.md)）與實際程式碼，找出會讓強制點失效、無法照計畫實作，或兩份文件互相矛盾的地方。使用者決定全部依建議調整，結果已反映在第 5、6、8、9 節與開發計畫。
+
+**會讓強制點失效或無法實作**
+
+- **CLI 找不到 session 狀態**：狀態原本存在 `sessions/<session_id>.json`，但 session id 只出現在 hook 的 payload 裡（`src/core.ts`），agent 透過 shell 呼叫的 `check-run`、`review-mark`、`pause` 拿不到。改成以工作樹為單位存放狀態。
+- **跨 session 會繞過強制點**：`session-start` 每次重建基準，前一個 session 暫停或中斷時留下的修改，會被新 session 當成基準，不必檢查與 review 就能放行。改成有未通過的變更時沿用舊基準。
+- **HEAD 移動時的比對沒有定義**：使用者 commit、切換分支或 pull 之後，相對基準的差異會包含別人的 commit。改成以新 HEAD 重建基準，下一次結束時提示一次仍未通過的變更。
+
+**兩份文件矛盾或特定情況才出錯**
+
+- 文件格式檢查排在文件同步之前，指紋又不含文件，之後把文件改壞仍會放行：改由 `stop-check` 自動檢查。
+- 「沒有可執行檢查時記錄理由」沒有對應指令：新增 `check-run --none --reason`。
+- `pause` 由程式過濾理由，與分界線矛盾：程式只記錄，理由合不合理由規則與使用者判斷。
+- 開發紀錄是自由格式，hook 卻要依狀態列出：規定最小的 frontmatter（`title`、`status`）。
+- `code-reviewer`、`security-reviewer` 寫成具名 agent，但安裝器不產生原生 agent 定義：明定為派工指示裡的角色。
+- 刪除 `build:scratch` 會讓 `scripts/run-tests.mjs` 無法執行：階段 3 一併改寫。
+- 階段 2 刪除舊 skill、替換本 repo 的 `AGENTS.md`，會讓在本 repo 工作的 agent 讀到指向不存在 skill 的規則；階段 2 也沒要求 CI 通過：舊 skill 的刪除與 `AGENTS.md` 的替換移到階段 3，階段 2 同步改寫內容測試。
+- Codex 在 8.0 的狀態沒有定義：明定為「有規則、沒有強制點」，安裝與 `verify` 時顯示。
+- 「通用個人偏好一律納入」沒有判斷依據：依記憶的來源範圍判斷，並排除安裝器寫入的區塊。
+- 快照只存雜湊，改到開發前已髒的檔案時，算不出相對基準的差異：替這類檔案另存內容副本。
+- 本 repo 的 `.gitignore` 有 `docs/*`，新的 decision、flow、conventions 文件會被忽略：階段 4 移除這條規則。
+
+**更精確或更輕**
+
+- 記憶上限從範圍改成單一數字，並以字元計。
+- 「skill 目錄內的參考文件」定義為上層目錄含有 `SKILL.md` 的 `.md`；`.vscode/` 改稱「編輯器的工作區設定」，與「以檔案類型判斷」一致。
+- pre-commit 統一寫成「尚未實作」。
+- 原本建議把 `review-mark`、`pause` 與「沒有可執行檢查的理由」合成一個指令。第四輪後 `review-mark` 已有明確的「準備／記錄 review」語意（`--prepare`），硬把暫停併進去反而不好理解，所以不合併：沒有檢查的理由歸到 `check-run --none`，`pause` 維持獨立。
+
 ---
 
 ## 5. 目前決定
@@ -335,7 +366,7 @@
 
 **review 指示的必要內容（搭配 `review-mark --prepare` 自動組裝）**
 
-reviewer 是 subagent，看不到對話。主 agent 派工前先執行 `review-mark --prepare`（唯讀），由程式從 session 快照自動輸出客觀清單，避免長對話或壓縮後漏列檔案：
+reviewer 是 subagent，看不到對話。主 agent 派工前先執行 `review-mark --prepare`（唯讀），由程式從工作樹狀態的基準快照自動輸出客觀清單，避免長對話或壓縮後漏列檔案：
 
 - 本次變更檔案清單（第一輪為相對快照的全量變更；**第二輪起自動計算上一輪 review 後的 delta 檔案清單**）
 - 已通過的 `check-run` 指令與結果摘要
@@ -360,6 +391,8 @@ reviewer 是 subagent，看不到對話。主 agent 派工前先執行 `review-m
 
 **security review（平行派工）**：當本次變更碰到**外部輸入邊界（API／CLI／Webhook）、認證授權、SQL／檔案路徑／指令執行、金流或敏感資料**時，主 agent 在 review 階段**直接平行派出** `code-reviewer` 與專職的 `security-reviewer`（檢查認證授權、輸入信任邊界、秘密處理、指令注入、路徑邊界與權限繞過），兩者唯讀並行不增加等待時間。一般不涉資安邊界的內部邏輯變更，由 `code-reviewer` 附帶把關即可；若 `code-reviewer` 發現潛在資安邊界再補派。專案有 secret scanning、相依套件弱點檢查時，和測試一起執行。
 
+`code-reviewer` 與 `security-reviewer` 是**寫在派工指示裡的角色**，用一般的唯讀 subagent 執行，不是平台的具名 agent 定義。這與 `docs/architecture.md`「Installer 不產生原生 agent 定義」一致，也不需要替三個平台各維護一份 agent 設定。
+
 **回報與處理**
 
 - 每個 finding 標 P1～P3 等級，固定包含：位置、依據、影響、最小修正方向。等級定義與處理規則沿用 AGENTS.md。
@@ -381,7 +414,7 @@ reviewer 是 subagent，看不到對話。主 agent 派工前先執行 `review-m
 | 做法 | 決定 |
 |---|---|
 | 依 `covers` 找出相關文件（Lookup） | 保留 |
-| 文件格式檢查（Check） | 保留，有改到文件時和測試一起執行 |
+| 文件格式檢查（Check） | 保留，由 `stop-check` 對本次改過的文件自動執行（見 5.10） |
 | 文件內容是否仍正確 | agent 在 review 前更新，reviewer 核對 |
 | 缺了哪些文件 | reviewer 檢查（見 5.7） |
 | `updated`／`unchanged`／`not_warranted` 宣告與 gate | 刪除 |
@@ -417,11 +450,23 @@ reviewer 是 subagent，看不到對話。主 agent 派工前先執行 `review-m
 
 **「改過程式」的判斷**
 
-- session 開始時，hook 自動存一份工作樹快照 JSON（`{ head_sha, file_digests: Record<path, sha256> }`，同時涵蓋已追蹤異動與未追蹤檔案；不用 `git stash create`，避免漏記未追蹤檔案與懸空 commit 被 GC 回收）。不會改動工作樹，agent 也不需要做任何事。
-- **每次符合條件 A（開發完畢）放行時，自動把當前狀態推進為下一輪的新基準快照**，避免同一 session 尚未 commit 時，後續純問答或只改 `.md` 文件的回合被上一輪的程式 diff 誤擋。
+**狀態以工作樹為單位**
+
+- 基準快照、檢查紀錄、review 紀錄與暫停紀錄存在 `~/.agent-workflow/worktrees/<工作樹路徑雜湊>.json`，不以 session 為單位。`check-run`、`review-mark`、`pause` 是 agent 透過 shell 呼叫的 CLI，拿不到 hook payload 裡的 session id，只能依目前工作樹找到狀態。這也符合「同一個工作樹同一時間只有一個 agent」的使用習慣（5.7）。
+
+**基準快照**
+
+- 快照格式是 JSON（`{ head_sha, file_digests: Record<path, sha256> }`），同時涵蓋已追蹤異動與未追蹤檔案；不用 `git stash create`，避免漏記未追蹤檔案與懸空 commit 被 GC 回收。不會改動工作樹，agent 也不需要做任何事。
+- **建立快照時已經有未提交修改的檔案（含未追蹤檔案），另存一份內容副本**。只有這類檔案需要，數量少。agent 之後若改到這些檔案，才算得出相對基準的內容差異，review 不會把使用者原有的修改一起審。
+- **基準只在條件 A（開發完畢）放行時推進**，避免同一 session 尚未 commit 時，後續純問答或只改 `.md` 文件的回合被上一輪的程式 diff 誤擋。
+- **新 session 不會重設未通過的基準**：session 開始時（包含 `--resume` 與 context 壓縮後重新觸發的 SessionStart），如果這個工作樹的狀態中還有未通過條件 A 的程式變更，就沿用舊基準，並提示 agent 先讀開發紀錄、補齊檢查與 review。否則前一個 session 暫停或中斷時留下的修改，會被新 session 當成基準，不必檢查與 review 就能放行。工作樹沒有未通過的變更時，才以目前狀態建立新基準。
+- **HEAD 移動時以新 HEAD 重建基準**：使用者 commit、切換分支或 pull 之後，HEAD 改變。這些操作都需要使用者授權，所以視為使用者的操作，以新 HEAD 和目前工作樹重建基準，不要求替別人的 commit 跑檢查與 review。重建當下若仍有未通過條件 A 的變更，下一次結束時提示一次。
 - 「改過什麼」與程式碼指紋都以目前基準快照計算。因此用 shell 修改的檔案也算得到，開發前就存在的未提交修改（含未追蹤檔案）也不會被算進本次。
-- **以檔案類型判斷是否為「程式」，不以路徑判斷，也不需要專案設定檔**。純文件（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`）、純版控與編輯器設定（`.gitignore`、`.gitattributes`、`.editorconfig`、`.vscode/` 等）及靜態圖片資產除外，其餘檔案與行為設定檔（`.json`、`.yaml`、`.toml` 等）都算程式。
-- **會改變 agent 行為的 markdown**（`AGENTS.md`、`CLAUDE.md`、`SKILL.md` 與 skill 目錄內的參考文件）歸為「agent 指令」類型，**視同程式**，修改時觸發結束 hook（本 repo 可搭配 `contract-lint` 與 `tests-node` 檢查）。
+
+**哪些檔案算程式**
+
+- **以檔案類型判斷是否為「程式」，不以路徑判斷，也不需要專案設定檔**。純文件（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`）、版控與編輯器設定檔（`.gitignore`、`.gitattributes`、`.editorconfig`、編輯器的工作區設定）及靜態圖片資產除外，其餘檔案與行為設定檔（`.json`、`.yaml`、`.toml` 等）都算程式。
+- **會改變 agent 行為的 markdown** 歸為「agent 指令」類型，**視同程式**，修改時觸發結束 hook（本 repo 可搭配 `contract-lint` 與 `tests-node` 檢查）。判斷規則：檔名是 `AGENTS.md`、`CLAUDE.md`、`SKILL.md`，或上層目錄含有 `SKILL.md` 的 `.md`（skill 的參考文件）。
 
 **放行條件**
 
@@ -429,7 +474,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 | 放行條件 | 內容 |
 |---|---|
-| A. 開發完畢 | 以目前的程式碼指紋，**至少有 1 筆**檢查指令通過紀錄（專案無任何可執行檢查時須記錄理由），且跑過的每個檢查指令最近一次都通過；而且有 review 紀錄，或（僅限純非邏輯變更）已記錄略過 review 的理由 |
+| A. 開發完畢 | 以目前的程式碼指紋，**至少有 1 筆**檢查指令通過紀錄（專案無任何可執行檢查時，以 `check-run --none --reason` 記錄理由），且跑過的每個檢查指令最近一次都通過；本次改過的文件通過格式檢查；而且有 review 紀錄，或（僅限純非邏輯變更）已記錄略過 review 的理由 |
 | B. 明確宣告暫停 | 記錄暫停的原因，例如開發中途發現規格缺口要問使用者，或卡在缺少的環境 |
 
 都不符合時擋下，列出缺少的項目與精確的一行補救指令。
@@ -445,11 +490,12 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 - 跑哪些檢查由 agent 判斷；執行與結果由程式記錄。跑了哪些指令會列進 review 的指示，由 reviewer 判斷是否足夠。
 - 檢查指令的指紋只算程式路徑，修改文件不會讓測試結果失效；review 的指紋涵蓋程式與文件。
+- **文件格式檢查由 stop-check 自己執行**：對本次改過的文件跑 `project-doc Check`，不交給 agent 透過 `check-run` 執行。否則流程是「檢查 → 文件同步」，檢查指紋又不含文件，之後把文件改壞仍會放行。這是機械工作，agent 不需要另外操作。
 - review 之後又修改時，指紋不同，hook 會要求把差異送 reviewer。這也解決了「context 壓縮後忘記 review 之後還改過東西」的問題。
 
 **暫停的四個補強**
 
-1. 規定哪些不算暫停：「詢問是否要跑測試或 review」「回報已完成」都不是合法的暫停理由。
+1. 規定哪些不算暫停：「詢問是否要跑測試或 review」「回報已完成」都不是合法的暫停理由。這是寫在 `AGENTS.md` 的規則，**`pause` 指令不以程式過濾理由**：理由是否合理屬於判斷，用關鍵字比對換個說法就能繞過，也可能誤擋合理的暫停。程式只負責記錄理由與「用過即失效」，理由由使用者在結束回報中看到。
 2. 暫停只對下一次結束有效，用過就失效。
 3. 暫停理由一定要寫在給使用者的訊息裡（結束回報第 5 項）。
 4. `AGENTS.md` 明寫「改過程式後若需停下來詢問使用者，先執行暫停紀錄指令再回覆」，且被 hook 擋下時直接提示該指令，減少中途詢問多燒一輪的摩擦。
@@ -460,15 +506,16 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 - **Claude Code**：結束 hook 確定可以擋下。
 - **Antigravity**：已查證官方 `hooks.md`，`Stop` hook 可透過 exit `0` 與 stdout `{"decision": "continue", "reason": "..."}` 擋下並要求繼續。實作時**必須檢查 `terminationReason === "NO_TOOL_CALL"`** 才攔截（避免在 `USER_CANCELED`、`ERROR`、`MAX_TOKEN_BUDGET_EXCEEDED` 時卡死），並留意其預設 30 秒逾時與非 0 exit code 會 fail open。
-- **Codex**：仍待驗證 Stop 事件能否擋下。擋不下的平台，後續再補 **git pre-commit hook** 作為備援。
+- **Codex**：仍待驗證 Stop 事件能否擋下。擋不下的平台，後續再補 **git pre-commit hook** 作為備援（尚未實作）。**8.0 中 Codex 的狀態是「有 v8 規則、沒有程式強制點」**；安裝與 `verify` 時明確顯示這個平台未啟用強制點，避免使用者以為三個平台的保證相同。
 - 提交時由 CI 檢查是唯一能百分之百保證的方式，列為之後可以再加的項目。
 
 ### 5.11 開發紀錄（取代 runtime 管理的 task）
 
 - 小修改不建立任何紀錄。
 - **非小修改一律在規格確認後建立輕量開發紀錄**（不只限跨 session），避免單一 session 內觸發 context 自動壓縮時遺失原始需求原文與確認過的具體例子。
-- 開發紀錄是一份 agent 自由撰寫的 markdown，不由 runtime 管理、不進 gate，內容包含：原始需求原文、Goal 與 Scope（含具體例子、假設、非目標）、設計（需要時）、進度、review 摘要與 anchors、狀態。
-- **存放位置：共用目錄** `~/.agent-workflow/projects/<專案>/records/`，不進專案 repo，三個平台都讀得到（`~/.agent-workflow/` state root 保留供 runtime、session 狀態與開發紀錄使用）。
+- 開發紀錄是一份 agent 自由撰寫的 markdown，不由 runtime 管理、不進 gate，內容包含：原始需求原文、Goal 與 Scope（含具體例子、假設、非目標）、設計（需要時）、進度、review 摘要與 anchors。
+- 唯一的固定格式是開頭的 frontmatter：`title` 與 `status`（`in_progress` 或 `done`）。`session-start` 依這兩個欄位列出進行中的紀錄，其餘內容維持自由撰寫。
+- **存放位置：共用目錄** `~/.agent-workflow/projects/<專案>/records/`，不進專案 repo，三個平台都讀得到（`~/.agent-workflow/` state root 保留供 runtime、工作樹狀態與開發紀錄使用）。
 - **確保 workflow 讀得到與建得出來**：session 開始時，`session-start` hook 自動印出**本專案的開發紀錄目錄路徑**（`~/.agent-workflow/projects/<project_id>/records/`）以及目前進行中的開發紀錄列表（標題與路徑），agent 不需另跑 `project-resolver` 即可新建或續寫。這是機械工作，不靠 agent 記得去找。
 - 不另外維護 `templates/task.md`（連同 `templates/` 一併刪除），開發紀錄的建議區塊直接寫在 `workflow`／規格 skill 內。
 - **決策紀錄放在專案目錄**：開發途中影響後續開發的決定，寫進專案的 `docs/decisions/`（decision 文件），不寫在開發紀錄裡。開發紀錄只保留指向決策文件的連結。
@@ -477,7 +524,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 **刪除**
 
-- `~/.agent-workflow` 內的共用記憶子系統（`knowledge`、`learning`、`memory` 目錄與相關指令：`learn` 的寫入、`knowledge`、`skill-draft`、`memory-review`、`review-cause`），以及每週記憶檢視。`~/.agent-workflow/` state root 本身保留給 runtime、session 快照／紀錄與開發紀錄使用。
+- `~/.agent-workflow` 內的共用記憶子系統（`knowledge`、`learning`、`memory` 目錄與相關指令：`learn` 的寫入、`knowledge`、`skill-draft`、`memory-review`、`review-cause`），以及每週記憶檢視。`~/.agent-workflow/` state root 本身保留給 runtime、工作樹狀態與開發紀錄使用。
 - 依修改路徑找相關記憶，以及依路徑找出改過同一批檔案的過往任務。與路徑相關的知識由文件的 Lookup 處理。
 
 **寫入**
@@ -490,9 +537,11 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 - 保留 `src/native-memory.ts` 讀取三個平台原生記憶的能力。Gemini／Antigravity 端改讀既有原生位置：`~/.gemini/antigravity/knowledge`（若存在）與 `~/.gemini/GEMINI.md`（僅擷取 `## Gemini Added Memories` 區塊），不再掃描 `~/.gemini/antigravity/brain`（該目錄存放單次對話的 artifacts、`scratch/` 與 `.system_generated/` 工具輸出暫存）。
 - 注入來源是**其他平台**的原生記憶；自己平台的記憶由平台原生載入，不重複注入。
-- 改採**「極短全文＋極簡索引」兩層結構**，總注入量壓在 **1,500 字以內**（排除通用高頻停用詞，如 `test`、`fix`、`error`、`檔案`、`修改`）：
-  - **層 1（帶全文，最多 3～5 筆／約 1,000～1,200 字）**：通用個人偏好（一律納入）＋ 命中目前專案與訊息關鍵字的記憶。排序採**相關度優先，同分或相近時以最新更新時間勝出**，兼顧長期重要記憶與近期脈絡。
-  - **層 2（純標題索引，最多 10 筆／約 300 字）**：其餘命中或最近更新的記憶，每筆只印一行「`[日期] 標題（路徑）`」，agent 看到有需要再用主動查詢讀全文。
+- 改採**「極短全文＋極簡索引」兩層結構**，總注入量上限 **1,500 字元**（排除通用高頻停用詞，如 `test`、`fix`、`error`、`檔案`、`修改`）。上限一律以字元計，中英文相同：
+  - **層 1（帶全文，最多 5 筆、1,200 字元）**：通用個人偏好（一律納入）＋ 命中目前專案與訊息關鍵字的記憶。排序採**相關度優先，同分時以最新更新時間勝出**，兼顧長期重要記憶與近期脈絡。
+  - **層 2（純標題索引，最多 10 筆、300 字元）**：其餘命中或最近更新的記憶，每筆只印一行「`[日期] 標題（路徑）`」，agent 看到有需要再用主動查詢讀全文。
+- **「通用」與「專案」依記憶的來源範圍判斷**：原生記憶沒有種類標記，所以使用者層級的記憶來源（例如 `~/.gemini/GEMINI.md` 的 `## Gemini Added Memories`）算通用，綁定專案的記憶來源（例如 `~/.claude/projects/<slug>/memory`）算專案。
+- **排除安裝器寫入的區塊**：各平台入口檔中由安裝器管理的區塊（v8 workflow 規則本身）不當成記憶注入，避免把同一份規則重複注入。
   - 只看目前專案的記憶與跨專案的通用記憶；同一 session 已帶出全文的不重複帶出。
 - Antigravity 沒有提交訊息的事件，在 session 開始時以相同兩層上限注入通用偏好與目前專案的記憶。
 - 保留**主動查詢**：自動注入沒帶出全文、但 agent 看到索引或認為需要時，可以明確查詢。
@@ -503,9 +552,9 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | Hook | 時機 | 決定 |
 |---|---|---|
 | 語言用詞注入（`locale-context`） | 每次提交訊息 | 保留（核心規則常駐 `AGENTS.md`，不再於 session 開始重複注入） |
-| 記憶注入（`memory-context`） | 每次提交訊息（Antigravity 為 session 開始） | 保留，來源改為其他平台的原生記憶，採兩層（極短全文＋極簡索引，1,500 字內） |
-| session 起點（`session-start`） | session 開始 | 保留，新增 JSON 工作樹快照，並印出本專案的開發紀錄目錄路徑與進行中列表 |
-| 結束 hook（`stop-check`） | agent 結束工作 | 新增，唯一的程式強制點（放行時推進基準快照；Antigravity 僅於 `NO_TOOL_CALL` 時攔截） |
+| 記憶注入（`memory-context`） | 每次提交訊息（Antigravity 為 session 開始） | 保留，來源改為其他平台的原生記憶，採兩層（極短全文＋極簡索引，總量 1,500 字元） |
+| session 起點（`session-start`） | session 開始 | 保留，建立或沿用工作樹狀態（有未通過的變更時沿用舊基準），並印出本專案的開發紀錄目錄路徑與進行中列表 |
+| 結束 hook（`stop-check`） | agent 結束工作 | 新增，唯一的程式強制點（自動檢查改過的文件格式；HEAD 移動時重建基準；放行時推進基準；Antigravity 僅於 `NO_TOOL_CALL` 時攔截） |
 | git pre-commit hook | 提交前 | 備援方案，待驗證 Codex 後決定是否需要 |
 | 編輯提醒（`edit-reminder`） | — | 刪除 |
 | 未結案 task 提醒（`task-reminder`） | — | 刪除 |
@@ -574,7 +623,11 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | Claude 的 `permissions.ask` | |
 | 精簡後的 contract-lint | |
 | 框架本身的測試（`tests-node`）與 CI，實作時大幅改寫 | |
-| git pre-commit 備援（待 Codex 驗證後決定） | |
+| 工作樹狀態 `~/.agent-workflow/worktrees/`（新增，取代以 session 為單位的狀態） | |
+
+**尚未實作**：git pre-commit 備援，待驗證 Codex 的結束 hook 後決定。
+
+`scripts/run-tests.mjs` 目前直接 import `dist/agent-workflow-scratch.mjs`。刪除 `build:scratch` 時要一併改寫，否則本 repo 自己的測試會無法執行。
 
 **Framework 變更政策**保留在 `docs/architecture.md`，只用於維護本 repo：修改 agents、skills、hooks 或 runtime 時，寫出 trigger、evidence、minimal_change、non_goals。
 
@@ -608,7 +661,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 |---|---|
 | 1. 無法保證結果正確 | 無法機械化。用規格確認、具體例子、假設清單，加上 reviewer 對照原始需求、檢查例子都有測試，以及結束時請使用者確認驗證缺口，及早抓到誤解 |
 | 2. 太複雜 | 拿掉 task runtime、分類、核准紀錄、證據機制、共用記憶庫；指令與 skill 大幅減少 |
-| 3. 太依賴 AI 遵守規則 | 結果類規則（檢查、review 紀錄）由結束 hook 強制，pre-commit 備援；判斷類規則寫成原則，由獨立 reviewer 檢查結果 |
+| 3. 太依賴 AI 遵守規則 | 結果類規則（檢查、review 紀錄、文件格式）由結束 hook 強制（Codex 在 8.0 尚無強制點，pre-commit 備援尚未實作）；判斷類規則寫成原則，由獨立 reviewer 檢查結果 |
 
 ---
 
@@ -662,6 +715,27 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 原專案殘留與入口串聯 | `session-start` 直接印出本專案開發紀錄目錄路徑並刪除 `project-resolver`；刪除 `templates/task.md`、`migrate-state`、對外 `scratch-run` 與 `build:scratch`、`scripts/weekly-memory-review.mjs`、`schemas/` 與 `ajv` 依賴（零 runtime 依賴）；8 個舊 skill 加入 `retired_skills`；`project-doc` 剝除 `--task-path` 與 `Remember`；明確劃分 `hook-entry.ts` 與 `cli.ts` 指令介面（見 5.15、5.16） |
 | 風險必讀、文件保鮮與自動 delta | 涉及金流／migration／權限／對外契約／不可逆操作時，於 `AGENTS.md` pointer 與 `review.md` 明確要求實作前與 review 前必讀 `workflow/risk-checklist.md`；`review-mark --prepare` 自動輸出全量／第二輪 delta 變更清單、已跑檢查摘要、只讀文件 `Lookup` 提醒（命中文件與未涵蓋路徑）與風險清單路徑；`stop-check` 同步附帶只讀文件提醒（無填表 gate）；取消強制 Plan mode，改以「非小修改未確認規格不動手」強規則把關（見 5.2、5.6、5.7、5.8） |
 
+**已決定（2026-12 第五輪）**
+
+第五輪的決定若與第四輪不同，以第五輪為準（討論脈絡見 4.9）。
+
+| 項目 | 決定 |
+|---|---|
+| 狀態存放單位 | 以工作樹為單位，存在 `~/.agent-workflow/worktrees/<工作樹路徑雜湊>.json`，讓 CLI 不需要 session id 也能找到狀態（見 5.10） |
+| 跨 session 的基準 | 工作樹有未通過條件 A 的變更時，新 session 沿用舊基準並提示；沒有時才建立新基準（見 5.10） |
+| HEAD 移動 | commit、切換分支、pull 後以新 HEAD 重建基準；當下仍有未通過的變更時，下一次結束提示一次（見 5.10） |
+| 已髒檔案 | 建立快照時已有未提交修改的檔案另存內容副本，讓 review 只看 agent 的修改（見 5.10） |
+| 文件格式檢查 | 由 `stop-check` 對本次改過的文件自動執行，並列入條件 A（見 5.8、5.10） |
+| 沒有可執行檢查的專案 | 以 `check-run --none --reason` 記錄理由（見 5.10） |
+| `pause` | 程式只記錄理由與一次性失效，不過濾理由內容（見 5.10） |
+| 開發紀錄格式 | 只固定 frontmatter 的 `title` 與 `status`，其餘自由撰寫（見 5.11） |
+| reviewer 角色 | `code-reviewer`、`security-reviewer` 是派工指示裡的角色，不建立平台的具名 agent 定義（見 5.7） |
+| 記憶注入 | 層 1 最多 5 筆、1,200 字元；層 2 最多 10 筆、300 字元；總量 1,500 字元；通用與專案依來源範圍判斷；排除安裝器寫入的區塊（見 5.12） |
+| agent 指令型 markdown | 檔名是 `AGENTS.md`、`CLAUDE.md`、`SKILL.md`，或上層目錄含有 `SKILL.md` 的 `.md`（見 5.10） |
+| Codex 在 8.0 | 有 v8 規則、沒有程式強制點；安裝與 `verify` 時顯示（見 5.10） |
+| 階段切換 | 階段 2 只新增與改寫 skill，並維持 CI 通過；舊 skill 的刪除與本 repo `AGENTS.md` 的替換移到階段 3（見 9.2） |
+| 本 repo 的 `.gitignore` | 階段 4 移除 `docs/*` 規則（見 9.2） |
+
 ---
 
 ## 9. v8 實作計畫
@@ -671,7 +745,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 檔案 | 理由 |
 |---|---|
 | `.claude/settings.local.json` | 個人本機權限設定，內容指向舊的 Python 版；刪除並加進 `.gitignore` |
-| `install.cmd`、`agent_workflow.cmd` | 沒有任何引用；安裝方式是 `npm run setup` |
+| `install.cmd`、`agent_workflow.cmd` | 沒有任何引用；安裝方式是 `npm run setup` <!-- contract-lint:allow=retired-name --> |
 | 根目錄的 `agent-workflow` | `package.json` 的 `bin` 已直接指向 `dist/`；刪除前確認測試與安裝器沒有用到 |
 | `runtime/README.md` | 沒有任何引用，是舊版遷移時期的殘留 |
 | `docs/release-verification.md` | 沒有任何引用的 npm 發布檢查清單 |
@@ -688,7 +762,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 | 階段 | 內容 |
 |---|---|
-| 1. 新強制點模組 | 實作 JSON 工作樹快照與基準推進、`session-start`（含印出開發紀錄目錄路徑與進行中列表）、`stop-check`、`check-run`、`review-mark`、`pause`、`scratch` `run` 模式內部 supervisor，接進 `hook-entry.ts`／`cli.ts` 並完成自動化測試（**尚不替換本機全域安裝**） |
-| 2. Skills 與入口 | 改寫 `AGENTS.md` 與 `workflow`；合併出規格、架構、`testing` skill；簡化 `project-docs`、`project-bootstrap`、`learn`、`diagnosing-bugs`；更新 `writing-for-agents/behavior-validation.md` 的舊 skill 引用；將 8 個舊 skill 加入 `managed-manifest.json` 的 `retired_skills`。多個 skill 可派 subagent 平行改寫 |
-| 3. 拆除舊 runtime 並切換上線 | 刪除 lifecycle、policy、task 指令、`project-resolver`、`migrate-state`、對外 `scratch-run`、`~/.agent-workflow` 共用記憶子系統（`knowledge`／`learning`／`memory`）、`schemas/`、`ajv`／`ajv-formats` 依賴與 `build:scratch`；`project-doc` 剝除 `--task-path` 與 `Remember`；改寫跨平台記憶注入（含 Gemini／Antigravity 路徑與兩層上限）；更新安裝器與 contract-lint；**一次性切換本機安裝並在 Claude Code 與 Antigravity 實測新流程** |
-| 4. 文件與版本 | 改寫 README、`docs/architecture.md`、`usage.md`、`docs/modules/workflow-runtime.md` 等模組文件；`history.md` 新增 v8；版本改為 `8.0.0`；刪除 9.1 的檔案 |
+| 1. 新強制點模組 | 實作以工作樹為單位的狀態、JSON 快照（含已髒檔案的內容副本）、跨 session 沿用未通過的基準、HEAD 移動時重建基準、`session-start`（含印出開發紀錄目錄路徑與進行中列表）、`stop-check`（含自動文件格式檢查）、`check-run`（含 `--none --reason`）、`review-mark`、`pause`、`scratch` `run` 模式內部 supervisor，接進 `hook-entry.ts`／`cli.ts` 並完成自動化測試（**尚不替換本機全域安裝**） |
+| 2. 新 Skills | **新增與改寫** skill：`workflow`（含 `risk-checklist.md`）、規格、架構、`testing`；簡化 `project-docs`、`project-bootstrap`、`learn`、`diagnosing-bugs`；更新 `writing-for-agents/behavior-validation.md` 的舊 skill 引用；將 8 個舊 skill 加入 `managed-manifest.json` 的 `retired_skills`；同步改寫檢查 skill 內容的測試，維持 `npm run ci` 通過。新版 `AGENTS.md` 先完成草稿，**本 repo 的 `AGENTS.md` 與舊 skill 留在原處**，避免在本 repo 工作的 agent 讀到指向已刪除 skill 的規則。多個 skill 可派 subagent 平行改寫 |
+| 3. 拆除舊 runtime 並切換上線 | 替換本 repo 的 `AGENTS.md`，刪除舊 skill；刪除 lifecycle、policy、task 指令、`project-resolver`、`migrate-state`、對外 `scratch-run`、`~/.agent-workflow` 共用記憶子系統（`knowledge`／`learning`／`memory`）、`schemas/`、`ajv`／`ajv-formats` 依賴與 `build:scratch`（同時改寫 `scripts/run-tests.mjs`）；`project-doc` 剝除 `--task-path` 與 `Remember`；改寫跨平台記憶注入（含 Gemini／Antigravity 路徑、來源範圍判斷與兩層上限）；更新安裝器（含 Codex 未啟用強制點的提示）與 contract-lint；**一次性切換本機安裝並在 Claude Code 與 Antigravity 實測新流程** |
+| 4. 文件與版本 | 改寫 README、`docs/architecture.md`、`usage.md`、`docs/modules/workflow-runtime.md` 等模組文件；`history.md` 新增 v8；版本改為 `8.0.0`；刪除 9.1 的檔案；`.gitignore` 移除 `docs/*` 規則，讓 `docs/decisions/`、`docs/flows/`、`docs/conventions/` 的新文件能被追蹤 |
