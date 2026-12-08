@@ -615,6 +615,12 @@ test("uninstall leaves alone a directory that an old target's parent was relinke
   cpSync(old, elsewhere, { recursive: true, verbatimSymlinks: true });
   rmSync(old, { recursive: true });
   symlinkSync(elsewhere, old, process.platform === "win32" ? "junction" : "dir");
+  // Preconditions of the scenario, checked together so one run shows every one that does not hold.
+  assert.deepEqual({
+    copiedSkillIsLink: lstatSync(join(elsewhere, "claude", "skills", "workflow")).isSymbolicLink(),
+    relinkedParentIsLink: lstatSync(old).isSymbolicLink(),
+    targetRealPathMoved: realpathSync.native(claude) !== recorded.target_realpaths.Claude,
+  }, { copiedSkillIsLink: true, relinkedParentIsLink: true, targetRealPathMoved: true }, "the relinked fixture is in place");
   const before = readFileSync(join(elsewhere, "claude", "settings.json"), "utf8");
   const uninstalled = run("uninstall");
   assert.equal(uninstalled.status, 0, uninstalled.stderr);
