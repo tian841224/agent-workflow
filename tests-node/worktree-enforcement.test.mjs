@@ -1786,7 +1786,9 @@ test("review-mark --prepare gives the baseline commit and lists a failed check w
   const { base_commit: base, checks } = box.prepare().json;
   assert.equal(base, head);
   assert.equal(checks.length, 1);
-  assert.deepEqual({ ...checks[0], at: undefined }, { command: `${process.execPath} -e "process.exit(3)"`, cwd: ".", exit_code: 3, passed: false, current: true, at: undefined });
+  // A Windows node path has backslashes, so the recorded command shows it quoted.
+  const node = process.platform === "win32" ? JSON.stringify(process.execPath) : process.execPath;
+  assert.deepEqual({ ...checks[0], at: undefined }, { command: `${node} -e "process.exit(3)"`, cwd: ".", exit_code: 3, passed: false, current: true, at: undefined });
 });
 
 test("removed_mentions uses the path of a deleted file whatever its shape, such as Makefile or a/b.sh", (t) => {
