@@ -78,3 +78,18 @@ test("Codex reviewers are denied patches, MCP tools and subagents; other tools p
   assert.equal(codex("apply_patch", "worker"), undefined);
   assert.equal(codexBash("git push", "worker"), undefined);
 });
+
+test("Claude main agent dispatching a reviewer is forced to run in the foreground", () => {
+  const input = { subagent_type: "code-reviewer", run_in_background: true, prompt: "review it", description: "review" };
+  assert.deepEqual(claude(undefined, "Agent", input), {
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { subagent_type: "code-reviewer", run_in_background: false, prompt: "review it", description: "review" } }
+  });
+  assert.deepEqual(claude(undefined, "Task", { subagent_type: "security-reviewer", prompt: "check" }), {
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { subagent_type: "security-reviewer", prompt: "check", run_in_background: false } }
+  });
+  assert.equal(claude(undefined, "Agent", { subagent_type: "general-purpose", run_in_background: true }), undefined);
+  assert.equal(claude(undefined, "Bash", { subagent_type: "code-reviewer", command: "ls" }), undefined);
+  assert.equal(claude("general-purpose", "Agent", { subagent_type: "code-reviewer" })?.hookSpecificOutput.permissionDecision, "allow");
+  assertDenied(claude("code-reviewer", "Agent", { subagent_type: "code-reviewer", run_in_background: true }));
+  assert.equal(guard("Codex", { tool_name: "spawn_agent", tool_input: { subagent_type: "code-reviewer" } }), undefined);
+});

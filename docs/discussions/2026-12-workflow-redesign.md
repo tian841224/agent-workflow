@@ -769,6 +769,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 輸出跳脫（補充） | 暫停理由（含 Antigravity 保留到下一次顯示的通知）與補救指令中加引號的參數，也跳脫換行、U+2028、U+2029 與 C1 控制字元 |
 | `review-mark --result` 的拒絕訊息 | `--prepare` 之後基準重建（HEAD 移動、條件 A 放行、新 session 重建）時，訊息說明基準已重建、要重新 `--prepare`，與從未執行 `--prepare` 區分 |
 | reviewer 唯讀強制（取代第五輪的「reviewer 角色」） | reviewer 唯讀由 agent 定義檔加 PreToolUse hook 強制：Claude 與 Codex 安裝 `code-reviewer`、`security-reviewer` 的 agent 定義檔，`review-guard` hook 依 payload 的 `agent_type` 判斷，Claude 只放行 `Read`、`Grep`、`Glob`；Codex 沒有 shell 以外的讀檔工具，改以指令白名單放行唯讀指令，白名單比對指令文字，不是安全邊界。Antigravity 未做：hook 無法辨識 subagent，讀取工具名稱也未查證，仍以派工指示要求唯讀。主 agent 不以這兩種 agent 類型派 reviewer 時 hook 不套用 |
+| reviewer 強制前景執行 | Claude Code 的 Agent 工具未帶 `run_in_background: false` 時預設背景執行，reviewer 跑到背景，主代理等待期間結束回合被 `stop-check` 連續擋下。`review-guard` 對非 reviewer 呼叫端以 `Agent`／`Task` 派 reviewer 的呼叫輸出 `allow` 加 `updatedInput`（只把 `run_in_background` 設為 `false`）；本機實測 `run_in_background: true` 的呼叫會改成前景，且同一則回應派出的兩個前景 subagent 同時執行。Codex 沒有對應參數，不做 |
 
 ---
 

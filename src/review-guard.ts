@@ -69,7 +69,22 @@ export function reviewGuardReason(payload: JsonObject, platform: string): string
   return denyReason(`只能執行唯讀指令白名單（${READ_ONLY_COMMANDS}），這個指令不在白名單內`);
 }
 
+// Claude's Agent tool runs in the background unless run_in_background is false, and a reviewer left in the
+// background makes the main agent end its turn while it waits, which stop-check blocks. Returns the
+// updated input for a reviewer dispatch from a non-reviewer caller.
+function foregroundReviewerInput(payload: JsonObject): JsonObject | undefined {
+  if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return undefined;
+  if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") return undefined;
+  const input = payload.tool_input;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const type = input.subagent_type;
+  if (typeof type !== "string" || !REVIEWER_TYPES.has(type)) return undefined;
+  return { ...input, run_in_background: false };
+}
+
 export function runReviewGuard(payload: JsonObject, platform = "Claude"): void {
   const reason = reviewGuardReason(payload, platform);
-  if (reason) output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+  if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+  const updatedInput = platform.toLowerCase() === "claude" ? foregroundReviewerInput(payload) : undefined;
+  if (updatedInput) output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } });
 }
