@@ -116,7 +116,8 @@ export function reviewMark(values: Options): number {
   if (!summary && rawResult !== undefined) return refuse("review-mark: --result is only used with --summary");
   const result = rawResult as ReviewResult | undefined;
   if (prepare) {
-    output(withWorktreeState(root, repo, (state) => {
+    // The Lookup walks the repository, so it runs after the state lock is released.
+    const prepared = withWorktreeState(root, repo, (state) => {
       const evaluation = evaluate(root, repo, state);
       state.prepared = { fingerprint: evaluation.reviewFingerprint, at: now() };
       const reviewed = [...evaluation.code, ...evaluation.docs].sort((left, right) => left.path.localeCompare(right.path));
@@ -164,11 +165,13 @@ export function reviewMark(values: Options): number {
         changed_paths: reviewed.map((change) => change.path),
         checks,
         withdrawn_checks: state.checks.flatMap((record) => record.kind === "withdrawn" ? [{ command: record.command.map(quoteArg).join(" "), cwd: record.cwd, reason: record.reason, at: record.at }] : []),
-        doc_lookup: docLookup(repo, evaluation.code.map((change) => change.path)),
+        lookup_paths: evaluation.code.map((change) => change.path),
         risk_checklist: riskChecklistPath(),
         diff_hint: "base/since 是內容副本路徑時：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，請主 agent 在派工指示提供內容"
       };
-    }));
+    });
+    const { lookup_paths: lookupPaths, ...rest } = prepared;
+    output({ ...rest, doc_lookup: docLookup(repo, lookupPaths, true) } as unknown as Parameters<typeof output>[0]);
     return 0;
   }
   const recorded = withWorktreeState(root, repo, (state): { refused: string } | { fingerprint: string; round: number; file_count: number } => {

@@ -758,6 +758,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 狀態檔鎖 | 擁有者 pid 已不存在立即回收，沒有 owner 紀錄超過 3 秒視為遺留；hook 最多等 5 秒，`stop-check` 等不到時擋下（連續 8 次上限同樣適用），CLI 最多等 30 秒後回報錯誤 |
 | Antigravity 放行時的訊息 | 已查證的 Stop 輸出沒有放行時帶訊息的欄位，放行時不消耗通知，暫停理由與連續擋下的說明保留到下一次 `session-start` 或擋下時顯示 |
 | 跨平台記憶的憑證過濾 | 跨平台記憶不過濾憑證，原樣讀取（使用者決定；寫入端由 learn skill 禁止寫入秘密）。注入時標題、內容與索引行路徑中的換行與控制字元換成空白 |
+| 專案原有文件與格式檢查 | 文件格式檢查改為不退步：新建或剛加上 `doc_type` 的文件、基準時已通過的文件必須通過；基準時已不通過的專案原有文件只提示「沿用專案既有格式」。`Lookup` 與 `review-mark --prepare` 的 `doc_lookup` 新增 `related_unindexed`，列出 `docs/` 與 README 中提到本次路徑的無 `doc_type` 文件，不放進 `stop-check` 擋下訊息。reviewer 派出後在前景等待回報，不在等待期間結束回合（結束會觸發結束檢查並被擋下） |
 | 狀態檔鎖的回收（補充） | 回收前以 `mkdir <鎖>.reclaim` 取得回收互斥，在互斥內重新判定是否遺留再移走，避免兩個等待者一方移走另一方剛取得的鎖；回收互斥超過 5 秒視為遺留。Linux 的 owner 紀錄另記程序啟動時間與 boot id，pid 存在但兩者之一不同時視為 pid 已被重用而回收；其他平台維持只看 pid |
 | submodule 的 ignore 設定 | `git status` 一律帶 `--ignore-submodules=none`，`.gitmodules` 的 `ignore=dirty\|all` 與 `diff.ignoreSubmodules` 不影響偵測 |
 | 哪些檔案算程式（第二次補充） | `.agent/` 底下的 `.md` 算程式（Antigravity 的 workspace rules／workflows，路徑未經官方查證，算成程式只會更嚴格）；直接位於 `requirements/` 目錄內的 `.txt` 算程式；skill 判斷不分大小寫，小寫 `skill.md` 所在目錄下的 `.md` 也算程式 |

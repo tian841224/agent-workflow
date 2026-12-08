@@ -73,7 +73,7 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 ## Hook trust boundary
 
-`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊。相對基準改過程式時，要符合「開發完畢」（以目前程式通過的檢查紀錄、改過的專案文件格式正確、`pass` 的 review 紀錄或純非邏輯變更的略過理由）或「暫停」才放行；擋下時列出缺少的項目與可直接執行的補救指令。同一組缺少項目連續擋下 8 次後放行一次並列出仍缺的項目，避免 agent 卡死；Antigravity 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查；hook 自身出錯時放行並說明原因。
+`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊。相對基準改過程式時，要符合「開發完畢」（以目前程式通過的檢查紀錄、改過的專案文件格式不退步、`pass` 的 review 紀錄或純非邏輯變更的略過理由）或「暫停」才放行；擋下時列出缺少的項目與可直接執行的補救指令。同一組缺少項目連續擋下 8 次後放行一次並列出仍缺的項目，避免 agent 卡死；Antigravity 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查；hook 自身出錯時放行並說明原因。
 
 `review-guard` 另外在 Claude 與 Codex 的 `PreToolUse` 擋下 `code-reviewer`、`security-reviewer` 兩種 subagent 的工具呼叫，讓 reviewer 唯讀；它只看 payload 的 `agent_type`，主 agent 的呼叫一律放行。Codex 的 payload 欄位與工具名稱依 openai/codex 原始碼（commit a288a05）查證，尚未在實際 Codex 執行中驗證，見 [platform hooks](modules/platform-hooks.md)。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準並列出開發紀錄，`locale-context` 在每次提交訊息時注入臺灣用詞清單（Antigravity 在 session 開始時），`memory-context` 注入其他平台的原生記憶。注入內容緊接在要寫的回覆之前，讓 agent 不必多一次工具往返；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者。用詞清單每一輪都進 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。
 
@@ -83,7 +83,7 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 文件只摘要並指向 authority，不複製 workflow 規則或 contract。
 
-`project-doc Lookup` 把 `covers` 命中的文件放在 `docs`，把 `architecture`／`glossary` 放在 `overview_candidates`，沒有文件涵蓋的路徑放在 `uncovered`。`review-mark --prepare`（`doc_lookup`）與 `stop-check` 只附帶其中的 `docs`（路徑與 `matched_by`）與 `uncovered` 作為只讀提醒，不含 `overview_candidates`；`uncovered` 排除測試、生成檔、`docs/` 本身與 repo metadata 這類不需要文件涵蓋的路徑。不要求回填。文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
+`project-doc Lookup` 把 `covers` 命中的文件放在 `docs`，把提到本次路徑但沒有 `doc_type` 的專案原有文件放在 `related_unindexed`（只出現在 Lookup 與 `review-mark --prepare`），把 `architecture`／`glossary` 放在 `overview_candidates`，沒有文件涵蓋的路徑放在 `uncovered`。`review-mark --prepare`（`doc_lookup`）與 `stop-check` 只附帶其中的 `docs`（路徑與 `matched_by`）與 `uncovered` 作為只讀提醒，不含 `overview_candidates`；`uncovered` 排除測試、生成檔、`docs/` 本身與 repo metadata 這類不需要文件涵蓋的路徑。不要求回填。文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
 
 修改 agents、skills、hooks 或 workflow contract 前，先讀本文件，再依目標路徑讀取其 owner 文件。
 

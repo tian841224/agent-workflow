@@ -15,9 +15,9 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'
 ```
 
-回傳三組結果：`docs` 是 `covers` 命中的文件；`overview_candidates` 是 repo 層級的總覽（`architecture`、`glossary`），影響面需要時才讀；`uncovered` 是沒有任何文件涵蓋的路徑。frontmatter 標 `status: historical` 的文件是歷史紀錄，Lookup 不回傳。
+回傳四組結果：`docs` 是 `covers` 命中的文件；`overview_candidates` 是 repo 層級的總覽（`architecture`、`glossary`），影響面需要時才讀；`uncovered` 是沒有任何文件涵蓋的路徑；另有 `related_unindexed`：`docs/` 與各處 README 中沒有 `doc_type`、但內文提到這些路徑、所在目錄或目錄名稱的文件（`path`、`title`、`matched`、`matched_by`；完整路徑命中排在目錄路徑之前、再排在名稱之前，超過 20 筆時 `related_unindexed_truncated` 是省略的筆數；`related_unindexed_incomplete: true` 表示 repo 太大、走訪中途停止，結果不完整，此時自己用模組名稱搜尋 `docs/` 與 README）。frontmatter 標 `status: historical` 的文件是歷史紀錄，Lookup 不回傳。
 
-先讀命中的文件。文件與現況程式不一致時以程式為準，並把差異列入這次要更新的文件；規範條目例外：以文件為準，程式不符代表該處尚未遷移，本次新增與修改的程式照文件寫，不沿用。
+先讀命中的文件；`related_unindexed` 只是線索，依 `title` 與 `matched` 判斷這份文件是否在描述要動的程式，是就讀。`related_unindexed` 為空而 `uncovered` 有路徑時，自己用模組名稱搜尋 `docs/` 與 README 再判斷。文件與現況程式不一致時以程式為準，並把差異列入這次要更新的文件；規範條目例外：以文件為準，程式不符代表該處尚未遷移，本次新增與修改的程式照文件寫，不沿用。
 
 ### 動手前評估
 
@@ -32,7 +32,7 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 
 ### 目標 repo 沒有任何專案文件
 
-Lookup 的 `docs` 與 `overview_candidates` 都是空的，代表沒有可快速理解專案的入口。先建立 `docs/architecture.md` 再開始修改；小修改（定義見 `AGENTS.md`）不強制先建。其餘文件類型依第 2 節按需建立，不批次補齊。這裡只建立讓本次修改能進行的最小入口，不萃取編碼規範；使用者要求初始化或補齊開發規範時，改依 [project-bootstrap](../project-bootstrap/SKILL.md)。
+Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的，代表沒有可快速理解專案的入口。先建立 `docs/architecture.md` 再開始修改；小修改（定義見 `AGENTS.md`）不強制先建。其餘文件類型依第 2 節按需建立，不批次補齊。這裡只建立讓本次修改能進行的最小入口，不萃取編碼規範；使用者要求初始化或補齊開發規範時，改依 [project-bootstrap](../project-bootstrap/SKILL.md)。
 
 - 內容來自一次讀取 repo 頂層目錄、entrypoint、設定檔與既有 README，區塊規格見 [doc-types.md](references/doc-types.md#architecture)。
 - 追不出用途的部分寫進 `## Unverified`，不用推測填空。
@@ -70,7 +70,9 @@ Lookup 的 `docs` 與 `overview_candidates` 都是空的，代表沒有可快速
 
 新增任何文件都在 `architecture.md` 的文件索引補一行。單一文件只放單一主題，內容變大時拆成多份並由索引連結。要建立或改寫文件時才讀 [doc-types.md](references/doc-types.md)：`docs/` 佈局、frontmatter 與 `covers` 寫法、各類型的區塊，以及 `Check`／`Stale`。
 
-格式由 `stop-check` 對本次改過、帶 `doc_type` 的文件自動執行 Check；被擋下時依回報的缺漏修正文件。
+專案原有的文件（沒有 `doc_type`，或帶 `doc_type` 但沿用專案自己的格式）照原本的格式讀、照原本的格式更新，不主動轉成 workflow 格式；它描述的程式被這次改動改變時才更新。workflow 新建的文件照 doc-types 規範。
+
+格式由 `stop-check` 對本次改過、帶 `doc_type` 的文件執行 Check，只要求不退步：新建或剛加上 `doc_type` 的文件、基準時已通過的文件必須通過；基準時就沒通過的專案原有文件只在訊息中標示「沿用專案既有格式」，不檢查。被擋下時直接修正該文件：依 doc-types 補上缺少的章節，把既有內容整理進對應章節；`pause` 只放行一次，下一次結束仍會檢查，繞不過去。HEAD 移動（commit、切換分支、pull）時，當下沒通過格式檢查的文件會被收進新基準、之後不再檢查；結束訊息出現這類通知時，在回報中告知使用者。
 
 ## 3. Review 時
 

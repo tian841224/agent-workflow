@@ -1233,3 +1233,268 @@ test("digestsAtCommit answers every path after one with a line break, and reads 
   assert.equal(digests.get("nope.txt"), DELETED);
   assert.equal(digests.get("z.txt"), "761d1fb145ca8c7130231412276df60f34dd34554c4d174b973a45e3222475a9");
 });
+
+// A project's own numbered document may carry doc_type: module without ever having the workflow's sections.
+const LEGACY_DOC = `---
+doc_type: module
+covers:
+  - src/app.js
+---
+# 02 設計
+
+## 1. 概述
+原本的內容
+`;
+const DOC_TYPES_TAIL = join(".agents", "skills", "project-docs", "references", "doc-types.md");
+
+test("editing a document that never met the format is not blocked, and the pass reports the legacy format", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過的內容"));
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.match(result.systemMessage, /docs\/design\/02\.md：沿用專案既有格式，未檢查必要章節/);
+});
+
+test("a legacy document dirty at session start is judged by its content at the baseline", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過的內容"));
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.match(result.systemMessage, /docs\/design\/02\.md：沿用專案既有格式/);
+});
+
+test("the legacy-format line also accompanies a block for another reason", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過的內容"));
+  box.write("src/app.js", "export const value = 2;\n");
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.doesNotMatch(result.reason, /- 文件格式：/);
+  assert.match(result.reason, /docs\/design\/02\.md：沿用專案既有格式，未檢查必要章節/);
+});
+
+test("a new document with doc_type must meet the format, and the block says to fix it in place", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/modules/payment.md", MODULE_DOC.replace("\n## Unverified\nx\n", ""));
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /- 文件格式：docs\/modules\/payment\.md：missing required section: ## unverified/);
+  assert.match(result.reason, /直接修正這份文件/);
+  assert.ok(result.reason.includes(DOC_TYPES_TAIL), result.reason);
+  assert.match(result.reason, /不要用 pause 跳過/);
+});
+
+test("a document that passed at the baseline must still pass", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", ""));
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /- 文件格式：docs\/modules\/app\.md：missing required section: ## flow/);
+});
+
+test("a document that gains doc_type with an incomplete format is blocked", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/04.md", "# 04 設計\n\n## 1. 概述\n內容\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "plain doc");
+  box.start();
+  box.write("docs/design/04.md", LEGACY_DOC);
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /- 文件格式：docs\/design\/04\.md：missing required section: ## responsibility/);
+});
+
+test("related_unindexed appears in review-mark --prepare doc_lookup but not in the stop-check block", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/03-party.md", "# 03 Party\n\nOwner of internal/party/ package.\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "party doc");
+  box.start();
+  box.write("internal/party/service.go", "package party\n");
+  const stop = box.stop();
+  assert.equal(stop.decision, "block");
+  assert.doesNotMatch(stop.reason, /03-party|related_unindexed/);
+  assert.deepEqual(box.prepare().json.doc_lookup.related_unindexed, [
+    { path: "docs/design/03-party.md", title: "03 Party", matched: "Owner of internal/party/ package.", matched_by: "internal/party/" }
+  ]);
+});
+
+// Known limitation: once the user commits the document, the rebuilt baseline holds its broken content,
+// which is then the document's own format. Recording the failure would also block unrelated documents
+// after a branch switch.
+test("a broken document the user committed becomes the baseline's own format", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", ""));
+  assert.equal(box.stop().decision, "block");
+  box.git("commit", "-q", "-am", "user commits the broken document");
+  const after = box.stop();
+  assert.equal(blocked(after), false);
+  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", "").replace("x\n## Unverified", "y\n## Unverified"));
+  assert.match(box.stop().systemMessage ?? "", /docs\/modules\/app\.md：沿用專案既有格式/);
+});
+
+test("a HEAD move that absorbs a document still failing its format says so", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/modules/pay.md", "---\ndoc_type: module\ncovers:\n  - src/\n---\n\n# Pay\n\n## Responsibility\nx\n");
+  assert.equal(box.stop().decision, "block");
+  box.write("README.md", "# Fixture\n\nmore\n");
+  box.git("commit", "-q", "-m", "user commits only the README", "--", "README.md");
+  const after = box.stop();
+  assert.equal(blocked(after), false);
+  assert.match(after.systemMessage ?? "", /HEAD 已從 .*docs\/modules\/pay\.md/s);
+});
+
+test("a branch switch does not block a document whose format on the other branch was the project's own", (t) => {
+  const box = sandbox(t);
+  box.git("checkout", "-q", "-b", "other");
+  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", ""));
+  box.git("commit", "-q", "-am", "project format on another branch");
+  box.git("checkout", "-q", "main");
+  box.start();
+  box.write("docs/modules/app.md", MODULE_DOC.replace("## Unverified\nx\n", ""));
+  assert.equal(box.stop().decision, "block");
+  box.git("checkout", "-q", "-f", "other");
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a document that failed at the baseline only through a duplicate singleton is not blocked", (t) => {
+  const box = sandbox(t);
+  const architecture = "---\ndoc_type: architecture\n---\n# A\n";
+  box.write("docs/architecture.md", architecture);
+  box.write("docs/arch2.md", architecture);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "two architecture documents");
+  box.start();
+  box.write("docs/architecture.md", `${architecture}more\n`);
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.match(result.systemMessage, /^資訊：docs\/architecture\.md：同一個 doc_type 本來就有多份，未檢查重複$/m);
+  box.write("docs/arch2.md", `${architecture}typo fixed\n`);
+  assert.equal(blocked(box.stop()), false, "both copies edited, doc_type unchanged");
+});
+
+test("changing a document's doc_type to a singleton that already exists is blocked", (t) => {
+  const box = sandbox(t);
+  const decision = "---\ndoc_type: decision\ncovers:\n  - src/app.js\n---\n# D\n\n## Context\nx\n## Decision\nx\n## Alternatives\nx\n## Consequences\nx\n";
+  box.write("docs/architecture.md", "---\ndoc_type: architecture\n---\n# A\n");
+  box.write("docs/decisions/dec.md", decision);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "architecture and decision");
+  box.start();
+  box.write("docs/decisions/dec.md", decision.replace("doc_type: decision", "doc_type: architecture"));
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /duplicate singleton doc_type 'architecture'/);
+});
+
+test("the remedy names the actual kind of issue", (t) => {
+  const box = sandbox(t);
+  const architecture = "---\ndoc_type: architecture\n---\n# A\n";
+  box.write("docs/architecture.md", architecture);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "architecture");
+  box.start();
+  box.write("docs/arch2.md", architecture);
+  const duplicate = box.stop();
+  assert.equal(duplicate.decision, "block");
+  assert.match(duplicate.reason, /同一個 doc_type 只能有一份/);
+  assert.doesNotMatch(duplicate.reason, /補上缺少的章節/);
+  box.write("docs/arch2.md", "# plain\n");
+  box.write("docs/modules/payment.md", MODULE_DOC.replace("## Flow\nx\n", ""));
+  const missing = box.stop();
+  assert.match(missing.reason, /補上缺少的章節/);
+});
+
+test("the legacy-format line is shown once per document and baseline, and sits outside the missing list", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第一次"));
+  assert.match(box.stop().systemMessage, /沿用專案既有格式/);
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第二次"));
+  assert.equal(box.stop().systemMessage, undefined, "already shown for this baseline");
+  box.write("src/app.js", "export const value = 2;\n");
+  const block = box.stop();
+  assert.equal(block.decision, "block");
+  assert.doesNotMatch(block.reason, /沿用專案既有格式/);
+});
+
+test("the legacy-format line is a separate information paragraph in a block", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
+  box.write("src/app.js", "export const value = 2;\n");
+  const { reason } = box.stop();
+  assert.match(reason, /^資訊：docs\/design\/02\.md：沿用專案既有格式，未檢查必要章節$/m);
+  assert.doesNotMatch(reason, /^\s*- .*沿用專案既有格式/m);
+});
+
+test("a pause release also carries the legacy-format line", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
+  box.write("src/app.js", "export const value = 2;\n");
+  box.cli(["pause", "--reason", "ask the user"]);
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.match(result.systemMessage, /docs\/design\/02\.md：沿用專案既有格式/);
+});
+
+test("a baseline copy that cannot be read is judged by the strict rule", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.start();
+  const blobs = join(box.state, "worktrees", readdirSync(join(box.state, "worktrees")).find((name) => !name.endsWith(".json")), "blobs");
+  for (const name of readdirSync(blobs)) rmSync(join(blobs, name));
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
+  assert.equal(box.stop().decision, "block");
+});
+
+test("the legacy-format line is its own paragraph in a pause release", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
+  box.write("src/app.js", "export const value = 2;\n");
+  box.cli(["pause", "--reason", "ask the user"]);
+  assert.match(box.stop().systemMessage, /已依暫停紀錄放行[^\n]*\n\n資訊：docs\/design\/02\.md：沿用專案既有格式/);
+});
+
+test("state fields of the wrong type are ignored when the state is read", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  const file = box.stateFile();
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...state, legacy_noted: "oops", strict_docs: ["docs/design/02.md"] }));
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.match(result.systemMessage, /^資訊：docs\/design\/02\.md：沿用專案既有格式/m);
+});

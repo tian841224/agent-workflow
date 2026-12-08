@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, memoryMarkerPath, now, output, parseFrontmatter, readJson, sha256, writeJson } from "./core.js";
-import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, recordsDirectory, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, recordsDirectory, remedyCommand, statePath, takeLegacyLines, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -86,7 +86,7 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
   else output({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
 }
 
-type Verdict = { allow: true; notices: string[] } | { allow: false; notices: string[]; evaluation: Evaluation; count: number };
+type Verdict = { allow: true; notices: string[] } | { allow: false; notices: string[]; evaluation: Evaluation; count: number; legacy: string[] };
 
 // Consecutive blocks are counted only while the same items stay missing in the same turn: progress
 // (a different missing set), a new turn (Codex turn_id) or a first stop of a turn (stop_hook_active
@@ -138,21 +138,22 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
       const pause = state.pause;
       state.pause = null;
       const evaluation = evaluate(root, worktree, state);
+      const legacy = takeLegacyLines(state, evaluation);
       if (evaluation.passed) {
         state.stop_blocks = null;
         if (evaluation.code.length) rebaseline(root, worktree, state, "condition-a");
-        return release();
+        return release(legacy.join("\n") || undefined);
       }
-      if (pause) { state.stop_blocks = null; return release(`已依暫停紀錄放行（只對這一次結束有效）：${displayText(pause.reason)}`); }
+      if (pause) { state.stop_blocks = null; return release([`已依暫停紀錄放行（只對這一次結束有效）：${displayText(pause.reason)}`, legacy.join("\n")].filter(Boolean).join("\n\n")); }
       const signature = blockSignature(payload, evaluation);
       const previous = state.stop_blocks;
       const count = previous && previous.signature === signature && payload.stop_hook_active !== false ? previous.count + 1 : 1;
       if (count > MAX_CONSECUTIVE_BLOCKS) {
         state.stop_blocks = null;
-        return release([`agent-workflow stop-check：同一輪已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次且缺少的項目沒有變化，這次放行以免卡住；變更仍未完成（${missingSummary(evaluation)}），基準不推進，下次結束會再檢查。在結束回報中告知使用者下列未完成的項目：`, ...missingLines(evaluation)].join("\n"));
+        return release([`agent-workflow stop-check：同一輪已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次且缺少的項目沒有變化，這次放行以免卡住；變更仍未完成（${missingSummary(evaluation)}），基準不推進，下次結束會再檢查。在結束回報中告知使用者下列未完成的項目：`, ...missingLines(evaluation)].join("\n") + (legacy.length ? `\n\n${legacy.join("\n")}` : ""));
       }
       state.stop_blocks = { count, signature };
-      return { allow: false, notices: state.notices.splice(0), evaluation, count };
+      return { allow: false, notices: state.notices.splice(0), evaluation, count, legacy };
     }, { waitMs: HOOK_LOCK_WAIT_MS });
     rmSync(busyCounterPath(root, worktree), { force: true });
   } catch (error) {
@@ -162,7 +163,7 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
     return;
   }
   if (verdict.allow) { allow(verdict.notices); return; }
-  const reason = blockReason(root, repo, verdict.evaluation, verdict.notices, verdict.count);
+  const reason = blockReason(root, repo, verdict.evaluation, verdict.notices, verdict.count, verdict.legacy);
   output({ decision: antigravity ? "continue" : "block", reason });
 }
 
@@ -190,7 +191,7 @@ function busyBlock(payload: JsonObject, root: string, repo: string, antigravity:
   });
 }
 
-function blockReason(root: string, repo: string, evaluation: Evaluation, notices: string[], count: number): string {
+function blockReason(root: string, repo: string, evaluation: Evaluation, notices: string[], count: number, legacy: string[]): string {
   const changed = [...evaluation.code, ...evaluation.docs].map((change) => change.path);
   const lookup = docLookup(repo, evaluation.code.map((change) => change.path));
   const lookupParts = [
@@ -200,9 +201,10 @@ function blockReason(root: string, repo: string, evaluation: Evaluation, notices
   return [
     evaluation.code.length
       ? `agent-workflow stop-check：相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed)}），${missingSummary(evaluation)}，也沒有暫停紀錄。`
-      : `agent-workflow stop-check：本次改過的專案文件沒有通過格式檢查。`,
+      : `agent-workflow stop-check：專案文件沒有通過格式檢查。`,
     "缺少：",
     ...missingLines(evaluation),
+    ...(legacy.length ? ["", ...legacy] : []),
     `需要停下來詢問使用者時，先執行 ${remedyCommand(root, "pause", "--reason \"<理由>\"")}，並在回覆中寫明暫停原因。`,
     ...(lookupParts.length ? [`文件 Lookup（只讀參考，不需回填）：${lookupParts.join("；")}`] : []),
     `（同一輪第 ${count} 次擋下；缺少的項目連續 ${MAX_CONSECUTIVE_BLOCKS} 次沒有變化時會放行並要求在結束回報說明。）`,

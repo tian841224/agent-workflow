@@ -52,7 +52,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `check-run -- <指令> > 確保基準存在並算執行前的程式碼指紋 > runCommand（獨立 TEMP）> 算執行後的指紋 > 相同：以該指紋記錄 exit code | 不同：不記錄，列出執行期間被改寫的路徑並要求重跑`
 
-`review-mark --prepare > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列上一筆 review 紀錄後的 delta > 附 checks、withdrawn_checks、doc_lookup、risk_checklist、records_directory、diff_hint`
+`review-mark --prepare > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列上一筆 review 紀錄後的 delta > 附 checks、withdrawn_checks、doc_lookup（含 related_unindexed）、risk_checklist、records_directory、diff_hint`
 
 `review-mark --result pass|fail --summary > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同）> 保存本輪內容副本與 file_digests（下一輪 delta 的比對點）> 以 review 指紋記錄結果`
 
@@ -62,7 +62,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 - 以目前的程式碼指紋，至少 1 筆有效的 `check-run` 通過；沒有任何有效的執行紀錄時，以 `--none` 紀錄代替。
 - 每個有效指令最近一次的結果都是通過；失敗的指令要重跑到通過，或以 `--withdraw` 撤回。
-- 本次改過、位於 `docs/` 且帶 `doc_type` 的文件通過 `project-doc Check`。
+- 本次改過、位於 `docs/` 且帶 `doc_type` 的文件格式不退步：基準時不存在或沒有 `doc_type` 的文件必須通過 `project-doc Check`；基準時存在且通過的必須仍通過；基準時已不通過的文件是專案自己的格式，不擋。重複的 `doc_type`（`architecture`／`glossary` 只能有一份）只擋這次新建或改了 `doc_type` 的文件，`doc_type` 沒變的既有文件不因重複擋下。不擋的文件附資訊行：缺章節、frontmatter 這類格式問題是「沿用專案既有格式，未檢查必要章節」，既有的重複是「同一個 doc_type 本來就有多份，未檢查重複」。資訊行以「資訊：」開頭、獨立成段（擋下訊息中在缺少項目之後空一行；放行與 pause 放行的訊息中另起一段），同一份文件在同一基準下只顯示一次（狀態的 `legacy_noted`，重建基準時清除；Antigravity 放行時沒有訊息欄位，留到下次 `session-start` 或擋下時）。基準內容：先對改過且帶 `doc_type` 的文件跑 Check，只有不通過的才讀基準內容；基準時已髒的檔案取狀態中的內容副本，乾淨的以 `git cat-file --batch-check` 加一次 `--batch` 從基準 commit 讀；讀不到時按必須通過處理。擋下的補救文字依 issue 種類說明（缺章節、frontmatter、重複的 `doc_type`），指示直接修正該文件並指向安裝位置 `~/.agents/skills/project-docs/references/doc-types.md`；不用 `pause` 跳過，因為它只放行一次。
 - 以目前的 review 指紋，最後一筆紀錄是 `pass` 的 review 或略過理由。
 
 暫停（條件 B）只讓下一次結束放行一次，用過即清除。
@@ -98,16 +98,17 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - **狀態檔鎖**是 `.lock` 目錄加 `owner` 紀錄（token、pid、hostname；Linux 另記 `/proc/<pid>/stat` 的程序啟動時間、boot id 與 `/proc/self/ns/pid` 的 pid namespace）。同一台機器上擁有者 pid 已不存在，或在 Linux 上 pid 雖存在但已是 zombie（`/proc/<pid>/stat` 狀態 `Z`／`X`）、啟動時間或 boot id 不同（pid 已被重用）時立即回收；紀錄的 pid namespace 與目前不同（或目前讀不到）時 pid 在本處沒有意義，改依存在時間判定，超過 5 分鐘才回收；其他平台只看 pid 是否存在；沒有 owner 紀錄超過 3 秒視為遺留；其他機器的鎖超過 5 分鐘才回收；pid 仍存在的鎖不因時間回收。回收前先以 `mkdir <鎖>.reclaim` 取得回收互斥，在互斥內重新判定一次再移走鎖，互斥已被某個等待者持有時其他等待者不會移走鎖；回收互斥內寫有建立者的 token，只有建立者自己移除它，超過 2 秒視為遺留，判定遺留後刪除前再核對 token，不同就不刪（核對與刪除之間仍有極短的空檔，無法完全排除）。hook（`session-start`、`stop-check`）最多等 5 秒，CLI 最多等 30 秒。`stop-check` 等不到時擋下並說明狀態檔被占用，不交給平台逾時決定；這種擋下另計次（`.busy`），同樣連續 8 次後放行。CLI 等不到時回報錯誤。
 - Codex 解析 Stop 輸出時拒絕未知欄位，`stop-check` 只輸出 `decision`、`reason` 與 `systemMessage`；Antigravity 以 `{"decision":"continue"}` 擋下、`{"decision":"stop"}` 放行，取消、錯誤與預算耗盡一律放行並重設連續擋下計數。Antigravity 的 Stop 輸出沒有已知可在放行時帶訊息的欄位，所以放行時不消耗通知；暫停理由、連續 8 次放行的說明與 HEAD 移動等通知保留在狀態檔，於下一次 Antigravity `session-start` 或下一次擋下時顯示。
 - hook 輸出中的檔名、紀錄標題與暫停理由會跳脫控制字元與換行（例如 `\n`、U+2028、C1 控制字元），補救指令中加引號的參數也一樣，無法偽造新的指示行。
-- 內容副本超過 8 MiB 的檔案只保留雜湊，`--prepare` 的比對點顯示 `unavailable`。基準時乾淨的檔案，`--prepare` 先以 `git cat-file --batch-check` 取大小、再以一次 `--batch` 只讀不超過上限的 blob，從基準 commit（與當下 HEAD 相同，HEAD 移動時基準已重建）取出內容存成副本，讓沒有 git 的 reviewer 用 Read 比對；超過 8 MiB 的顯示 `unavailable`；submodule、git 失敗或路徑含換行（不能送進 batch）取不到時比對點維持 `HEAD`，由主 agent 在派工指示提供內容。這個 git 呼叫只在 `--prepare` 執行，hook 不執行。副本保存的是使用者 dirty 檔案與 review 當下的原始內容（可能含尚未提交的敏感資料），存在 state root 下，檔案權限跟隨建立當下的 umask，不另外收緊。
+- 內容副本超過 8 MiB 的檔案只保留雜湊，`--prepare` 的比對點顯示 `unavailable`。基準時乾淨的檔案，`--prepare` 先以 `git cat-file --batch-check` 取大小、再以一次 `--batch` 只讀不超過上限的 blob，從基準 commit（與當下 HEAD 相同，HEAD 移動時基準已重建）取出內容存成副本，讓沒有 git 的 reviewer 用 Read 比對；超過 8 MiB 的顯示 `unavailable`；submodule、git 失敗或路徑含換行（不能送進 batch）取不到時比對點維持 `HEAD`，由主 agent 在派工指示提供內容。`stop-check` 的文件基準內容用同一個函式讀取，只對改過且帶 `doc_type` 的文件取，其餘 hook 不執行 git cat-file。副本保存的是使用者 dirty 檔案與 review 當下的原始內容（可能含尚未提交的敏感資料），存在 state root 下，檔案權限跟隨建立當下的 umask，不另外收緊。
 - `risk_checklist` 一律指向安裝位置 `~/.agents/skills/workflow/risk-checklist.md`。
 - **scratch**：每次 `check-run` 建立 UUID 目錄並把 `TEMP`、`TMP`、`TMPDIR` 指向其中的 `temp/`；supervisor 與實際指令的 PID 都登記在擁有者紀錄。指令留在呼叫端的 process group（不另建 group），平台以 process group 終止工具呼叫（逾時或取消）時，檢查指令與它的子孫會跟著結束，`check-run` 不會留下紀錄，`stop-check` 照常要求重跑；沒有逾時的終端機手動執行時要自行 Ctrl+C。指令結束即刪除；程序已不存在的 `run` 目錄由下一次 `check-run` 補清，仍有存活程序或啟動狀態不明的目錄保留。v7 留下的 `task`／`session` 目錄只讀取、不回收。從 state root 到 scratch 目錄的任何一層是連結時拒絕操作（`src/path-guard.ts`，安裝器共用同一個檢查）；資料內的連結只移除連結本身。
 - **記憶**：`memory-context` 只注入其他平台的原生記憶，目前平台由平台自己載入。來源與格式寫在 `src/native-memory.ts` 開頭：Claude 讀 `projects/<slug>/memory`（專案）與 `agent-memory/*/MEMORY.md`（通用）；Codex 讀 `memories` 與 `memories_v2` 的 `memory_summary.md`（通用）與 `MEMORY.md` 分塊（`applies_to: cwd=` 指向本 repo 的是專案，其餘只取 `## User preferences`）；Gemini 讀 `~/.gemini/antigravity/knowledge` 與 `~/.gemini/GEMINI.md` 的 `## Gemini Added Memories`（通用），不讀 `brain/`。各平台入口檔的受管區塊與超過 256 KiB 的檔案不讀。記憶原樣讀取，不過濾內容；秘密不寫入記憶的規則由 learn skill 在寫入端負責。注入時標題、內容與索引行的路徑中的換行與控制字元一律換成空白，檔名無法偽造新的一行。
 - hook 注入分兩層，上限以字元計：全文最多 5 筆、1,200 字元，通用記憶一律入選，專案記憶要命中訊息的關鍵字（session 開始時沒有訊息，全部入選），相關度優先、同分取較新；其餘列成標題索引，最多 10 筆、300 字元。高頻停用詞不算關鍵字。`--query` 要求每個關鍵字都命中，不受兩層上限限制。同一個 session 內，已帶出全文的記憶兩層都不再出現；只列在索引的記憶不再重複列入索引，但之後變相關時仍會以全文帶出；context 壓縮後重新計算。
-- `project-doc Check` 驗證 frontmatter、`doc_type`、`covers` 與各類型的必要區塊，以及 `architecture`／`glossary` 只有一份；`Lookup` 不回傳 `status: historical` 的文件；`Stale` 只比較提交時間。
+- `project-doc Check` 驗證 frontmatter、`doc_type`、`covers` 與各類型的必要區塊，以及 `architecture`／`glossary` 只有一份；`Lookup` 不回傳 `status: historical` 的文件，另輸出 `related_unindexed`（最多 20 筆，超過時 `related_unindexed_truncated` 為省略筆數）：掃描 `docs/` 底下所有 `.md` 與 repo 內任何位置的 `README.md`／`readme.md`（略過 `.git`、`node_modules`、`vendor`、`dist`、`build` 等目錄、帶 `doc_type` 的文件與超過 256 KiB 的檔案），以本次路徑的完整路徑、所在目錄路徑、目錄名稱（長度小於 4 或 `src`、`lib`、`internal`、`cmd`、`test`、`docs` 等通用名稱不用，名稱以單字邊界、不分大小寫比對）找出命中的那一行；完整路徑命中排在目錄路徑之前、再排在名稱之前。走訪的目錄項目超過 20,000 個就停止（先走 `docs/` 再走其餘部分），輸出加 `related_unindexed_incomplete: true`。目錄路徑輸入（結尾 `/` 或實際是目錄）當成目錄本身，根目錄檔案不作為比對 key；`title` 取第一個 code fence 外的 `# ` 標題並截到 120 字元；比對每個層級（完整路徑、目錄路徑、名稱）合成一條 alternation regex，每個檔案最多 3 條 regex；輸入路徑超過 200 個時只取前 200 個，並輸出 `related_unindexed_incomplete: true`；`--prepare` 在釋放狀態鎖之後才執行這個 Lookup。它只出現在 `Lookup` 與 `review-mark --prepare` 的 `doc_lookup`，不放進 `stop-check` 的擋下訊息；`Stale` 只比較提交時間。
 
 ## Unverified
 
 - 各平台 hook payload 的實際欄位（Codex 的 `turn_id`、`stop_hook_active`，Antigravity 的 `terminationReason`、`workspacePaths`）以平台文件與原始碼建構測試 payload，未在每個平台的每個版本實機確認。
+- 文件格式只比對基準與目前，不記錄「曾經被要求通過」：HEAD 移動（commit、切換分支、pull）時，工作樹中的文件內容成為新基準，當時沒通過格式檢查的文件（新建或改壞的都算）之後視為專案既有格式，不再檢查。重建當下會留下一則通知列出這些文件，請 agent 在結束回報中告知使用者。記錄失敗路徑會在切換分支後擋下另一個分支上本來就不符合格式的文件，所以不做。
 - 原生記憶的目錄與檔案格式依目前版本查證；平台改版後可能需要調整讀取規則。
 - runtime 無法確認 review 真的由獨立 subagent 執行，也無法區分刻意編造的暫停理由。
 - session 的工作目錄不在 git 工作樹內時沒有強制點：`session-start` 不建立基準，`stop-check` 直接放行。

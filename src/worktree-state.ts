@@ -6,8 +6,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
-import { git, normal, now, projectIdentity, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
-import { checkDocument, docTypeOf, isDocExemptPath, lookupDocs } from "./doc-index.js";
+import { JsonObject, git, normal, now, projectIdentity, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { checkDocument, docTypeOf, formatIssues, isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
@@ -37,6 +37,9 @@ export type WorktreeState = {
   notices: string[];
   // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
   stop_blocks: { count: number; signature: string } | null;
+  // Legacy-format documents already reported under the current baseline, so a session that only
+  // edits documents is not told the same thing at every stop.
+  legacy_noted?: string[];
   updated_at: string;
 };
 export type ChangeStatus = "added" | "modified" | "deleted";
@@ -236,6 +239,8 @@ function fingerprint(changes: Change[]): string {
   return sha256(changes.map((change) => `${change.path}\0${change.digest}`).sort().join("\n"));
 }
 
+// A changed document whose format is not checked: the project's own layout, or a duplicate doc_type it already had.
+export type LegacyDoc = { path: string; reason: "format" | "duplicate" };
 export type Missing = { item: "check" | "doc" | "review"; detail: string; remedy: string };
 export type Evaluation = {
   changes: Change[];
@@ -244,6 +249,8 @@ export type Evaluation = {
   checkFingerprint: string;
   reviewFingerprint: string;
   docIssues: { path: string; issues: string[] }[];
+  // Changed documents that declare a doc_type but never met the format: the project's own layout, not checked.
+  legacyDocs: LegacyDoc[];
   missing: Missing[];
   // True when nothing blocks the stop: no code change and clean docs, or condition A.
   passed: boolean;
@@ -289,7 +296,7 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
   const docs = changes.filter((change) => change.class === "doc");
   const checkFingerprint = fingerprint(code);
   const reviewFingerprint = fingerprint([...code, ...docs]);
-  const docIssues = withDocs ? documentIssues(repo, changes) : [];
+  const { issues: docIssues, legacy: legacyDocs } = withDocs ? documentIssues(root, repo, state, changes) : { issues: [], legacy: [] };
   const missing: Missing[] = [];
   if (code.length) {
     const runs = activeRuns(state.checks);
@@ -315,7 +322,7 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
       });
     }
   }
-  for (const entry of docIssues) missing.push({ item: "doc", detail: `${displayText(entry.path)}：${entry.issues.map(displayText).join("；")}`, remedy: `修正 ${displayText(entry.path)} 後再結束（規則：agent-workflow project-doc --action Check --doc ${quoteArg(entry.path)}）` });
+  for (const entry of docIssues) missing.push({ item: "doc", detail: `${displayText(entry.path)}：${entry.issues.map(displayText).join("；")}`, remedy: docRemedy(entry) });
   // The latest record at the current fingerprint decides, so a failed re-review overrides an earlier pass.
   const reviewed = code.length ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint).at(-1) : undefined;
   if (code.length && !(reviewed && (reviewed.kind === "skip" || reviewed.result === "pass"))) missing.push({
@@ -323,22 +330,63 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
     detail: reviewed ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
     remedy: `${remedyCommand(root, "review-mark", "--prepare")} 取得 review 範圍，review 完成後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\"")}（有要修的 finding 時用 --result fail 記錄；僅限純非邏輯變更：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
   });
-  return { changes, code, docs, checkFingerprint, reviewFingerprint, docIssues, missing, passed: missing.length === 0 };
+  return { changes, code, docs, checkFingerprint, reviewFingerprint, docIssues, legacyDocs, missing, passed: missing.length === 0 };
+}
+
+// The remedy follows the kinds of issue found; pause is ruled out because it lets one stop through
+// and the same document is checked again at the next.
+function docRemedy(entry: { path: string; issues: string[] }): string {
+  const sections = entry.issues.some((issue) => issue.startsWith("missing required section"));
+  const duplicate = entry.issues.some((issue) => issue.startsWith("duplicate singleton"));
+  const other = entry.issues.some((issue) => !issue.startsWith("missing required section") && !issue.startsWith("duplicate singleton"));
+  const steps = [
+    sections ? "補上缺少的章節，把既有內容整理進對應章節" : "",
+    other ? "修正 frontmatter（doc_type、covers）" : "",
+    duplicate ? "同一個 doc_type 只能有一份，合併或移除重複的文件" : ""
+  ].filter(Boolean).join("；");
+  return `直接修正這份文件：依 ${displayText(docTypesPath())} ${steps}。不要用 pause 跳過，pause 只放行這一次，下一次結束仍會檢查這份文件（驗證：agent-workflow project-doc --action Check --doc ${quoteArg(entry.path)}）`;
 }
 
 // project-doc Check for changed project documents: Markdown under the doc root that declares a
-// doc_type. Other Markdown has no format contract and is never checked.
-function documentIssues(repo: string, changes: Change[]): { path: string; issues: string[] }[] {
-  const result: { path: string; issues: string[] }[] = [];
+// doc_type. Other Markdown has no format contract and is never checked. A document must not get
+// worse: one that is new, or had no doc_type at the baseline, must pass Check; one that passed at the
+// baseline must still pass; one that already failed at the baseline is the project's own format and is
+// only reported. A duplicate singleton doc_type blocks only a document that is new or changed its
+// doc_type; an existing document is not blamed for a copy that was already there. A baseline content
+// that cannot be read is judged strictly. Only documents that fail Check have their baseline read.
+function documentIssues(root: string, repo: string, state: WorktreeState, changes: Change[]): { issues: { path: string; issues: string[] }[]; legacy: LegacyDoc[] } {
+  const failing: { path: string; found: string[] }[] = [];
   for (const change of changes) {
     if (change.status === "deleted" || !change.path.endsWith(".md") || !change.path.startsWith(`${DOC_ROOT}/`)) continue;
     let content: string;
     try { content = readFileSync(join(repo, change.path), "utf8"); } catch { continue; }
     if (!docTypeOf(content)) continue;
-    const issues = checkDocument(repo, DOC_ROOT, join(repo, change.path));
-    if (issues.length) result.push({ path: change.path, issues });
+    const found = checkDocument(repo, DOC_ROOT, join(repo, change.path));
+    if (found.length) failing.push({ path: change.path, found });
   }
-  return result;
+  // A path dirty at baseline has a content copy keyed by its digest; a clean one comes from the baseline commit in one git call.
+  const committed = failing.length ? readCommitObjects(repo, state.baseline.head_sha, failing.map((entry) => entry.path).filter((path) => state.baseline.file_digests[path] === undefined), COPY_LIMIT_BYTES) : new Map();
+  const baselineOf = (path: string): string | undefined => {
+    const digest = state.baseline.file_digests[path];
+    if (digest !== undefined) {
+      const copy = digest === DELETED ? undefined : blobPath(root, repo, digest);
+      try { return copy ? readFileSync(copy, "utf8") : undefined; } catch { return undefined; }
+    }
+    const found = committed.get(path);
+    return typeof found === "object" && found.type === "blob" && found.content ? found.content.toString("utf8") : undefined;
+  };
+  const issues: { path: string; issues: string[] }[] = []; const legacy: LegacyDoc[] = [];
+  for (const { path, found } of failing) {
+    const before = baselineOf(path);
+    const typeBefore = before === undefined ? undefined : docTypeOf(before);
+    if (before === undefined || !typeBefore) { issues.push({ path, issues: found }); continue; }
+    if (formatIssues(before).length) { legacy.push({ path, reason: "format" }); continue; }
+    // The baseline passed its own format check, so what is left is a copy of a singleton type that was already there.
+    const kept = typeBefore === docTypeOf(readFileSync(join(repo, path), "utf8")) ? found.filter((issue) => !issue.startsWith("duplicate singleton")) : found;
+    if (kept.length) issues.push({ path, issues: kept });
+    else legacy.push({ path, reason: "duplicate" });
+  }
+  return { issues, legacy };
 }
 
 export function evaluate(root: string, repo: string, state: WorktreeState): Evaluation {
@@ -353,6 +401,7 @@ function freshState(root: string, repo: string, origin: string): WorktreeState {
 // the content copies only those records referenced.
 export function rebaseline(root: string, repo: string, state: WorktreeState, origin: string): void {
   state.baseline = { ...snapshot(root, repo), created_at: now(), origin };
+  state.legacy_noted = [];
   state.checks = [];
   state.reviews = [];
   state.prepared = state.prepared && { ...state.prepared, baseline_rebuilt: true };
@@ -456,8 +505,14 @@ export function syncHead(root: string, repo: string, state: WorktreeState): bool
     const after = dirty.get(path)?.digest ?? readContent(repo, path).digest;
     if (before !== after) changes.push({ path, class: classify(repo, path, skills), status: after === DELETED ? "deleted" : before === DELETED ? "added" : "modified", digest: after });
   }
-  const pending = evaluateChanges(root, repo, state, changes, false);
-  if (pending.code.length && !pending.passed) {
+  // Documents are checked too, so a document still failing its format is named before the rebuilt baseline
+  // absorbs it as the project's own format; the notice changes no stop decision.
+  const pending = evaluateChanges(root, repo, state, changes, true);
+  if (pending.docIssues.length) {
+    const listed = pending.docIssues.slice(0, 20).map((entry) => displayText(entry.path)).join("、");
+    state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 和目前的工作樹重建基準。重建前仍沒通過格式檢查的文件：${listed}${pending.docIssues.length > 20 ? ` 等 ${pending.docIssues.length} 份` : ""}；之後視為專案既有格式、不再檢查，請在結束回報中告知使用者。`);
+  }
+  if (pending.code.length && pending.missing.some((entry) => entry.item !== "doc")) {
     const listed = pending.code.slice(0, 20).map((change) => displayText(change.path)).join("、");
     state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 和目前的工作樹重建基準。重建前仍有未完成檢查或 review 的程式變更：${listed}${pending.code.length > 20 ? ` 等 ${pending.code.length} 個檔案` : ""}；這些變更不再由結束檢查追蹤，請在結束回報中告知使用者。`);
   }
@@ -472,7 +527,10 @@ function readState(path: string): { state?: WorktreeState; problem?: string } {
   let parsed: WorktreeState;
   try { parsed = readJson(path) as unknown as WorktreeState; } catch (error) { return { problem: (error as Error).message }; }
   if (parsed.version !== 1 || !parsed.baseline || typeof parsed.baseline.file_digests !== "object") return { problem: `unsupported state version ${JSON.stringify(parsed.version ?? null)}` };
-  return { state: { ...parsed, checks: parsed.checks || [], reviews: parsed.reviews || [], notices: parsed.notices || [], pause: parsed.pause || null, prepared: parsed.prepared || null, stop_blocks: parsed.stop_blocks || null } };
+  // Fields an older version wrote and this one no longer reads are dropped.
+  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown };
+  delete kept.strict_docs;
+  return { state: { ...kept, legacy_noted: Array.isArray(kept.legacy_noted) ? kept.legacy_noted.filter((item) => typeof item === "string") : [], checks: parsed.checks || [], reviews: parsed.reviews || [], notices: parsed.notices || [], pause: parsed.pause || null, prepared: parsed.prepared || null, stop_blocks: parsed.stop_blocks || null } };
 }
 
 // Locked read-modify-write of a worktree's state. A missing state starts from a baseline of the
@@ -502,13 +560,25 @@ export function recordsDirectory(root: string, cwd: string): string {
 }
 
 export function riskChecklistPath(): string { return join(homedir(), ".agents", "skills", "workflow", "risk-checklist.md"); }
+export function docTypesPath(): string { return join(homedir(), ".agents", "skills", "project-docs", "references", "doc-types.md"); }
 
+// The information paragraph's lines for each legacy-format document not yet reported under this baseline.
+export function takeLegacyLines(state: WorktreeState, evaluation: Evaluation): string[] {
+  const noted = state.legacy_noted ??= [];
+  const fresh = evaluation.legacyDocs.filter((entry) => !noted.includes(entry.path));
+  noted.push(...fresh.map((entry) => entry.path));
+  return fresh.map((entry) => `資訊：${displayText(entry.path)}：${entry.reason === "format" ? "沿用專案既有格式，未檢查必要章節" : "同一個 doc_type 本來就有多份，未檢查重複"}`);
+}
 // Read-only Lookup reminder: project documents that cover the changed paths, and changed paths no
 // document covers (tests, generated files and repository metadata excluded). Nothing is recorded.
-export function docLookup(repo: string, paths: string[]): { docs: { path: string; matched_by: string[] }[]; uncovered: string[] } {
-  const found = lookupDocs(repo, DOC_ROOT, paths) as unknown as { docs: { path: string; matched_by: string[] }[]; uncovered: string[] };
+// related_unindexed walks the repository for Markdown, so only callers that can afford it ask for it;
+// the stop hook, which runs under a time budget, does not.
+type Lookup = { docs: { path: string; matched_by: string[] }[]; uncovered: string[]; related_unindexed?: JsonObject[]; related_unindexed_truncated?: number };
+export function docLookup(repo: string, paths: string[], withUnindexed = false): Lookup {
+  const found = lookupDocs(repo, DOC_ROOT, paths) as unknown as Lookup;
   return {
     docs: found.docs.map((doc) => ({ path: relative(repo, doc.path).replaceAll("\\", "/"), matched_by: doc.matched_by })),
-    uncovered: found.uncovered.filter((path) => !isDocExemptPath(path))
+    uncovered: found.uncovered.filter((path) => !isDocExemptPath(path)),
+    ...(withUnindexed ? (relatedUnindexed(repo, DOC_ROOT, paths) as unknown as Partial<Lookup>) : {})
   };
 }

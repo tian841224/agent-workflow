@@ -2,7 +2,7 @@
 // document's format, List and Stale inspect the whole docs tree. Nothing here records state.
 import { relative, resolve } from "node:path";
 import { git, option, output } from "./core.js";
-import { checkDocument, docs, lookupDocs } from "./doc-index.js";
+import { checkDocument, docs, lookupDocs, relatedUnindexed } from "./doc-index.js";
 
 type Options = Map<string, string | boolean | string[]>;
 const paths = (o: Options) => option(o, "paths").split(",").map((v) => v.trim()).filter(Boolean);
@@ -16,5 +16,5 @@ export function projectDoc(options: Options): number {
   const result = docs(root, docRoot);
   if (action === "List") { output(result); return 0; }
   if (action === "Stale") { output(result.filter((item) => { const rel = relative(root, String(item.path)); const covered = Array.isArray(item.covers) ? item.covers.map(String) : []; const docTime = Number(git(root, ["log", "-1", "--format=%ct", "--", rel]).stdout || 0); const codeTime = covered.length ? Number(git(root, ["log", "-1", "--format=%ct", "--", ...covered]).stdout || 0) : 0; return codeTime > docTime; })); return 0; }
-  output(lookupDocs(root, docRoot, paths(options), result)); return 0;
+  const requested = paths(options); output({ ...lookupDocs(root, docRoot, requested, result), ...relatedUnindexed(root, docRoot, requested) }); return 0;
 }
