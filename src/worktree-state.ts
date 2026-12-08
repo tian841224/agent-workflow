@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync 
 import { homedir } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
 import { JsonObject, git, normal, now, projectIdentity, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
-import { checkDocument, docTypeOf, formatIssues, isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
+import { cardKey, cardOf, checkDocument, docTypeOf, formatIssues, indexOutdated, isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
@@ -239,8 +239,10 @@ function fingerprint(changes: Change[]): string {
   return sha256(changes.map((change) => `${change.path}\0${change.digest}`).sort().join("\n"));
 }
 
-// A changed document whose format is not checked: the project's own layout, or a duplicate doc_type it already had.
-export type LegacyDoc = { path: string; reason: "format" | "duplicate" };
+// Information lines about changed documents that never block: a format that is not checked (the
+// project's own layout, or a duplicate doc_type it already had), a card without a description, and an
+// architecture document whose index block no longer matches the cards (`path` is that document).
+export type LegacyDoc = { path: string; reason: "format" | "duplicate" | "description" | "index"; digest?: string };
 export type Missing = { item: "check" | "doc" | "review"; detail: string; remedy: string };
 export type Evaluation = {
   changes: Change[];
@@ -249,7 +251,6 @@ export type Evaluation = {
   checkFingerprint: string;
   reviewFingerprint: string;
   docIssues: { path: string; issues: string[] }[];
-  // Changed documents that declare a doc_type but never met the format: the project's own layout, not checked.
   legacyDocs: LegacyDoc[];
   missing: Missing[];
   // True when nothing blocks the stop: no code change and clean docs, or condition A.
@@ -336,36 +337,49 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
 // The remedy follows the kinds of issue found; pause is ruled out because it lets one stop through
 // and the same document is checked again at the next.
 function docRemedy(entry: { path: string; issues: string[] }): string {
+  const isCovers = (issue: string): boolean => /non-empty covers list$/.test(issue);
   const sections = entry.issues.some((issue) => issue.startsWith("missing required section"));
   const duplicate = entry.issues.some((issue) => issue.startsWith("duplicate singleton"));
-  const other = entry.issues.some((issue) => !issue.startsWith("missing required section") && !issue.startsWith("duplicate singleton"));
+  const covers = entry.issues.some(isCovers);
+  const other = entry.issues.some((issue) => !issue.startsWith("missing required section") && !issue.startsWith("duplicate singleton") && !isCovers(issue));
   const steps = [
     sections ? "補上缺少的章節，把既有內容整理進對應章節" : "",
+    covers ? "補上 covers（這份文件對應的程式路徑，例如 covers: [src/party/]）" : "",
     other ? "修正 frontmatter（doc_type、covers）" : "",
     duplicate ? "同一個 doc_type 只能有一份，合併或移除重複的文件" : ""
   ].filter(Boolean).join("；");
   return `直接修正這份文件：依 ${displayText(docTypesPath())} ${steps}。不要用 pause 跳過，pause 只放行這一次，下一次結束仍會檢查這份文件（驗證：agent-workflow project-doc --action Check --doc ${quoteArg(entry.path)}）`;
 }
 
-// project-doc Check for changed project documents: Markdown under the doc root that declares a
-// doc_type. Other Markdown has no format contract and is never checked. A document must not get
-// worse: one that is new, or had no doc_type at the baseline, must pass Check; one that passed at the
-// baseline must still pass; one that already failed at the baseline is the project's own format and is
-// only reported. A duplicate singleton doc_type blocks only a document that is new or changed its
-// doc_type; an existing document is not blamed for a copy that was already there. A baseline content
-// that cannot be read is judged strictly. Only documents that fail Check have their baseline read.
+// project-doc Check for changed project documents: Markdown under the doc root that has a card
+// (doc_type or covers in the frontmatter). Other Markdown has no format contract and is
+// never checked. A card needs covers; the section format applies only to a document that declares a
+// doc_type, and that part must not get worse: one that is new, or had no doc_type at the baseline,
+// must pass Check; one that passed at the baseline must still pass; one that already failed at the
+// baseline is the project's own format and is only reported, except for a covers problem it did not
+// have: that blocks, since the document would silently leave every Lookup. A duplicate singleton doc_type blocks
+// only a document that is new or changed its doc_type; an existing document is not blamed for a copy
+// that was already there. A baseline content that cannot be read is judged strictly. Only documents
+// that fail Check have their baseline judged.
+//
+// Two reminders ride along and never block: a changed card without a description, and, only when some
+// card was added, removed or edited, an architecture document whose index block no longer matches the
+// cards. The index is compared only then because the comparison scans every document under the doc root.
 function documentIssues(root: string, repo: string, state: WorktreeState, changes: Change[]): { issues: { path: string; issues: string[] }[]; legacy: LegacyDoc[] } {
+  const paths = changes.filter((change) => change.path.endsWith(".md") && change.path.startsWith(`${DOC_ROOT}/`));
+  const current = new Map<string, string>();
+  for (const change of paths) {
+    if (change.status === "deleted") continue;
+    try { current.set(change.path, readFileSync(join(repo, change.path), "utf8")); } catch { /* unreadable: not judged */ }
+  }
   const failing: { path: string; found: string[] }[] = [];
-  for (const change of changes) {
-    if (change.status === "deleted" || !change.path.endsWith(".md") || !change.path.startsWith(`${DOC_ROOT}/`)) continue;
-    let content: string;
-    try { content = readFileSync(join(repo, change.path), "utf8"); } catch { continue; }
-    if (!docTypeOf(content)) continue;
-    const found = checkDocument(repo, DOC_ROOT, join(repo, change.path));
-    if (found.length) failing.push({ path: change.path, found });
+  for (const [path, content] of current) {
+    if (!cardOf(content)) continue;
+    const found = checkDocument(repo, DOC_ROOT, join(repo, path));
+    if (found.length) failing.push({ path, found });
   }
   // A path dirty at baseline has a content copy keyed by its digest; a clean one comes from the baseline commit in one git call.
-  const committed = failing.length ? readCommitObjects(repo, state.baseline.head_sha, failing.map((entry) => entry.path).filter((path) => state.baseline.file_digests[path] === undefined), COPY_LIMIT_BYTES) : new Map();
+  const committed = paths.length ? readCommitObjects(repo, state.baseline.head_sha, paths.map((change) => change.path).filter((path) => state.baseline.file_digests[path] === undefined), COPY_LIMIT_BYTES) : new Map();
   const baselineOf = (path: string): string | undefined => {
     const digest = state.baseline.file_digests[path];
     if (digest !== undefined) {
@@ -380,12 +394,28 @@ function documentIssues(root: string, repo: string, state: WorktreeState, change
     const before = baselineOf(path);
     const typeBefore = before === undefined ? undefined : docTypeOf(before);
     if (before === undefined || !typeBefore) { issues.push({ path, issues: found }); continue; }
-    if (formatIssues(before).length) { legacy.push({ path, reason: "format" }); continue; }
+    const beforeIssues = formatIssues(before);
+    if (beforeIssues.length) {
+      // The baseline's own sections are the project's format, but a covers problem it did not have is new: the document would drop out of Lookup unnoticed.
+      const isCovers = (issue: string): boolean => issue.includes("covers");
+      const fresh = beforeIssues.some(isCovers) ? [] : found.filter(isCovers);
+      if (fresh.length) issues.push({ path, issues: fresh }); else legacy.push({ path, reason: "format" });
+      continue;
+    }
     // The baseline passed its own format check, so what is left is a copy of a singleton type that was already there.
     const kept = typeBefore === docTypeOf(readFileSync(join(repo, path), "utf8")) ? found.filter((issue) => !issue.startsWith("duplicate singleton")) : found;
     if (kept.length) issues.push({ path, issues: kept });
     else legacy.push({ path, reason: "duplicate" });
   }
+  let cardChanged = false;
+  for (const { path } of paths) {
+    const content = current.get(path);
+    const card = content === undefined ? undefined : cardOf(content);
+    if (card && !card.description) legacy.push({ path, reason: "description" });
+    if (!cardChanged && cardKey(baselineOf(path)) !== cardKey(content)) cardChanged = true;
+  }
+  const outdated = cardChanged ? indexOutdated(repo, DOC_ROOT) : undefined;
+  if (outdated) legacy.push({ ...outdated, reason: "index" });
   return { issues, legacy };
 }
 
@@ -562,22 +592,29 @@ export function recordsDirectory(root: string, cwd: string): string {
 export function riskChecklistPath(): string { return join(homedir(), ".agents", "skills", "workflow", "risk-checklist.md"); }
 export function docTypesPath(): string { return join(homedir(), ".agents", "skills", "project-docs", "references", "doc-types.md"); }
 
-// The information paragraph's lines for each legacy-format document not yet reported under this baseline.
+// The information paragraph's lines for each document not yet reported under this baseline. A format or
+// duplicate note is kept once per document, the other kinds once per document and kind.
 export function takeLegacyLines(state: WorktreeState, evaluation: Evaluation): string[] {
   const noted = state.legacy_noted ??= [];
-  const fresh = evaluation.legacyDocs.filter((entry) => !noted.includes(entry.path));
-  noted.push(...fresh.map((entry) => entry.path));
-  return fresh.map((entry) => `資訊：${displayText(entry.path)}：${entry.reason === "format" ? "沿用專案既有格式，未檢查必要章節" : "同一個 doc_type 本來就有多份，未檢查重複"}`);
+  const keyOf = (entry: LegacyDoc): string => entry.reason === "description" ? `description:${entry.path}` : entry.reason === "index" ? `index:${entry.path}:${entry.digest}` : entry.path;
+  const fresh = evaluation.legacyDocs.filter((entry) => !noted.includes(keyOf(entry)));
+  noted.push(...fresh.map(keyOf));
+  return fresh.map((entry) => {
+    const path = displayText(entry.path);
+    if (entry.reason === "description") return `資訊：${path}：缺少 description（一句話說明這份文件講什麼、何時要讀）`;
+    if (entry.reason === "index") return `資訊：文件卡片有異動，${path} 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新`;
+    return `資訊：${path}：${entry.reason === "format" ? "沿用專案既有格式，未檢查必要章節" : "同一個 doc_type 本來就有多份，未檢查重複"}`;
+  });
 }
 // Read-only Lookup reminder: project documents that cover the changed paths, and changed paths no
 // document covers (tests, generated files and repository metadata excluded). Nothing is recorded.
 // related_unindexed walks the repository for Markdown, so only callers that can afford it ask for it;
 // the stop hook, which runs under a time budget, does not.
-type Lookup = { docs: { path: string; matched_by: string[] }[]; uncovered: string[]; related_unindexed?: JsonObject[]; related_unindexed_truncated?: number };
+type Lookup = { docs: { path: string; description: string; doc_type?: string; description_missing?: true; matched_by: string[] }[]; uncovered: string[]; related_unindexed?: JsonObject[]; related_unindexed_truncated?: number };
 export function docLookup(repo: string, paths: string[], withUnindexed = false): Lookup {
   const found = lookupDocs(repo, DOC_ROOT, paths) as unknown as Lookup;
   return {
-    docs: found.docs.map((doc) => ({ path: relative(repo, doc.path).replaceAll("\\", "/"), matched_by: doc.matched_by })),
+    docs: found.docs.map(({ path, description, doc_type, description_missing, matched_by }) => ({ path: relative(repo, path).replaceAll("\\", "/"), description, ...(doc_type ? { doc_type } : {}), ...(description_missing ? { description_missing } : {}), matched_by })),
     uncovered: found.uncovered.filter((path) => !isDocExemptPath(path)),
     ...(withUnindexed ? (relatedUnindexed(repo, DOC_ROOT, paths) as unknown as Partial<Lookup>) : {})
   };

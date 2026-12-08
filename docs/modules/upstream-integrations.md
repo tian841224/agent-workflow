@@ -1,5 +1,6 @@
 ---
 doc_type: module
+description: 選用上游框架的安裝整合；改 upstream manifest 或 --integration 前先讀
 covers:
   - adapters/upstream-manifest.json
   - src/installer.ts

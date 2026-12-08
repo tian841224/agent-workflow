@@ -6,7 +6,7 @@
 
 ## 每一輪
 
-1. 執行 `agent-workflow review-mark --prepare`。它不寫 review 紀錄，只記下這次交給 reviewer 的範圍。輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`files`（含比對點 `base`／`since`，比對方式見 `diff_hint`）、`checks`、`doc_lookup`（命中的文件、沒有文件涵蓋的路徑與 `related_unindexed` 提到這些路徑的專案原有文件）、`risk_checklist` 與 `records_directory`（開發紀錄目錄）。
+1. 執行 `agent-workflow review-mark --prepare`。它不寫 review 紀錄，只記下這次交給 reviewer 的範圍。輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`files`（含比對點 `base`／`since`，比對方式見 `diff_hint`）、`checks`、`doc_lookup`（命中的文件、沒有文件涵蓋的路徑與 `related_unindexed` 提到這些路徑但還沒有卡片的專案原有文件）、`risk_checklist` 與 `records_directory`（開發紀錄目錄）。
 2. 以 `code-reviewer` 這個 agent 類型派 subagent。本次變更碰到資安邊界（外部輸入邊界如 API／CLI／Webhook、認證授權、SQL／檔案路徑／指令執行、金流、敏感資料）時，同一次平行派出 `security-reviewer` 類型；`code-reviewer` 回報潛在資安邊界時再補派。派出後在前景等所有 reviewer 回報，等待期間不結束回合：結束回合會觸發結束檢查，而 review 紀錄要等 reviewer 回報後才寫得出來，只會被擋下。這兩種類型由安裝器提供，hook 限制它們唯讀（Claude 只能 Read、Grep、Glob，比對 `--prepare` 的 `base`／`since` 副本時用 Read 讀副本與目前檔案；Codex 只能執行唯讀白名單指令（不含引號、`$`、括號、管線等 shell 語法），用 `cat` 讀副本，或 `git --no-pager diff --no-index -- <副本> <檔案>`，git 指令一律帶 `--no-pager`。`base` 是 `unavailable`（超過 8 MiB）或 `HEAD`（例如 submodule）時取不到基準內容，在派工指示附上該檔案修改前的內容）。改用其他類型派 reviewer 時沒有這個限制，派工指示要寫明只讀。派工指示附上：
    - 使用者原始需求原文與確認過的規格（非小修改從開發紀錄複製原文，不轉述）
    - `--prepare` 的完整輸出

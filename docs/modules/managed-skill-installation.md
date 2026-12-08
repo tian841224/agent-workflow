@@ -1,5 +1,6 @@
 ---
 doc_type: module
+description: 技能與入口檔的安裝、升級、驗證與解除安裝；改 installer 或 managed manifest 前先讀
 covers:
   - adapters/managed-manifest.json
   - adapters/codex/

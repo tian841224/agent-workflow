@@ -13,7 +13,7 @@ export const commandOptions: Record<string, string[]> = {
   "check-run": ["cwd", "none", "withdraw", "reason", "state-root"],
   "review-mark": ["cwd", "prepare", "result", "summary", "skip-reason", "state-root"],
   pause: ["cwd", "reason", "state-root"],
-  "project-doc": ["action", "paths", "doc", "doc-root", "repo-root"],
+  "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run"],
   "memory-context": ["platform", "event", "query", "cwd"],
   "contract-lint": ["root"]
 };

@@ -47,7 +47,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小範圍，修好後補上能擋住它的測試。 |
 | [fix-convergence](.agents/skills/fix-convergence/SKILL.md) | 同一任務第二次修正前，判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁。 |
 | [refactor-sweep](.agents/skills/refactor-sweep/SKILL.md) | 移除、合併、搬移或改名既有識別字時，追查引用與測試替身，確認文件和行為同步收斂。 |
-| [project-docs](.agents/skills/project-docs/SKILL.md) | 依路徑找出專案文件，依 6 種文件類型判斷何時建立與更新。 |
+| [project-docs](.agents/skills/project-docs/SKILL.md) | 依路徑找出專案文件，以卡片與自動索引關聯文件，依 6 種文件類型判斷何時建立與更新。 |
 | [project-bootstrap](.agents/skills/project-bootstrap/SKILL.md) | 分析專案架構與既有慣例，建立開發規範文件與一條指令可跑的測試。 |
 | [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，專案決策寫進 `docs/`，其餘寫進平台原生記憶。 |
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |

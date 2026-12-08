@@ -1,8 +1,10 @@
-// Project-document index and format rules shared by `project-doc` and the stop hook, which runs a
-// document Check from the lightweight hook bundle.
+// Project-document cards, index and format rules shared by `project-doc` and the stop hook, which
+// runs a document Check from the lightweight hook bundle. A card is the frontmatter that makes a
+// Markdown file findable (`covers`, with a `description`); `doc_type` is optional and only opts the document
+// in to the workflow's section format.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, posix, relative, resolve } from "node:path";
-import { JsonObject, isWithin, normalizeRepoPath } from "./core.js";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import { JsonObject, isWithin, normalizeRepoPath, sha256 } from "./core.js";
 
 // Repo-wide overviews are candidates, not implicit reads: Lookup lists them without matching covers.
 export const OVERVIEW_TYPES = ["architecture", "glossary"];
@@ -25,10 +27,49 @@ function coversOf(header: string): string[] {
   return items.map((item) => item.trim().replace(/^(["'])(.*)\1$/, "$2").trim()).filter(Boolean);
 }
 
-// The frontmatter doc_type that makes a Markdown file a project document; undefined for any other file.
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+// A folded or literal block scalar is read as one line: its indented lines joined by spaces.
+function descriptionOf(header: string): string {
+  const lines = header.split(/\r?\n/);
+  const at = lines.findIndex((line) => line.startsWith("description:"));
+  if (at < 0) return "";
+  let value = lines[at].slice("description:".length).trim();
+  if (/^[>|][+-]?$/.test(value)) {
+    const block: string[] = [];
+    for (const line of lines.slice(at + 1)) { if (!/^\s+\S/.test(line)) break; block.push(line.trim()); }
+    value = block.join(" ");
+  }
+  return value.replace(/^(["'])(.*)\1$/, "$2").trim();
+}
+
+export type Card = { docType?: string; description: string; covers: string[]; title: string; historical: boolean };
+
+// The card of a Markdown file, or undefined when its frontmatter has neither doc_type nor covers: a
+// `description` alone is what documentation sites put there and does not make a project document. `title` is the first heading outside a code fence, which stands in for a missing description.
+export function cardOf(content: string): Card | undefined {
+  const header = content.match(FRONTMATTER)?.[1];
+  if (header === undefined || !/^(?:doc_type|covers):/m.test(header)) return undefined;
+  return {
+    docType: header.match(/^doc_type:\s*(.+)$/m)?.[1].trim().replace(/^['"]|['"]$/g, "") || undefined,
+    description: descriptionOf(header), covers: coversOf(header), title: titleOf(content.split(/\r?\n/)),
+    historical: /^status:\s*['"]?historical['"]?\s*$/m.test(header)
+  };
+}
+
+// The frontmatter doc_type that opts a file in to the workflow's section format; undefined otherwise.
 export function docTypeOf(content: string): string | undefined {
-  const header = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)?.[1];
-  return header?.match(/^doc_type:\s*(.+)$/m)?.[1].trim().replace(/^['"]|['"]$/g, "") || undefined;
+  return cardOf(content)?.docType;
+}
+
+// Equal keys mean a card change that moves nothing in the index; an absent or non-card file has the empty key.
+export function cardKey(content: string | undefined): string {
+  const card = content === undefined ? undefined : cardOf(content);
+  return card ? JSON.stringify(card) : "";
+}
+
+export function cardWarnings(body: string): string[] {
+  const card = cardOf(body);
+  return card && !card.description ? ["missing description: one sentence on what the document covers and when to read it"] : [];
 }
 
 // A dated review or retired plan still matches paths it once covered; marking it `status: historical`
@@ -42,13 +83,11 @@ export function docs(root: string, directory: string): JsonObject[] {
       const next = join(path, entry.name);
       if (entry.isDirectory()) walk(next);
       else if (entry.isFile() && next.endsWith(".md")) {
-        const body = readFileSync(next, "utf8");
-        const header = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)?.[1];
-        const type = docTypeOf(body);
-        if (!type) continue;
-        const entry: JsonObject = { path: next, doc_type: type, covers: coversOf(header || "") };
-        if (/^status:\s*['"]?historical['"]?\s*$/m.test(header || "")) historical.add(entry);
-        found.push(entry);
+        const card = cardOf(readFileSync(next, "utf8"));
+        if (!card) continue;
+        const item: JsonObject = { path: next, ...(card.docType ? { doc_type: card.docType } : {}), covers: card.covers, description: card.description, title: card.title || basename(next, ".md") };
+        if (card.historical) historical.add(item);
+        found.push(item);
       }
     }
   };
@@ -71,18 +110,19 @@ export function checkDocument(root: string, docRoot: string, path: string, entri
   return issues;
 }
 
-// The format rules a document's own content decides: frontmatter, doc_type, covers and sections. The
-// stop hook runs it on a document's baseline content to tell a document that once met the format
-// from one that never did.
+// The format rules a document's own content decides: frontmatter, covers, and, for a document that
+// declares a doc_type, the type and its sections. The stop hook runs it on a document's baseline content
+// to tell a document that once met the format from one that never did.
 export function formatIssues(body: string): string[] {
-  const headerMatch = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  const headerMatch = body.match(FRONTMATTER);
   if (!headerMatch) return ["missing or invalid frontmatter"];
   const header = headerMatch[1];
   const rawType = header.match(/^doc_type:\s*(.+)$/m)?.[1].trim().replace(/^['"]|['"]$/g, "") || "";
   const issues: string[] = [];
-  if (!DOC_TYPES.has(rawType)) issues.push(`doc_type must be one of: ${[...DOC_TYPES].join(", ")}`);
+  if (rawType && !DOC_TYPES.has(rawType)) issues.push(`doc_type must be one of: ${[...DOC_TYPES].join(", ")}`);
   const coverValues = coversOf(header);
-  if (["flow", "module", "api", "decision"].includes(rawType) && !coverValues.length) issues.push(`${rawType} documents require a non-empty covers list`);
+  // Overview types may leave covers empty; a card without a doc_type needs it to be found at all.
+  if ((!rawType || ["flow", "module", "api", "decision"].includes(rawType)) && !coverValues.length) issues.push(rawType ? `${rawType} documents require a non-empty covers list` : "a document card requires a non-empty covers list");
   for (const cover of coverValues) {
     if (!cover || cover.includes("..") || cover.includes("[") || cover.includes("]") || cover.includes("\\") || cover.startsWith("/")) issues.push(`invalid covers path: ${cover}`);
   }
@@ -104,8 +144,12 @@ export function lookupDocs(root: string, docRoot: string, requestedPaths: string
       return normalizedRequested[index] === normalizedCover || (normalizedCover.endsWith("/") && normalizedRequested[index].startsWith(normalizedCover));
     }));
     matchedBy.forEach((path) => matched.add(normalizeRepoPath(path)));
-    return { ...item, doc_type: String(item.doc_type), matched_by: matchedBy };
-  }).filter((item) => !OVERVIEW_TYPES.includes(String(item.doc_type)) && item.matched_by.length > 0).sort((left, right) => Number(right.matched_by.length) - Number(left.matched_by.length));
+    return { item, matchedBy };
+  }).filter(({ item, matchedBy }) => !OVERVIEW_TYPES.includes(String(item.doc_type)) && matchedBy.length > 0).sort((left, right) => right.matchedBy.length - left.matchedBy.length)
+    .map(({ item, matchedBy }) => ({
+      path: item.path, ...(item.doc_type ? { doc_type: String(item.doc_type) } : {}), covers: item.covers,
+      description: item.description || item.title, ...(item.description ? {} : { description_missing: true }), matched_by: matchedBy
+    }));
   const overview_candidates = current.filter((item) => OVERVIEW_TYPES.includes(String(item.doc_type))).map((item) => ({ path: item.path, doc_type: item.doc_type, reason: "repo-wide overview; read when the change affects layering, placement or shared terms" }));
   return { docs: mapped, overview_candidates, uncovered: requested.filter((path) => !matched.has(normalizeRepoPath(path))) } as unknown as JsonObject;
 }
@@ -128,7 +172,7 @@ export function isDocExemptPath(path: string): boolean {
   return DOC_EXEMPT_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-// Project documents that predate the workflow have no doc_type, so `covers` never routes an agent to
+// Project documents that predate the workflow have no card, so `covers` never routes an agent to
 // them. Lookup lists the Markdown under docs/ and every README whose text names a changed path, its
 // directory or the directory's name, and leaves it to the agent whether any of them matters.
 const UNINDEXED_LIMIT = 20;
@@ -214,7 +258,7 @@ export function relatedUnindexed(root: string, docRoot: string, requested: strin
   for (const file of scan.files) {
     let body: string;
     try { if (statSync(file).size > UNINDEXED_FILE_LIMIT_BYTES) continue; body = readFileSync(file, "utf8"); } catch { continue; }
-    if (docTypeOf(body)) continue;
+    if (cardOf(body)) continue;
     for (let tier = 0; tier < patterns.length; tier += 1) {
       const found = patterns[tier]?.exec(body);
       if (!found) continue;
@@ -232,4 +276,79 @@ export function relatedUnindexed(root: string, docRoot: string, requested: strin
   hits.sort((left, right) => left.tier - right.tier || left.path.localeCompare(right.path));
   const related = hits.slice(0, UNINDEXED_LIMIT).map((hit) => ({ path: hit.path, title: hit.title, matched: hit.matched, matched_by: hit.matched_by }));
   return { related_unindexed: related, ...(hits.length > UNINDEXED_LIMIT ? { related_unindexed_truncated: hits.length - UNINDEXED_LIMIT } : {}), ...(scan.incomplete || requested.length > UNINDEXED_PATH_LIMIT ? { related_unindexed_incomplete: true } : {}) } as unknown as JsonObject;
+}
+
+// The index block in the architecture document is generated from the cards, so it is never edited by
+// hand and is replaced as a whole.
+export const INDEX_START = "<!-- agent-workflow:doc-index:start -->";
+export const INDEX_END = "<!-- agent-workflow:doc-index:end -->";
+
+// Documents that declare doc_type: architecture. More than one is a format error reported elsewhere;
+// callers decide what to do with it.
+export function architectureDocs(entries: JsonObject[]): string[] {
+  return entries.filter((item) => item.doc_type === "architecture" && !historical.has(item)).map((item) => String(item.path)).sort();
+}
+
+const linkTarget = (path: string): string => path.replace(/[ ()%<>]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+
+// Text from a document goes into a generated Markdown line: line breaks become spaces, angle brackets
+// are entities (so a marker or HTML in a description cannot close the block), and square brackets are
+// escaped so a title or description cannot open a link of its own.
+const plain = (text: string): string => text.replace(/\s+/g, " ").trim().replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\\[\]]/g, "\\$&");
+
+// One line per current card other than the architecture document itself, sorted by path. Links are
+// relative to the architecture document, or to the repository root when there is none yet.
+export function indexLines(root: string, entries: JsonObject[], architecture: string): string[] {
+  return entries.filter((item) => !historical.has(item) && String(item.path) !== architecture)
+    .map((item) => ({ path: String(item.path), relativePath: relative(root, String(item.path)).replaceAll("\\", "/"), item }))
+    .sort((left, right) => (left.relativePath < right.relativePath ? -1 : left.relativePath > right.relativePath ? 1 : 0))
+    .map(({ path, item }) => {
+      const link = linkTarget(relative(architecture ? dirname(architecture) : root, path).replaceAll("\\", "/"));
+      const covers = Array.isArray(item.covers) ? item.covers.map(String) : [];
+      return `- [${plain(String(item.title))}](${link})：${plain(String(item.description || item.title))}${covers.length ? `（covers: ${covers.map(plain).join(", ")}）` : ""}`;
+    });
+}
+
+// Offset of the end of the architecture document's `## Documents` section, or undefined without one.
+function documentsSectionEnd(body: string): number | undefined {
+  let fenced = false; let offset = 0; let inside = false;
+  for (const line of body.split("\n")) {
+    const text = line.replace(/\r$/, "");
+    if (/^\s*(```|~~~)/.test(text)) fenced = !fenced;
+    else if (!fenced && /^##\s/.test(text)) { if (inside) return offset; inside = /^##\s+Documents\s*$/i.test(text); }
+    offset += line.length + 1;
+  }
+  return inside ? body.length : undefined;
+}
+
+// The architecture document's content with its index block set to `lines`; everything outside the
+// block is untouched. A missing block goes at the end of the `## Documents` section, or into a new
+// one at the end of the document. Throws on markers that do not pair up, rather than guess which text to replace.
+export function applyIndex(body: string, lines: string[]): string {
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  const starts = body.split(INDEX_START).length - 1; const ends = body.split(INDEX_END).length - 1;
+  const start = body.indexOf(INDEX_START); const end = body.indexOf(INDEX_END);
+  if (starts > 1 || ends > 1 || starts !== ends || (starts === 1 && end < start)) throw new Error(`doc-index markers are malformed: expected at most one ${INDEX_START} followed by one ${INDEX_END}`);
+  const block = [INDEX_START, ...lines, INDEX_END].join(eol);
+  if (starts === 1) return `${body.slice(0, start)}${block}${body.slice(end + INDEX_END.length)}`;
+  if (!lines.length) return body;
+  const section = documentsSectionEnd(body);
+  if (section === undefined) return `${body.replace(/\s+$/, "")}${eol}${eol}## Documents${eol}${eol}${block}${eol}`;
+  const tail = body.slice(section);
+  return `${body.slice(0, section).replace(/\s+$/, "")}${eol}${eol}${block}${eol}${tail ? eol + tail : ""}`;
+}
+
+// The architecture document (repo-relative) whose index block no longer matches the cards, with a digest
+// of the index it should hold, or undefined when it matches or there is no single architecture document.
+// The digest tells two stale states apart, so a reminder is not silenced by an earlier one. Scans the whole doc root, so callers run
+// it only after a card changed.
+export function indexOutdated(root: string, docRoot: string): { path: string; digest: string } | undefined {
+  const entries = docs(root, docRoot);
+  const architecture = architectureDocs(entries);
+  if (architecture.length !== 1) return undefined;
+  const body = readFileSync(architecture[0], "utf8");
+  const lines = indexLines(root, entries, architecture[0]);
+  let current: boolean;
+  try { current = applyIndex(body, lines) === body; } catch { current = false; }
+  return current ? undefined : { path: relative(root, architecture[0]).replaceAll("\\", "/"), digest: sha256(lines.join("\n")) };
 }

@@ -1,5 +1,6 @@
 ---
 doc_type: module
+description: 測試範圍、執行入口與 CI；改測試或 CI 設定前先讀
 covers:
   - tests-node/
   - scripts/run-tests.mjs

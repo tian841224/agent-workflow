@@ -1,5 +1,6 @@
 ---
 doc_type: module
+description: 工作樹狀態、check-run、review-mark、pause、session-start、stop-check、scratch、記憶與專案文件的 Lookup、檢查與索引；改 runtime 程式與其測試前先讀
 covers:
   - src/cli.ts
   - src/hook-entry.ts
@@ -25,7 +26,7 @@ covers:
 
 ## Responsibility
 
-runtime 只做能機械判定的事：以工作樹為單位保存基準快照與檢查、review、暫停紀錄，並由結束 hook（`stop-check`）判斷改過程式的工作能不能結束。另外提供專案文件的 Lookup 與格式檢查、其他平台原生記憶的讀取與注入，以及驗證文件引用的 `contract-lint`。
+runtime 只做能機械判定的事：以工作樹為單位保存基準快照與檢查、review、暫停紀錄，並由結束 hook（`stop-check`）判斷改過程式的工作能不能結束。另外提供專案文件的 Lookup、格式檢查與索引、其他平台原生記憶的讀取與注入，以及驗證文件引用的 `contract-lint`。
 
 規格是否確認、選了哪些檢查、review 是否真的由獨立 agent 執行、暫停理由是否合理，都不由 runtime 判斷，交給 [workflow](../../.agents/skills/workflow/SKILL.md) 的規則、reviewer 與使用者。
 
@@ -39,7 +40,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 | `agent-workflow.mjs` | `check-run` | 透過 scratch supervisor 執行 `--` 之後的檢查指令並記錄結果；`--none --reason` 記錄專案沒有可執行的檢查；`--withdraw --reason -- <指令>` 撤回打錯或不再適用的指令 |
 | | `review-mark` | `--prepare` 輸出 review 範圍並記下當時的完整指紋；`--result pass\|fail --summary` 記錄一輪 review，只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更的略過理由 |
 | | `pause` | `--reason` 記錄一次性暫停 |
-| | `project-doc` | `--action Lookup\|Check\|List\|Stale` |
+| | `project-doc` | `--action Lookup\|Check\|List\|Stale\|Index`（`Index` 可加 `--dry-run`） |
 | | `memory-context` | `--event` 由 hook 注入記憶；`--query` 主動查詢 |
 | | `contract-lint` | 檢查 `.agents/`、`adapters/`、`docs/`、`README.md`、`AGENTS.md` 引用的指令、選項、本機連結與已移除名稱 |
 | | `install`／`repair`／`verify`／`uninstall` | 見 [managed skill installation](managed-skill-installation.md) |
@@ -56,13 +57,13 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `review-mark --result pass|fail --summary > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同）> 保存本輪內容副本與 file_digests（下一輪 delta 的比對點）> 以 review 指紋記錄結果`
 
-`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案、對改過的專案文件執行 Check > 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
+`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案、對改過的專案文件（有卡片的）執行 Check > 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
 
 條件 A（開發完畢）需要同時成立：
 
 - 以目前的程式碼指紋，至少 1 筆有效的 `check-run` 通過；沒有任何有效的執行紀錄時，以 `--none` 紀錄代替。
 - 每個有效指令最近一次的結果都是通過；失敗的指令要重跑到通過，或以 `--withdraw` 撤回。
-- 本次改過、位於 `docs/` 且帶 `doc_type` 的文件格式不退步：基準時不存在或沒有 `doc_type` 的文件必須通過 `project-doc Check`；基準時存在且通過的必須仍通過；基準時已不通過的文件是專案自己的格式，不擋。重複的 `doc_type`（`architecture`／`glossary` 只能有一份）只擋這次新建或改了 `doc_type` 的文件，`doc_type` 沒變的既有文件不因重複擋下。不擋的文件附資訊行：缺章節、frontmatter 這類格式問題是「沿用專案既有格式，未檢查必要章節」，既有的重複是「同一個 doc_type 本來就有多份，未檢查重複」。資訊行以「資訊：」開頭、獨立成段（擋下訊息中在缺少項目之後空一行；放行與 pause 放行的訊息中另起一段），同一份文件在同一基準下只顯示一次（狀態的 `legacy_noted`，重建基準時清除；Antigravity 放行時沒有訊息欄位，留到下次 `session-start` 或擋下時）。基準內容：先對改過且帶 `doc_type` 的文件跑 Check，只有不通過的才讀基準內容；基準時已髒的檔案取狀態中的內容副本，乾淨的以 `git cat-file --batch-check` 加一次 `--batch` 從基準 commit 讀；讀不到時按必須通過處理。擋下的補救文字依 issue 種類說明（缺章節、frontmatter、重複的 `doc_type`），指示直接修正該文件並指向安裝位置 `~/.agents/skills/project-docs/references/doc-types.md`；不用 `pause` 跳過，因為它只放行一次。
+- 本次改過、位於 `docs/` 且有卡片（frontmatter 有 `covers` 或 `doc_type` 任一；只有 `description` 的 frontmatter 是文件網站的慣例，不算卡片，該文件視為未關聯，不檢查）的文件格式不退步：卡片的 `covers` 必須非空且格式正確（`architecture`／`glossary` 除外），基準時沒有 `doc_type` 的卡片一律照此判斷，空白就擋下；帶 `doc_type` 的文件另外要通過區塊格式：基準時不存在或沒有 `doc_type` 的文件必須通過 `project-doc Check`；基準時存在且通過的必須仍通過；基準時已不通過的文件是專案自己的格式，不擋，但 `covers` 的問題（空清單、非清單、無效路徑）單獨判斷：基準時 `covers` 沒問題而現在有就擋，基準時就有 `covers` 問題的才放行。沒有 `doc_type` 的卡片不檢查區塊。重複的 `doc_type`（`architecture`／`glossary` 只能有一份）只擋這次新建或改了 `doc_type` 的文件，`doc_type` 沒變的既有文件不因重複擋下。不擋的文件附資訊行：缺章節、frontmatter 這類格式問題是「沿用專案既有格式，未檢查必要章節」，既有的重複是「同一個 doc_type 本來就有多份，未檢查重複」；改過的卡片缺 `description` 是「缺少 description（…）」；這次有卡片新增、刪除或改了 `description`／`covers`／標題，且 `architecture` 文件的索引區塊與目前的卡片不一致時，附「文件卡片有異動，… 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新」。資訊行以「資訊：」開頭、獨立成段（擋下訊息中在缺少項目之後空一行；放行與 pause 放行的訊息中另起一段），同一基準下，格式與重複的資訊行每份文件只顯示一次，缺 description 的資訊行每份文件只顯示一次，索引的資訊行對每個「預期索引內容」只顯示一次（key 帶預期索引的 digest，所以跑過 Index 後再有卡片變動會再提醒）（狀態的 `legacy_noted`，重建基準時清除；Antigravity 放行時沒有訊息欄位，留到下次 `session-start` 或擋下時）。基準內容：對這次改過的 `docs/` Markdown 一次讀齊基準內容（基準時已髒的檔案取狀態中的內容副本，乾淨的以 `git cat-file --batch-check` 加一次 `--batch` 從基準 commit 讀），格式不通過的文件用它判斷不退步，所有改過的文件用它比對卡片有沒有變動；讀不到時按必須通過處理。索引只在卡片有變動時才比對：比對要走訪整個 `docs/`，所以沒有卡片變動的結束不做；沒有 `architecture` 文件或有多份時不提醒。擋下的補救文字依 issue 種類說明（缺章節、缺 `covers`、frontmatter、重複的 `doc_type`），指示直接修正該文件並指向安裝位置 `~/.agents/skills/project-docs/references/doc-types.md`；不用 `pause` 跳過，因為它只放行一次。
 - 以目前的 review 指紋，最後一筆紀錄是 `pass` 的 review 或略過理由。
 
 暫停（條件 B）只讓下一次結束放行一次，用過即清除。
@@ -103,7 +104,8 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - **scratch**：每次 `check-run` 建立 UUID 目錄並把 `TEMP`、`TMP`、`TMPDIR` 指向其中的 `temp/`；supervisor 與實際指令的 PID 都登記在擁有者紀錄。指令留在呼叫端的 process group（不另建 group），平台以 process group 終止工具呼叫（逾時或取消）時，檢查指令與它的子孫會跟著結束，`check-run` 不會留下紀錄，`stop-check` 照常要求重跑；沒有逾時的終端機手動執行時要自行 Ctrl+C。指令結束即刪除；程序已不存在的 `run` 目錄由下一次 `check-run` 補清，仍有存活程序或啟動狀態不明的目錄保留。v7 留下的 `task`／`session` 目錄只讀取、不回收。從 state root 到 scratch 目錄的任何一層是連結時拒絕操作（`src/path-guard.ts`，安裝器共用同一個檢查）；資料內的連結只移除連結本身。
 - **記憶**：`memory-context` 只注入其他平台的原生記憶，目前平台由平台自己載入。來源與格式寫在 `src/native-memory.ts` 開頭：Claude 讀 `projects/<slug>/memory`（專案）與 `agent-memory/*/MEMORY.md`（通用）；Codex 讀 `memories` 與 `memories_v2` 的 `memory_summary.md`（通用）與 `MEMORY.md` 分塊（`applies_to: cwd=` 指向本 repo 的是專案，其餘只取 `## User preferences`）；Gemini 讀 `~/.gemini/antigravity/knowledge` 與 `~/.gemini/GEMINI.md` 的 `## Gemini Added Memories`（通用），不讀 `brain/`。各平台入口檔的受管區塊與超過 256 KiB 的檔案不讀。記憶原樣讀取，不過濾內容；秘密不寫入記憶的規則由 learn skill 在寫入端負責。注入時標題、內容與索引行的路徑中的換行與控制字元一律換成空白，檔名無法偽造新的一行。
 - hook 注入分兩層，上限以字元計：全文最多 5 筆、1,200 字元，通用記憶一律入選，專案記憶要命中訊息的關鍵字（session 開始時沒有訊息，全部入選），相關度優先、同分取較新；其餘列成標題索引，最多 10 筆、300 字元。高頻停用詞不算關鍵字。`--query` 要求每個關鍵字都命中，不受兩層上限限制。同一個 session 內，已帶出全文的記憶兩層都不再出現；只列在索引的記憶不再重複列入索引，但之後變相關時仍會以全文帶出；context 壓縮後重新計算。
-- `project-doc Check` 驗證 frontmatter、`doc_type`、`covers` 與各類型的必要區塊，以及 `architecture`／`glossary` 只有一份；`Lookup` 不回傳 `status: historical` 的文件，另輸出 `related_unindexed`（最多 20 筆，超過時 `related_unindexed_truncated` 為省略筆數）：掃描 `docs/` 底下所有 `.md` 與 repo 內任何位置的 `README.md`／`readme.md`（略過 `.git`、`node_modules`、`vendor`、`dist`、`build` 等目錄、帶 `doc_type` 的文件與超過 256 KiB 的檔案），以本次路徑的完整路徑、所在目錄路徑、目錄名稱（長度小於 4 或 `src`、`lib`、`internal`、`cmd`、`test`、`docs` 等通用名稱不用，名稱以單字邊界、不分大小寫比對）找出命中的那一行；完整路徑命中排在目錄路徑之前、再排在名稱之前。走訪的目錄項目超過 20,000 個就停止（先走 `docs/` 再走其餘部分），輸出加 `related_unindexed_incomplete: true`。目錄路徑輸入（結尾 `/` 或實際是目錄）當成目錄本身，根目錄檔案不作為比對 key；`title` 取第一個 code fence 外的 `# ` 標題並截到 120 字元；比對每個層級（完整路徑、目錄路徑、名稱）合成一條 alternation regex，每個檔案最多 3 條 regex；輸入路徑超過 200 個時只取前 200 個，並輸出 `related_unindexed_incomplete: true`；`--prepare` 在釋放狀態鎖之後才執行這個 Lookup。它只出現在 `Lookup` 與 `review-mark --prepare` 的 `doc_lookup`，不放進 `stop-check` 的擋下訊息；`Stale` 只比較提交時間。
+- `project-doc Check` 驗證 frontmatter、`covers`（有卡片就要非空，`architecture`／`glossary` 除外），有 `doc_type` 時再驗證它與各類型的必要區塊，以及 `architecture`／`glossary` 只有一份；輸出 `[{ path, issues, warnings }]`，缺 `description` 只進 `warnings`、不影響結束碼，所以原本通過的文件不會因為缺 `description` 變成不通過，也不影響不退步的判斷（基準比對只看 `issues` 的規則）。`Lookup` 不回傳 `status: historical` 的文件，輸出三種狀態：`docs`（`covers` 命中的文件，有沒有 `doc_type` 都算；每筆有 `path`、`description`、`covers`、`matched_by`，有 `doc_type` 才有該欄位，缺 `description` 時以文件的第一個 code fence 外的 `# ` 標題代替並標 `description_missing: true`）、`related_unindexed`、`uncovered`；`review-mark --prepare` 的 `doc_lookup` 用同樣的欄位（不含 `covers`）。`related_unindexed`（最多 20 筆，超過時 `related_unindexed_truncated` 為省略筆數）：掃描 `docs/` 底下所有 `.md` 與 repo 內任何位置的 `README.md`／`readme.md`（略過 `.git`、`node_modules`、`vendor`、`dist`、`build` 等目錄、有卡片的文件與超過 256 KiB 的檔案），以本次路徑的完整路徑、所在目錄路徑、目錄名稱（長度小於 4 或 `src`、`lib`、`internal`、`cmd`、`test`、`docs` 等通用名稱不用，名稱以單字邊界、不分大小寫比對）找出命中的那一行；完整路徑命中排在目錄路徑之前、再排在名稱之前。走訪的目錄項目超過 20,000 個就停止（先走 `docs/` 再走其餘部分），輸出加 `related_unindexed_incomplete: true`。目錄路徑輸入（結尾 `/` 或實際是目錄）當成目錄本身，根目錄檔案不作為比對 key；`title` 取第一個 code fence 外的 `# ` 標題並截到 120 字元；比對每個層級（完整路徑、目錄路徑、名稱）合成一條 alternation regex，每個檔案最多 3 條 regex；輸入路徑超過 200 個時只取前 200 個，並輸出 `related_unindexed_incomplete: true`；`--prepare` 在釋放狀態鎖之後才執行這個 Lookup。它只出現在 `Lookup` 與 `review-mark --prepare` 的 `doc_lookup`，不放進 `stop-check` 的擋下訊息；`Stale` 只比較提交時間。
+- **文件索引**：`project-doc --action Index` 讀取 `docs/` 底下所有有卡片的文件（不含 `architecture` 文件本身與 `status: historical`），依 repo 相對路徑排序，每份一行 `- [標題](相對 architecture 文件的連結)：description（covers: 路徑, ...）`（沒有 `description` 用標題代替；連結中的空白、括號、`%`、`<`、`>` 以 `%XX` 跳脫），寫進 `architecture` 文件中 `<!-- agent-workflow:doc-index:start -->` 與 `<!-- agent-workflow:doc-index:end -->` 包住的區塊，區塊外的內容不動、重複執行不產生差異。沒有區塊時加在 `## Documents` 區塊的結尾（索引屬於這一節，且不碰既有內容），沒有該區塊則在文件末端新增 `## Documents`；沒有任何卡片也沒有區塊時不寫。標記沒有成對、重複或順序顛倒時拒絕（結束碼 1），不猜要取代哪一段。有多份 `architecture` 文件時拒絕；沒有時只輸出索引並提示建立。寫入前檢查檔案在 repo 內且路徑上沒有符號連結（`src/path-guard.ts` 的 `linkedWithin`），`--dry-run` 只輸出。輸出 `{ architecture, written, changed, index }`。索引行中 description、標題與 covers 的換行壓成空白，`<`、`>` 轉成 `&lt;`、`&gt;`（description 裡的結束標記無法提前關閉區塊），`[`、`]` 加反斜線（無法夾帶連結）。`--dry-run` 只要出現就是 dry-run，不看值，`--dry-run=false` 也不寫入。
 
 ## Unverified
 

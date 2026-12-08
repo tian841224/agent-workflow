@@ -1498,3 +1498,210 @@ test("state fields of the wrong type are ignored when the state is read", (t) =>
   assert.equal(blocked(result), false);
   assert.match(result.systemMessage, /^資訊：docs\/design\/02\.md：沿用專案既有格式/m);
 });
+
+// Document cards: a card is a frontmatter with covers or doc_type (a description alone is not one). Only a doc_type opts a
+// document in to the section format; a card always needs covers, and a missing description is a reminder.
+const PARTY_CARD_DOC = "---\ndescription: 玩家組隊流程，改到 party 套件前先讀\ncovers:\n  - internal/party/\n---\n\n# 03 Party\n\n概述\n";
+const NO_DESCRIPTION_LINE = /^資訊：docs\/design\/02\.md：缺少 description（一句話說明這份文件講什麼、何時要讀）$/m;
+
+test("a card without doc_type is not checked for sections", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/03-party.md", "# 03 Party\n\nOwner of internal/party/ package.\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "plain doc");
+  box.start();
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.equal(result.systemMessage, undefined);
+});
+
+test("a changed document that has a doc_type but no description is reminded, not blocked, once per baseline", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第一次"));
+  const first = box.stop();
+  assert.equal(blocked(first), false);
+  assert.match(first.systemMessage, NO_DESCRIPTION_LINE);
+  assert.match(first.systemMessage, /沿用專案既有格式/);
+  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第二次"));
+  assert.equal(box.stop().systemMessage, undefined, "already shown for this baseline");
+});
+
+test("a new card with a description and covers gets no reminder", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  assert.equal(box.stop().systemMessage, undefined);
+});
+
+test("a card whose covers became empty is blocked, and the remedy says to add covers", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "carded doc");
+  box.start();
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC.replace("covers:\n  - internal/party/\n", "covers: []\n"));
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /- 文件格式：docs\/design\/03-party\.md：a document card requires a non-empty covers list/);
+  assert.match(result.reason, /補上 covers/);
+  assert.doesNotMatch(result.reason, /補上缺少的章節/);
+});
+
+test("a Docusaurus-style document with only a description is not a card: editing it is not blocked and it stays in related_unindexed", (t) => {
+  const box = sandbox(t);
+  const doc = "---\ndescription: 組隊\nsidebar_position: 3\n---\n\n# 03 Party\n\nOwner of internal/party/ package.\n";
+  box.write("docs/design/03-party.md", doc);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "site doc");
+  box.start();
+  box.write("docs/design/03-party.md", doc.replace("Owner", "Maintainer"));
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.equal(result.systemMessage, undefined, "no description reminder either");
+  box.write("internal/party/service.go", "package party\n");
+  assert.deepEqual(box.prepare().json.doc_lookup.related_unindexed.map((doc) => doc.path), ["docs/design/03-party.md"]);
+});
+
+test("a new module document missing required sections is still blocked", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/modules/stats.md", "---\ndoc_type: module\ndescription: 統計\ncovers:\n  - src/stats/\n---\n\n# Stats\n\n## Responsibility\nx\n");
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /docs\/modules\/stats\.md：missing required section: ## entrypoints/);
+});
+
+const ARCH_WITH_BLOCK = "---\ndoc_type: architecture\ndescription: 架構\n---\n\n# Arch\n\n## Documents\n\n";
+const startMarker = "<!-- agent-workflow:doc-index:start -->";
+const endMarker = "<!-- agent-workflow:doc-index:end -->";
+const INDEX_LINE = /^資訊：文件卡片有異動，docs\/architecture\.md 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新$/m;
+
+function indexedSandbox(t) {
+  const box = sandbox(t);
+  box.write("docs/modules/app.md", MODULE_DOC.replace("doc_type: module\n", "doc_type: module\ndescription: app 模組\n"));
+  box.write("docs/architecture.md", `${ARCH_WITH_BLOCK}${startMarker}\n${endMarker}\n`);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "docs");
+  assert.equal(box.cli(["project-doc", "--action", "Index"]).status, 0);
+  box.git("commit", "-q", "-am", "index");
+  return box;
+}
+
+test("adding a card without regenerating the index reminds to run Index and does not block", (t) => {
+  const box = indexedSandbox(t);
+  box.start();
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.match(result.systemMessage, INDEX_LINE);
+});
+
+test("the Index reminder disappears once the index is regenerated", (t) => {
+  const box = indexedSandbox(t);
+  box.start();
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  assert.equal(box.cli(["project-doc", "--action", "Index"]).status, 0);
+  assert.equal(box.stop().systemMessage, undefined);
+});
+
+test("editing a card's description, or deleting a card, also reminds to run Index", (t) => {
+  const box = indexedSandbox(t);
+  box.start();
+  box.write("docs/modules/app.md", box.read("docs/modules/app.md").replace("app 模組", "app 模組（改）"));
+  assert.match(box.stop().systemMessage, INDEX_LINE);
+  const other = indexedSandbox(t);
+  other.start();
+  rmSync(join(other.repo, "docs/modules/app.md"));
+  assert.match(other.stop().systemMessage, INDEX_LINE);
+});
+
+test("a change to a card's body alone does not look at the index", (t) => {
+  const box = indexedSandbox(t);
+  writeFileSync(join(box.repo, "docs/architecture.md"), `${ARCH_WITH_BLOCK}${startMarker}\n- hand edited\n${endMarker}\n`);
+  box.git("commit", "-q", "-am", "stale block on purpose");
+  box.start();
+  box.write("docs/modules/app.md", box.read("docs/modules/app.md").replace("## Flow\nx\n", "## Flow\ny\n"));
+  assert.equal(box.stop().systemMessage, undefined, "no card field changed, so the index is not compared");
+});
+
+test("no Index reminder without an architecture document", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  assert.equal(box.stop().systemMessage, undefined);
+});
+
+test("doc_lookup lists carded documents under docs with their description, and no longer under related_unindexed", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC.replace("概述\n", "Owner of internal/party/ package.\n"));
+  box.write("docs/design/04-plain.md", "# 04 Plain\n\nAlso about internal/party/ things.\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "party docs");
+  box.start();
+  box.write("internal/party/service.go", "package party\n");
+  const lookup = box.prepare().json.doc_lookup;
+  assert.deepEqual(lookup.docs, [{ path: "docs/design/03-party.md", description: "玩家組隊流程，改到 party 套件前先讀", matched_by: ["internal/party/service.go"] }]);
+  assert.deepEqual(lookup.related_unindexed.map((doc) => doc.path), ["docs/design/04-plain.md"]);
+  assert.deepEqual(lookup.uncovered, []);
+});
+
+test("doc_lookup falls back to the title and flags a missing description, and keeps doc_type when present", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.deepEqual(box.prepare().json.doc_lookup.docs, [{ path: "docs/modules/app.md", description: "App", doc_type: "module", description_missing: true, matched_by: ["src/app.js"] }]);
+});
+
+test("a legacy-format document that loses its covers is blocked, though its sections were already failing", (t) => {
+  for (const [label, replacement] of [["empty", "covers: []\n"], ["invalid", "covers:\n  - ../etc\n"]]) {
+    const box = sandbox(t);
+    box.write("docs/design/02.md", LEGACY_DOC);
+    box.git("add", "-A");
+    box.git("commit", "-q", "-m", "legacy doc");
+    box.start();
+    box.write("docs/design/02.md", LEGACY_DOC.replace("covers:\n  - src/app.js\n", replacement));
+    const result = box.stop();
+    assert.equal(result.decision, "block", label);
+    assert.match(result.reason, label === "empty" ? /- 文件格式：docs\/design\/02\.md：module documents require a non-empty covers list$/m : /- 文件格式：docs\/design\/02\.md：invalid covers path: \.\.\/etc$/m);
+    assert.doesNotMatch(result.reason, /missing required section/, "only the new problem is reported");
+  }
+});
+
+test("a legacy-format document whose covers were already broken at the baseline is not blocked for them", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC.replace("covers:\n  - src/app.js\n", "covers: []\n"));
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc without covers");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("covers:\n  - src/app.js\n", "covers: []\n").replace("原本的內容", "改過"));
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("adding only a description to a legacy-format document is not blocked", (t) => {
+  const box = sandbox(t);
+  box.write("docs/design/02.md", LEGACY_DOC);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "legacy doc");
+  box.start();
+  box.write("docs/design/02.md", LEGACY_DOC.replace("doc_type: module\n", "doc_type: module\ndescription: 身分與 Session 的設計\n"));
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.equal(result.systemMessage, "資訊：docs/design/02.md：沿用專案既有格式，未檢查必要章節");
+});
+
+test("the Index reminder comes back when a later card change makes the index stale again", (t) => {
+  const box = indexedSandbox(t);
+  box.start();
+  box.write("docs/modules/app.md", box.read("docs/modules/app.md").replace("app 模組", "app 模組（改）"));
+  assert.match(box.stop().systemMessage, INDEX_LINE);
+  assert.equal(box.cli(["project-doc", "--action", "Index"]).status, 0);
+  assert.equal(box.stop().systemMessage, undefined);
+  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
+  assert.match(box.stop().systemMessage, INDEX_LINE);
+  assert.equal(box.stop().systemMessage, undefined, "the same stale index is reported once");
+});

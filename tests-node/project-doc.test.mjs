@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixtureTemp } from "./helpers/temp.mjs";
@@ -282,4 +282,210 @@ test("Lookup takes at most 200 request paths and says the result is incomplete p
   assert.equal(result.related_unindexed_incomplete, true);
   assert.equal(result.related_unindexed[0].matched_by, "pkg/zzzz199/");
   assert.equal("related_unindexed_incomplete" in relatedUnindexed(root, "docs", paths.slice(0, 200)), false);
+});
+
+// Document cards: `description` and `covers` in the frontmatter make a document findable; `doc_type`
+// is optional and only opts the document in to the workflow's section format.
+const PARTY_BODY = "# 03 Party\n\n概述\nOwner of internal/party/ package.\n";
+const PARTY_CARD = "---\ndescription: 玩家組隊流程，改到 party 套件前先讀\ncovers:\n  - internal/party/\n---\n\n";
+const SESSION_DOC = "---\ndoc_type: module\ncovers:\n  - internal/auth/\n  - internal/session/\n---\n\n# 02 — 身分與 Session\n\n內容\n";
+
+test("a carded document moves from related_unindexed to docs and carries its description", () => {
+  const plain = fixture("card-before", { "docs/design/03-party.md": PARTY_BODY });
+  const before = lookup(plain, "internal/party/service.go");
+  assert.deepEqual(before.docs, []);
+  assert.deepEqual(before.related_unindexed.map((doc) => doc.path), ["docs/design/03-party.md"]);
+
+  const carded = fixture("card-after", { "docs/design/03-party.md": PARTY_CARD + PARTY_BODY });
+  const after = lookup(carded, "internal/party/service.go");
+  assert.deepEqual(after.related_unindexed, []);
+  assert.equal(after.docs.length, 1);
+  assert.equal(after.docs[0].path, join(carded, "docs/design/03-party.md"));
+  assert.equal(after.docs[0].description, "玩家組隊流程，改到 party 套件前先讀");
+  assert.equal("doc_type" in after.docs[0], false, "a document without doc_type omits the key");
+  assert.equal("description_missing" in after.docs[0], false);
+  assert.deepEqual(after.uncovered, []);
+});
+
+test("a document whose frontmatter only has a description (Docusaurus or Jekyll style) is not a card and stays in related_unindexed", () => {
+  const root = fixture("card-description-only", { "docs/design/03-party.md": `---\ndescription: 組隊\ntitle: Party\n---\n\n${PARTY_BODY}` });
+  const result = lookup(root, "internal/party/service.go");
+  assert.deepEqual(result.docs, []);
+  assert.deepEqual(result.related_unindexed.map((doc) => [doc.path, doc.title]), [["docs/design/03-party.md", "03 Party"]]);
+  const checked = JSON.parse(run(["project-doc", "--action", "Index", "--repo-root", root, "--dry-run"]).stdout);
+  assert.deepEqual(checked.index, [], "not indexed either");
+});
+
+test("a document without a description is listed under its title and marked description_missing", () => {
+  const root = fixture("card-description-missing", { "docs/design/02.md": SESSION_DOC });
+  const result = lookup(root, "internal/auth/login.go");
+  assert.equal(result.docs[0].description, "02 — 身分與 Session");
+  assert.equal(result.docs[0].description_missing, true);
+  assert.equal(result.docs[0].doc_type, "module");
+});
+
+test("the title for a missing description skips a heading inside a code fence", () => {
+  const root = fixture("card-description-fence", { "docs/design/02.md": "---\ncovers: [internal/auth/]\n---\n\n```sh\n# not a title\n```\n\n# Real title\n" });
+  assert.equal(lookup(root, "internal/auth/x.go").docs[0].description, "Real title");
+});
+
+test("a quoted or folded description is read as one line", () => {
+  const root = fixture("card-description-styles", {
+    "docs/a.md": "---\ndescription: \"quoted: text\"\ncovers: [src/a/]\n---\n# A\n",
+    "docs/b.md": "---\ndescription: >\n  folded over\n  two lines\ncovers: [src/b/]\n---\n# B\n"
+  });
+  assert.equal(lookup(root, "src/a/x.ts").docs[0].description, "quoted: text");
+  assert.equal(lookup(root, "src/b/x.ts").docs[0].description, "folded over two lines");
+});
+
+test("Check on a card without doc_type needs covers but no sections; a missing description is only a warning", () => {
+  const root = fixture("card-check", {
+    "docs/ok.md": `${PARTY_CARD}# Party\n`,
+    "docs/no-description.md": "---\ncovers: [src/a/]\n---\n# A\n",
+    "docs/empty-covers.md": "---\ndescription: x\ncovers: []\n---\n# A\n",
+    "docs/bad-covers.md": "---\ndescription: x\ncovers: [../etc/]\n---\n# A\n",
+    "docs/typed.md": "---\ndoc_type: module\ncovers: [src/a/]\n---\n# A\n"
+  });
+  const result = (doc) => JSON.parse(run(["project-doc", "--action", "Check", "--repo-root", root, "--doc", doc]).stdout)[0];
+  assert.deepEqual([result("docs/ok.md").issues, result("docs/ok.md").warnings], [[], []]);
+  assert.equal(run(["project-doc", "--action", "Check", "--repo-root", root, "--doc", "docs/no-description.md"]).status, 0);
+  assert.deepEqual([result("docs/no-description.md").issues, result("docs/no-description.md").warnings], [[], ["missing description: one sentence on what the document covers and when to read it"]]);
+  assert.deepEqual(result("docs/empty-covers.md").issues, ["a document card requires a non-empty covers list"]);
+  assert.equal(run(["project-doc", "--action", "Check", "--repo-root", root, "--doc", "docs/empty-covers.md"]).status, 1);
+  assert.deepEqual(result("docs/bad-covers.md").issues, ["invalid covers path: ../etc/"]);
+  assert.match(result("docs/typed.md").issues.join(";"), /missing required section: ## responsibility/);
+  assert.equal(result("docs/typed.md").warnings.length, 1);
+});
+
+const INDEX_START = "<!-- agent-workflow:doc-index:start -->";
+const INDEX_END = "<!-- agent-workflow:doc-index:end -->";
+const ARCHITECTURE = "---\ndoc_type: architecture\n---\n\n# Arch\n\n## Layers\n\nx\n\n## Documents\n\nManual intro.\n\n## Unverified\n\nnone\n";
+const indexFiles = {
+  "docs/architecture.md": ARCHITECTURE,
+  "docs/design/03-party.md": PARTY_CARD + PARTY_BODY,
+  "docs/design/02.md": SESSION_DOC,
+  "docs/plain.md": "# Plain\n\nno frontmatter\n",
+  "docs/old.md": "---\ndescription: retired\ncovers: [old/]\nstatus: historical\n---\n# Old\n"
+};
+const INDEX_BLOCK = `${INDEX_START}\n- [02 — 身分與 Session](design/02.md)：02 — 身分與 Session（covers: internal/auth/, internal/session/）\n- [03 Party](design/03-party.md)：玩家組隊流程，改到 party 套件前先讀（covers: internal/party/）\n${INDEX_END}`;
+const index = (root, ...extra) => { const result = run(["project-doc", "--action", "Index", "--repo-root", root, ...extra]); return { status: result.status, stderr: result.stderr, json: result.stdout.trim() ? JSON.parse(result.stdout.trim().split("\n").pop()) : undefined }; };
+
+test("Index writes the generated block at the end of the architecture Documents section, sorted by path", () => {
+  const root = fixture("index-write", indexFiles);
+  const result = index(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.json.written, true);
+  assert.equal(result.json.architecture, "docs/architecture.md");
+  assert.deepEqual(result.json.index, INDEX_BLOCK.split("\n").slice(1, -1));
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), ARCHITECTURE.replace("Manual intro.\n", `Manual intro.\n\n${INDEX_BLOCK}\n`));
+});
+
+test("Index is idempotent and leaves everything outside the block alone", () => {
+  const root = fixture("index-idempotent", indexFiles);
+  index(root);
+  const once = readFileSync(join(root, "docs/architecture.md"), "utf8");
+  const again = index(root);
+  assert.equal(again.json.written, false, "nothing to change");
+  assert.equal(again.json.changed, false);
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), once);
+
+  const edited = once.replace("Manual intro.", "Edited intro.").replace("none\n", "none\n\n## Tail\n\nafter the block\n");
+  writeFileSync(join(root, "docs/architecture.md"), edited);
+  writeFileSync(join(root, "docs/design/03-party.md"), (PARTY_CARD + PARTY_BODY).replace("組隊流程", "組隊與配對"));
+  assert.equal(index(root).json.written, true);
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), edited.replace("組隊流程", "組隊與配對"));
+});
+
+test("Index replaces an existing block in place, wherever it sits", () => {
+  const stale = `# Arch\n\n${INDEX_START}\n- stale line\n${INDEX_END}\n\ntrailer\n`;
+  const root = fixture("index-replace", { ...indexFiles, "docs/architecture.md": `---\ndoc_type: architecture\n---\n\n${stale}` });
+  index(root);
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), `---\ndoc_type: architecture\n---\n\n# Arch\n\n${INDEX_BLOCK}\n\ntrailer\n`);
+});
+
+test("Index appends a Documents section when the architecture document has none", () => {
+  const root = fixture("index-append", { ...indexFiles, "docs/architecture.md": "---\ndoc_type: architecture\n---\n\n# Arch\n\nbody\n" });
+  index(root);
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), `---\ndoc_type: architecture\n---\n\n# Arch\n\nbody\n\n## Documents\n\n${INDEX_BLOCK}\n`);
+});
+
+test("Index --dry-run prints the index without writing", () => {
+  const root = fixture("index-dry-run", indexFiles);
+  const result = index(root, "--dry-run");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.json.written, false);
+  assert.equal(result.json.changed, true);
+  assert.equal(result.json.index.length, 2);
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), ARCHITECTURE);
+});
+
+test("Index without an architecture document only prints the index and points at doc-types", () => {
+  const { "docs/architecture.md": _unused, ...rest } = indexFiles;
+  const root = fixture("index-no-architecture", rest);
+  const result = index(root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.json.architecture, null);
+  assert.equal(result.json.written, false);
+  assert.equal(result.json.index.length, 2);
+  assert.match(result.json.hint, /doc_type: architecture/);
+  assert.match(result.json.hint, /doc-types\.md/);
+});
+
+test("Index refuses a malformed block and an architecture document that is a link", { skip: process.platform === "win32" }, () => {
+  const broken = fixture("index-malformed", { ...indexFiles, "docs/architecture.md": `${ARCHITECTURE}\n${INDEX_START}\nno end marker\n` });
+  const failed = index(broken);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /doc-index/);
+
+  const outside = fixture("index-link-target", { "real.md": ARCHITECTURE });
+  const root = fixture("index-link", { ...indexFiles, "docs/architecture.md": "---\ndoc_type: module\ncovers: [x/]\n---\n" });
+  rmSync(join(root, "docs/architecture.md"));
+  symlinkSync(join(outside, "real.md"), join(root, "docs/architecture.md"));
+  const result = index(root);
+  assert.equal(result.json.written, false);
+  assert.equal(result.json.architecture, null, "a linked architecture document is not followed");
+  assert.equal(readFileSync(join(outside, "real.md"), "utf8"), ARCHITECTURE);
+});
+
+test("Index links are relative to the architecture document and escape characters that break Markdown links", () => {
+  const root = fixture("index-links", {
+    "docs/arch/architecture.md": "---\ndoc_type: architecture\n---\n# A\n",
+    "docs/guide (v2)/my doc.md": "---\ndescription: d\ncovers: [src/]\n---\n# My [doc]\n"
+  });
+  const line = index(root, "--dry-run").json.index[0];
+  assert.equal(line, "- [My \\[doc\\]](../guide%20%28v2%29/my%20doc.md)：d（covers: src/）");
+});
+
+test("Index neutralises markup in a title or description, so the block stays paired and the next run is not refused", () => {
+  const root = fixture("index-injection", {
+    "docs/architecture.md": "---\ndoc_type: architecture\n---\n# A\n",
+    "docs/a.md": `---\ndescription: "x ${INDEX_END} y <b>z</b>"\ncovers: [src/a/]\n---\n# A](http://evil.example) [t](http://evil.example)\n`,
+    "docs/b.md": "---\ndescription: >\n  line one\n  [link](http://evil.example)\ncovers: [src/b/]\n---\n# B\n",
+    "docs/c.md": "---\ndescription: d\ncovers: [src/c/]\n---\n# C\\](http://evil.example)\n",
+    "docs/d.md": "---\ndescription: d\ncovers: [src/d/]\n---\n# D\\\n"
+  });
+  const first = index(root);
+  assert.equal(first.status, 0, first.stderr);
+  const body = readFileSync(join(root, "docs/architecture.md"), "utf8");
+  assert.equal(body.split(INDEX_END).length - 1, 1, "only the real end marker");
+  assert.deepEqual(first.json.index, [
+    "- [A\\](http://evil.example) \\[t\\](http://evil.example)](a.md)：x &lt;!-- agent-workflow:doc-index:end --&gt; y &lt;b&gt;z&lt;/b&gt;（covers: src/a/）",
+    "- [B](b.md)：line one \\[link\\](http://evil.example)（covers: src/b/）",
+    "- [C\\\\\\](http://evil.example)](c.md)：d（covers: src/c/）",
+    "- [D\\\\](d.md)：d（covers: src/d/）"
+  ]);
+  const again = index(root);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.json.changed, false);
+  assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), body);
+});
+
+test("Index writes only when --dry-run is absent: any value of --dry-run, including false, only prints", () => {
+  for (const flagText of ["--dry-run=false", "--dry-run=true", "--dry-run=0"]) {
+    const root = fixture("index-dry-run-values", indexFiles);
+    const result = index(root, flagText);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.json.written, false, flagText);
+    assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), ARCHITECTURE, flagText);
+  }
 });

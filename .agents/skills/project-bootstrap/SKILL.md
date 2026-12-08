@@ -47,7 +47,7 @@ description: "專案沒有入口規則、開發規範文件或一條指令可跑
 
 ## 5. 驗證與交付
 
-- 驗證文件連結、doc_type／covers、重複權威來源與文件所述架構是否與已查證程式相符。`stop-check` 會自動對改過的文件執行格式檢查；需要提前確認時執行 `agent-workflow project-doc --action Check --doc <path>`。
+- 驗證文件連結、卡片（description／covers）與 doc_type、重複權威來源與文件所述架構是否與已查證程式相符。`stop-check` 會自動對改過的文件執行格式檢查；需要提前確認時執行 `agent-workflow project-doc --action Check --doc <path>`。
 - 規範文件需能由 `project-doc Lookup` 依路徑找到；不另外建立 context discovery、記憶或 review 機制。
 - 實際執行一次測試基礎建設的指令，確認能從乾淨狀態跑完並清除一次性環境。
 - 重跑時先比對現有文件，只新增缺口或修正失準內容；保留使用者修改。已確認的長期決策依 [learn](../learn/SKILL.md) 的分流保存。

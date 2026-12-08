@@ -1,5 +1,6 @@
 ---
 doc_type: architecture
+description: agents、skills、hooks、runtime 與 workflow contract 的架構原則與模組文件索引；修改這些之前先讀
 covers:
   - AGENTS.md
   - .agents/
@@ -83,7 +84,7 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 文件只摘要並指向 authority，不複製 workflow 規則或 contract。
 
-`project-doc Lookup` 把 `covers` 命中的文件放在 `docs`，把提到本次路徑但沒有 `doc_type` 的專案原有文件放在 `related_unindexed`（只出現在 Lookup 與 `review-mark --prepare`），把 `architecture`／`glossary` 放在 `overview_candidates`，沒有文件涵蓋的路徑放在 `uncovered`。`review-mark --prepare`（`doc_lookup`）與 `stop-check` 只附帶其中的 `docs`（路徑與 `matched_by`）與 `uncovered` 作為只讀提醒，不含 `overview_candidates`；`uncovered` 排除測試、生成檔、`docs/` 本身與 repo metadata 這類不需要文件涵蓋的路徑。不要求回填。文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
+`project-doc Lookup` 把 `covers` 命中的文件放在 `docs`（有沒有 `doc_type` 都算，附 `description`），把提到本次路徑但還沒有卡片的專案原有文件放在 `related_unindexed`（只出現在 Lookup 與 `review-mark --prepare`），把 `architecture`／`glossary` 放在 `overview_candidates`，沒有文件涵蓋的路徑放在 `uncovered`。卡片是 frontmatter 的 `description` 與 `covers`，`doc_type` 選填；`project-doc Index` 由卡片產生本文件下方的索引區塊。`review-mark --prepare`（`doc_lookup`）與 `stop-check` 只附帶其中的 `docs`（路徑、`description` 與 `matched_by`）與 `uncovered` 作為只讀提醒，不含 `overview_candidates`；`uncovered` 排除測試、生成檔、`docs/` 本身與 repo metadata 這類不需要文件涵蓋的路徑。不要求回填。文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
 
 修改 agents、skills、hooks 或 workflow contract 前，先讀本文件，再依目標路徑讀取其 owner 文件。
 
@@ -118,11 +119,15 @@ Repo 內技能的必裝與平台範圍契約見 [managed skill installation](mod
 
 ## 模組文件索引
 
-- [Workflow runtime](modules/workflow-runtime.md)：工作樹狀態、`check-run`、`review-mark`、`pause`、`session-start`、`stop-check`、scratch、記憶與專案文件檢查。
-- [Platform hooks](modules/platform-hooks.md)：各平台的 hook 註冊、安裝與清理、Claude 的 `permissions.ask`。
-- [Managed skill installation](modules/managed-skill-installation.md)：技能與入口檔的安裝、升級、驗證與解除安裝。
-- [Upstream integrations](modules/upstream-integrations.md)：選用的上游框架安裝。
-- [程式測試](modules/testing.md)：測試範圍、執行入口與 CI。
+由 `agent-workflow project-doc --action Index` 依文件卡片產生，不手動編輯區塊內容。
+
+<!-- agent-workflow:doc-index:start -->
+- [Managed skill installation](modules/managed-skill-installation.md)：技能與入口檔的安裝、升級、驗證與解除安裝；改 installer 或 managed manifest 前先讀（covers: adapters/managed-manifest.json, adapters/codex/, src/installer.ts, tests-node/installer.test.mjs, tests-node/skills.test.mjs, tests-node/claude-delegation.test.mjs, tests-node/reviewer-agents.test.mjs, tests-node/antigravity-delegation.test.mjs, tests-node/entrypoint-content.test.mjs, tests-node/platform-isolation.test.mjs, README.md）
+- [Platform hooks](modules/platform-hooks.md)：各平台 hook 的註冊、安裝與清理、Claude 的 permissions.ask；改 adapters 或 hook 模板前先讀（covers: adapters/claude/, adapters/codex/, adapters/antigravity/, src/locale-hooks.ts, src/review-guard.ts, tests-node/adapters/, tests-node/locale-hooks.test.mjs, tests-node/review-guard.test.mjs）
+- [程式測試](modules/testing.md)：測試範圍、執行入口與 CI；改測試或 CI 設定前先讀（covers: tests-node/, scripts/run-tests.mjs, package.json, .github/workflows/ci.yml）
+- [Upstream integrations](modules/upstream-integrations.md)：選用上游框架的安裝整合；改 upstream manifest 或 --integration 前先讀（covers: adapters/upstream-manifest.json, src/installer.ts, src/cli.ts）
+- [Workflow runtime](modules/workflow-runtime.md)：工作樹狀態、check-run、review-mark、pause、session-start、stop-check、scratch、記憶與專案文件的 Lookup、檢查與索引；改 runtime 程式與其測試前先讀（covers: src/cli.ts, src/hook-entry.ts, src/worktree-state.ts, src/worktree-commands.ts, src/worktree-hooks.ts, src/scratch.ts, src/path-guard.ts, src/core.ts, src/memory.ts, src/native-memory.ts, src/project-doc.ts, src/doc-index.ts, src/contract-lint.ts, tests-node/worktree-enforcement.test.mjs, tests-node/memory.test.mjs, tests-node/scratch.test.mjs, tests-node/project-doc.test.mjs, tests-node/cli-contract.test.mjs）
+<!-- agent-workflow:doc-index:end -->
 
 ## 使用文件索引
 

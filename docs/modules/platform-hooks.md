@@ -1,5 +1,6 @@
 ---
 doc_type: module
+description: 各平台 hook 的註冊、安裝與清理、Claude 的 permissions.ask；改 adapters 或 hook 模板前先讀
 covers:
   - adapters/claude/
   - adapters/codex/
