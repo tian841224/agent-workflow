@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -610,10 +610,10 @@ test("uninstall leaves alone a directory that an old target's parent was relinke
   assert.equal(installed.status, 0, installed.stderr);
   const recorded = JSON.parse(readFileSync(join(state, "managed-runtime.json"), "utf8"));
   assert.equal(recorded.target_realpaths.Claude, realpathSync.native(claude), "the install records the target's real path");
-  // The same tree, links and hashes included, now lives elsewhere and old/ points at it.
+  // The same tree, links and hashes included, now lives elsewhere and old/ points at it. A move keeps
+  // the skill links as links; cpSync on Windows with Node 22 copies a junction as a plain directory.
   const elsewhere = join(root, "elsewhere");
-  cpSync(old, elsewhere, { recursive: true, verbatimSymlinks: true });
-  rmSync(old, { recursive: true });
+  renameSync(old, elsewhere);
   symlinkSync(elsewhere, old, process.platform === "win32" ? "junction" : "dir");
   // Preconditions of the scenario, checked together so one run shows every one that does not hold.
   assert.deepEqual({
