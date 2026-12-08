@@ -609,7 +609,7 @@ test("uninstall leaves alone a directory that an old target's parent was relinke
   const installed = run("install", ["--claude-target", claude]);
   assert.equal(installed.status, 0, installed.stderr);
   const recorded = JSON.parse(readFileSync(join(state, "managed-runtime.json"), "utf8"));
-  assert.equal(recorded.target_realpaths.Claude, realpathSync(claude), "the install records the target's real path");
+  assert.equal(recorded.target_realpaths.Claude, realpathSync.native(claude), "the install records the target's real path");
   // The same tree, links and hashes included, now lives elsewhere and old/ points at it.
   const elsewhere = join(root, "elsewhere");
   cpSync(old, elsewhere, { recursive: true, verbatimSymlinks: true });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -152,6 +152,26 @@ test("a failing check blocks until that same command passes, even after another 
   assert.equal(result.decision, "block");
   assert.match(result.reason, /process\.exit\(3\)" 最近一次失敗（exit 3）/);
   assert.match(result.reason, /補救：agent-workflow check-run -- .*process\.exit\(3\)/);
+});
+
+test("a check run through a symlinked --cwd is recorded relative to the real repository root", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const link = join(box.base, "repo-link");
+  symlinkSync(box.repo, link, process.platform === "win32" ? "junction" : "dir");
+  const failed = box.cli(["check-run", "--cwd", link, "--", process.execPath, "-e", "process.exit(3)"]);
+  assert.equal(failed.json.exit_code, 3, failed.stdout + failed.stderr);
+  box.review();
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  const remedy = [...result.reason.matchAll(/補救：(.*)/g)].map((m) => m[1]).find((line) => /process\.exit\(3\)/.test(line));
+  assert.ok(remedy, result.reason);
+  assert.doesNotMatch(remedy, /--cwd/, remedy);
+  assert.match(remedy, /^agent-workflow check-run -- .*process\.exit\(3\)/);
+  const withdrawn = box.cli(["check-run", "--cwd", link, "--withdraw", "--reason", "指令打錯", "--", process.execPath, "-e", "process.exit(3)"]);
+  assert.equal(withdrawn.status, 0, withdrawn.stdout + withdrawn.stderr);
+  assert.equal(withdrawn.json.cwd, ".");
 });
 
 test("arguments after -- reach the checked command unchanged; -h before -- still shows help", (t) => {

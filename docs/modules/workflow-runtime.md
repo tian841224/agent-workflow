@@ -44,7 +44,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 | | `contract-lint` | 檢查 `.agents/`、`adapters/`、`docs/`、`README.md`、`AGENTS.md` 引用的指令、選項、本機連結與已移除名稱 |
 | | `install`／`repair`／`verify`／`uninstall` | 見 [managed skill installation](managed-skill-installation.md) |
 
-`check-run`、`review-mark`、`pause` 以 `--cwd`（預設目前目錄）找工作樹，`--state-root` 預設 `AGENT_WORKFLOW_STATE_ROOT` 或 `~/.agent-workflow`。沒有指令時執行 `install`。`--help`／`-h` 只在 `--` 之前有效，檢查指令自己的 `-h` 會原樣傳下去。
+`check-run`、`review-mark`、`pause` 以 `--cwd`（預設目前目錄）找工作樹；`--cwd` 先解析為實際路徑（symlink、Windows 8.3 短名），檢查指令在實際路徑下執行，紀錄的目錄是它相對於工作樹根目錄的路徑，所以同一個目錄換一種寫法仍比對得到。`--state-root` 預設 `AGENT_WORKFLOW_STATE_ROOT` 或 `~/.agent-workflow`。沒有指令時執行 `install`。`--help`／`-h` 只在 `--` 之前有效，檢查指令自己的 `-h` 會原樣傳下去。
 
 ## Flow
 
@@ -90,7 +90,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - **HEAD 移動**（commit、切換分支、pull）時以新 HEAD 與目前工作樹重建基準，舊紀錄一併清除；重建當下仍有未通過的程式變更時，下一次結束附一次通知，這些變更之後不再追蹤。只判斷目前 dirty、基準當下 dirty 或出現在 review 紀錄中的路徑：切換分支或 pull 帶進來的檔案不會被當成 agent 的變更；代價是 agent 改過、還沒有任何 review 紀錄就被使用者 commit 的檔案也不會出現在通知中。
 - **check-run 的指紋**在指令執行前後各算一次，兩者相同才記錄結果。formatter 這類改檔指令第一次會被判定為「檢查期間程式被修改」而不記錄，重跑一次（已無可改）就會穩定。例外是每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log 等）：重跑永遠不穩定，所以不記錄時輸出會列出前後 digest 不同的路徑（跳脫方式與 hook 輸出相同），提示加進 `.gitignore` 或告知使用者。
 - **review 的範圍**：`--prepare` 記下當時的完整指紋（程式＋文件），`--result` 只在目前的完整指紋與它相同時接受，所以 `pass` 只能涵蓋 reviewer 看過的內容；`--prepare` 之後再改，或基準在那之後重建（HEAD 移動、條件 A 放行、新 session 重建），都要重新 `--prepare`；基準重建的情況以不同的拒絕訊息說明。指紋一律由 runtime 計算，不接受外部傳入。`--skip-reason` 不需要 `--prepare`。
-- `--none` 只在沒有任何有效執行紀錄時算數，不能蓋過已經跑過而失敗或過期的檢查。`--withdraw` 依相同的 `--cwd` 與 argv 比對，只把指令移出條件 A，不算通過；同一個指令之後再跑會重新計入。
+- `--none` 只在沒有任何有效執行紀錄時算數，不能蓋過已經跑過而失敗或過期的檢查。`--withdraw` 依相同的目錄與 argv 比對，只把指令移出條件 A，不算通過；同一個指令之後再跑會重新計入。
 - 同一個指紋有多筆 review 紀錄時以最後一筆為準，之後記的 `fail` 會蓋過先前的 `pass`。
 - 連續擋下以「同一輪、同一組缺少項目」計數（Codex 另以 `turn_id` 區分輪次，`stop_hook_active: false` 重新計數）。第 8 次之後的結束放行一次並列出仍缺的項目，不推進基準。指紋刻意不納入計數，否則邊改邊不完成會一直卡住。
 - 補救指令在 hook 的 state root 不是 CLI 預設值時，會自動帶上 `--state-root`。

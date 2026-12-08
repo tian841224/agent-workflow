@@ -17,7 +17,7 @@ const chars = (value) => Array.from(value).length;
 const { claudeProjectSlug } = await sourceModule("src/native-memory.ts");
 
 function world() {
-  const base = realpathSync(fixtureTemp("agent-workflow-memory-"));
+  const base = realpathSync.native(fixtureTemp("agent-workflow-memory-"));
   const home = join(base, "home");
   const repo = join(base, "work", "my.app");
   const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home };

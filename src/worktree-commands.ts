@@ -1,5 +1,6 @@
 // v8 CLI records for the stop hook: check-run, review-mark and pause. Each one locates the worktree
 // from --cwd and computes fingerprints itself; no fingerprint is ever taken from input.
+import { realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { flag, now, option, output, runCommand, stateRoot } from "./core.js";
 import {
@@ -9,7 +10,11 @@ import {
 type Options = Map<string, string | boolean | string[]>;
 
 function context(values: Options): { root: string; cwd: string; repo: string | undefined } {
-  const cwd = resolve(option(values, "cwd", process.cwd()));
+  // git reports the worktree root as a real path, so cwd has to be one too (symlinks, Windows 8.3 short names);
+  // otherwise relative(repo, cwd) escapes the root and the recorded cwd differs per spelling.
+  const given = resolve(option(values, "cwd", process.cwd()));
+  let cwd = given;
+  try { cwd = realpathSync.native(given); } catch { /* a missing directory is reported as not inside a work tree */ }
   return { root: option(values, "state-root", stateRoot()), cwd, repo: worktreeRoot(cwd) };
 }
 
