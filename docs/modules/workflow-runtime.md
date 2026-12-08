@@ -53,7 +53,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `check-run -- <指令> > 確保基準存在並算執行前的程式碼指紋 > runCommand（獨立 TEMP）> 算執行後的指紋 > 相同：以該指紋記錄 exit code | 不同：不記錄，列出執行期間被改寫的路徑並要求重跑`
 
-`review-mark --prepare > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列上一筆 review 紀錄後的 delta > 附 checks、withdrawn_checks、doc_lookup（含 related_unindexed）、risk_checklist、records_directory、diff_hint`
+`review-mark --prepare > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列上一筆 review 紀錄後的 delta > 附 checks、withdrawn_checks、doc_lookup（含 related_unindexed）、removed_mentions、risk_checklist、records_directory、base_commit（基準 commit，供在修改前的版本重跑測試）、diff_hint`
 
 `review-mark --result pass|fail --summary > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同）> 保存本輪內容副本與 file_digests（下一輪 delta 的比對點）> 以 review 指紋記錄結果`
 
@@ -61,7 +61,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 條件 A（開發完畢）需要同時成立：
 
-- 以目前的程式碼指紋，至少 1 筆有效的 `check-run` 通過；沒有任何有效的執行紀錄時，以 `--none` 紀錄代替。每個指令只看最近一次的結果，之前跑過的指令不要求在目前程式碼下重跑；缺少或過期時的補救文字提醒這一點，完整檢查的時機由 testing skill 規定。
+- 以目前的程式碼指紋，至少 1 筆有效的 `check-run` 通過；沒有任何有效的執行紀錄時，以 `--none` 紀錄代替。每個指令只看最近一次的結果，之前跑過的指令不要求在目前程式碼下重跑；缺少或過期時的補救文字提醒這一點，已有執行紀錄時另說明「檢查失敗時，修正後用同一個指令重跑」；完整檢查的時機由 testing skill 規定。
 - 每個有效指令最近一次的結果都是通過；失敗的指令要重跑到通過，或以 `--withdraw` 撤回。
 - 本次改過、位於 `docs/` 且有卡片（frontmatter 有 `covers` 或 `doc_type` 任一；只有 `description` 的 frontmatter 是文件網站的慣例，不算卡片，該文件視為未關聯，不檢查）的文件格式不退步：卡片的 `covers` 必須非空且格式正確（`architecture`／`glossary` 除外），基準時沒有 `doc_type` 的卡片一律照此判斷，空白就擋下；帶 `doc_type` 的文件另外要通過區塊格式：基準時不存在或沒有 `doc_type` 的文件必須通過 `project-doc Check`；基準時存在且通過的必須仍通過；基準時已不通過的文件是專案自己的格式，不擋，但 `covers` 的問題（空清單、非清單、無效路徑）單獨判斷：基準時 `covers` 沒問題而現在有就擋，基準時就有 `covers` 問題的才放行。沒有 `doc_type` 的卡片不檢查區塊。重複的 `doc_type`（`architecture`／`glossary` 只能有一份）只擋這次新建或改了 `doc_type` 的文件，`doc_type` 沒變的既有文件不因重複擋下。不擋的文件附資訊行：缺章節、frontmatter 這類格式問題是「沿用專案既有格式，未檢查必要章節」，既有的重複是「同一個 doc_type 本來就有多份，未檢查重複」；改過的卡片缺 `description` 是「缺少 description（…）」；這次有卡片新增、刪除或改了 `description`／`covers`／標題，且 `architecture` 文件的索引區塊與目前的卡片不一致時，附「文件卡片有異動，… 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新」。資訊行以「資訊：」開頭、獨立成段（擋下訊息中在缺少項目之後空一行；放行與 pause 放行的訊息中另起一段），同一基準下，格式與重複的資訊行每份文件只顯示一次，缺 description 的資訊行每份文件只顯示一次，索引的資訊行對每個「預期索引內容」只顯示一次（key 帶預期索引的 digest，所以跑過 Index 後再有卡片變動會再提醒）（狀態的 `legacy_noted`，重建基準時清除；Antigravity 放行時沒有訊息欄位，留到下次 `session-start` 或擋下時）。基準內容：對這次改過的 `docs/` Markdown 一次讀齊基準內容（基準時已髒的檔案取狀態中的內容副本，乾淨的以 `git cat-file --batch-check` 加一次 `--batch` 從基準 commit 讀），格式不通過的文件用它判斷不退步，所有改過的文件用它比對卡片有沒有變動；讀不到時按必須通過處理。索引只在卡片有變動時才比對：比對要走訪整個 `docs/`，所以沒有卡片變動的結束不做；沒有 `architecture` 文件或有多份時不提醒。擋下的補救文字依 issue 種類說明（缺章節、缺 `covers`、frontmatter、重複的 `doc_type`），指示直接修正該文件並指向安裝位置 `~/.agents/skills/project-docs/references/doc-types.md`；不用 `pause` 跳過，因為它只放行一次。
 - 以目前的 review 指紋，最後一筆紀錄是 `pass` 的 review 或略過理由。
@@ -89,6 +89,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - **兩個指紋**：檢查指紋只算程式變更，改文件不會讓檢查失效；review 指紋涵蓋程式與文件。指紋一律由 runtime 依目前工作樹重算，不接受外部輸入。
 - **基準只在條件 A 放行時推進**，所以同一個 session 之後只改文件或純問答的回合不會被上一輪的程式變更誤擋。新 session 遇到未通過的變更時沿用舊基準，暫停或中斷留下的修改不會變成新基準。
 - **HEAD 移動**（commit、切換分支、pull）時以新 HEAD 與目前工作樹重建基準，舊紀錄一併清除；重建當下仍有未通過的程式變更時，下一次結束附一次通知，這些變更之後不再追蹤。只判斷目前 dirty、基準當下 dirty 或出現在 review 紀錄中的路徑：切換分支或 pull 帶進來的檔案不會被當成 agent 的變更；代價是 agent 改過、還沒有任何 review 紀錄就被使用者 commit 的檔案也不會出現在通知中。
+- **removed_mentions**：`review-mark --prepare` 對範圍內每個 `modified`、`deleted` 的檔案取基準內容與目前內容。`deleted` 的檔案，它自己的路徑直接成為 token（只套用長度至少 4 與通用名稱的略過，所以 `Makefile`、`a/b.sh` 也算）。內容只有文件類檔案（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`，含 `AGENTS.md`、`SKILL.md`）才抽 token，程式檔的行是識別字與字串常數，不抽。抽取對象是基準有、目前沒有的行（去除前後空白、不看順序），再扣掉目前內容仍抽得出的 token，所以改寫後仍保留該 token 的行不算刪除。token 有三種：反引號內的行內程式碼（4 到 80 字元，內含 `/`、`.`、`-`、`_`、`:`、空白或駝峰才算，單純的小寫單字如 `value` 不算）、行內程式碼以外含 `/` 或副檔名的詞（網址與 `.com` 這類網域後綴排除），以及 `make`、`npm run`、`pnpm run`、`yarn`、`just` 後接目標的指令。略過短於 4 字元、`package.json`、`README.md`、`make test` 這類到處都有的名稱，以及 `src`、`docs` 這類通用目錄名。搜尋最多 300 個不同的 token，超過時先保留刪除檔案的路徑與行內程式碼，並標 `removed_mentions_incomplete: true`。接著在 `docs/` 底下所有 Markdown、全 repo 的 `README.md`、`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md` 與 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 Markdown 找仍提到這些 token 的行（token 前後不是英數、`_`、`-`），輸出 `{ token, path, line, text }`，`text` 超過 200 字元截斷；該 token 是從哪個檔案刪除的，那個檔案不列。排序是 `path`、`line`、`token`，最多 50 筆，超過時 `removed_mentions_truncated` 是省略的筆數；走訪沿用 `related_unindexed` 的略過目錄與 20000 個項目上限，超過時同樣標 `removed_mentions_incomplete: true`。搜尋在狀態檔鎖之外執行。
 - **check-run 的指紋**在指令執行前後各算一次，兩者相同才記錄結果。formatter 這類改檔指令第一次會被判定為「檢查期間程式被修改」而不記錄，重跑一次（已無可改）就會穩定。例外是每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log 等）：重跑永遠不穩定，所以不記錄時輸出會列出前後 digest 不同的路徑（跳脫方式與 hook 輸出相同），提示加進 `.gitignore` 或告知使用者。
 - **review 的範圍**：`--prepare` 記下當時的完整指紋（程式＋文件），`--result` 只在目前的完整指紋與它相同時接受，所以 `pass` 只能涵蓋 reviewer 看過的內容；`--prepare` 之後再改，或基準在那之後重建（HEAD 移動、條件 A 放行、新 session 重建），都要重新 `--prepare`；基準重建的情況以不同的拒絕訊息說明。指紋一律由 runtime 計算，不接受外部傳入。`--skip-reason` 不需要 `--prepare`。
 - `--none` 只在沒有任何有效執行紀錄時算數，不能蓋過已經跑過而失敗或過期的檢查。`--withdraw` 依相同的目錄與 argv 比對，只把指令移出條件 A，不算通過；同一個指令之後再跑會重新計入。

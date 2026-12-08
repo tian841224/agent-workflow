@@ -15,13 +15,14 @@
  |
  +-- 實作與測試 -- 新行為先寫會失敗的測試；外部服務用一次性環境
  |
- +-- 檢查 -------- agent-workflow check-run -- <測試、lint、型別檢查...>
- |
  +-- 文件同步 ---- 更新涵蓋改動路徑的 docs/
  |
  +-- review ------ review-mark --prepare 取得範圍 -> 獨立 reviewer
- |                 有要修的 finding：修正 -> 重跑檢查 -> 下一輪只審 delta
+ |                 有要修的 finding：修正（只跑改到的部分）-> 下一輪只審 delta
  |                 沒有：review-mark --result pass --summary "<結論>"
+ |
+ +-- 最後的檢查 -- agent-workflow check-run -- <lint、全部單元測試...>，只跑一次
+ |                 失敗：修正後用同一個指令重跑，再審這次修正
  |
  +-- 結束回報 ---- 改了什麼、檢查與結果、review 結果、驗證缺口、暫停原因
  |

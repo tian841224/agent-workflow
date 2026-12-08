@@ -41,7 +41,7 @@ doc_type: architecture | flow | module | api | decision | glossary
 
 `covers` 兩種 YAML 清單寫法都可以，行內的 `covers: ["a", "b"]` 等價於上面每行一項的寫法。`description` 寫成單行；`>`、`|` 的多行寫法會以空白串成一行。
 
-`covers` 路徑為 repo-relative、`/` 分隔、不含 `..`／`[`／`]`／反斜線：以 `/` 結尾為目錄前綴，否則為精確檔案。`architecture.md`／`glossary.md` 是全 repo 唯一的總覽，`covers` 不參與比對（Lookup 一律列進 `overview_candidates`），可留空；其餘文件的 `covers` 必填。
+`covers` 路徑為 repo-relative、`/` 分隔、不含 `..`／`[`／`]`／反斜線：以 `/` 結尾為目錄前綴，否則為精確檔案。建置、CI 與部署這類工具類文件可以直接列 `Makefile`、`.github/workflows/` 等根目錄檔案與設定目錄。`architecture.md`／`glossary.md` 是全 repo 唯一的總覽，`covers` 不參與比對（Lookup 一律列進 `overview_candidates`），可留空；其餘文件的 `covers` 必填。
 
 ## Check、Stale 與 Index
 

@@ -47,7 +47,7 @@ Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的�
 
 ## 2. Review 前：更新文件
 
-實作與檢查完成後、送 review 前，依 Lookup 結果處理：
+實作完成後、送 review 前，依 Lookup 結果處理：
 
 | 查詢結果 | 處理 |
 |---|---|

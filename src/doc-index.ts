@@ -188,9 +188,11 @@ const UNINDEXED_VISIT_LIMIT = 20000;
 // Request paths turned into keys; more than this and the rest are not matched (the result says so).
 const UNINDEXED_PATH_LIMIT = 200;
 
+const isUnindexedCandidate = (name: string, next: string, base: string): boolean => name.endsWith(".md") && (isWithin(next, base) || name.toLowerCase() === "readme.md");
+
 // The doc root is walked first so a stop part-way still covers docs/; the rest of the repository
 // follows for READMEs. Entries are visited in name order so the result does not depend on the filesystem.
-function unindexedCandidates(root: string, docRoot: string, visitLimit: number): { files: string[]; incomplete: boolean } {
+function unindexedCandidates(root: string, docRoot: string, visitLimit: number, accept: (name: string, next: string, base: string) => boolean = isUnindexedCandidate): { files: string[]; incomplete: boolean } {
   const base = join(root, docRoot);
   const found = new Set<string>(); let visited = 0; let incomplete = false;
   const walk = (directory: string): void => {
@@ -202,7 +204,7 @@ function unindexedCandidates(root: string, docRoot: string, visitLimit: number):
       if (incomplete) return;
       if (++visited > visitLimit) { incomplete = true; return; }
       if (entry.isDirectory()) { walk(next); continue; }
-      if (entry.isFile() && entry.name.endsWith(".md") && (isWithin(next, base) || entry.name.toLowerCase() === "readme.md")) found.add(next);
+      if (entry.isFile() && accept(entry.name, next, base)) found.add(next);
     }
   };
   walk(base); walk(root);
@@ -233,10 +235,10 @@ function unindexedKeys(root: string, requested: string[]): string[][] {
 
 // One alternation per tier, longest key first so `a/b/` wins over `a/b` at the same place; a key ending
 // in a slash needs no trailing boundary.
-function tierPattern(keys: string[]): RegExp | undefined {
+function tierPattern(keys: string[], boundary = "A-Za-z0-9_", flags = "i"): RegExp | undefined {
   if (!keys.length) return undefined;
-  const alternatives = [...keys].sort((left, right) => right.length - left.length).map((key) => `${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${key.endsWith("/") ? "" : "(?![A-Za-z0-9_])"}`);
-  return new RegExp(`(?<![A-Za-z0-9_])(?:${alternatives.join("|")})`, "i");
+  const alternatives = [...keys].sort((left, right) => right.length - left.length).map((key) => `${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}${key.endsWith("/") ? "" : `(?![${boundary}])`}`);
+  return new RegExp(`(?<![${boundary}])(?:${alternatives.join("|")})`, flags);
 }
 
 // First heading outside a code fence.
@@ -251,7 +253,7 @@ function titleOf(lines: string[]): string {
 
 export function relatedUnindexed(root: string, docRoot: string, requested: string[], visitLimit = UNINDEXED_VISIT_LIMIT): JsonObject {
   const tiers = unindexedKeys(root, requested.slice(0, UNINDEXED_PATH_LIMIT));
-  const patterns = tiers.map(tierPattern);
+  const patterns = tiers.map((keys) => tierPattern(keys));
   const byLower = tiers.map((keys) => new Map(keys.map((key) => [key.toLowerCase(), key])));
   const scan = patterns.some(Boolean) ? unindexedCandidates(root, docRoot, visitLimit) : { files: [], incomplete: false };
   const hits: { path: string; title: string; matched: string; matched_by: string; tier: number }[] = [];
@@ -276,6 +278,111 @@ export function relatedUnindexed(root: string, docRoot: string, requested: strin
   hits.sort((left, right) => left.tier - right.tier || left.path.localeCompare(right.path));
   const related = hits.slice(0, UNINDEXED_LIMIT).map((hit) => ({ path: hit.path, title: hit.title, matched: hit.matched, matched_by: hit.matched_by }));
   return { related_unindexed: related, ...(hits.length > UNINDEXED_LIMIT ? { related_unindexed_truncated: hits.length - UNINDEXED_LIMIT } : {}), ...(scan.incomplete || requested.length > UNINDEXED_PATH_LIMIT ? { related_unindexed_incomplete: true } : {}) } as unknown as JsonObject;
+}
+
+// Lines of `before` (trimmed, without blanks, in order) that do not appear in `after`: what a change took away.
+export function removedLines(before: string, after: string): string[] {
+  const kept = new Set(after.split(/\r?\n/).map((line) => line.trim()));
+  return [...new Set(before.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !kept.has(line)))];
+}
+
+// What a removed line may have been naming: inline code, a path (has a slash, or a file extension) or a
+// command such as `make <target>`. Words shorter than 4 characters, ubiquitous file names and commands,
+// and generic directory names say nothing about the change and are skipped.
+const MENTION_LIMIT = 50;
+const MENTION_TOKEN_LIMIT = 300;
+const MENTION_MIN_LENGTH = 4;
+const MENTION_MAX_LENGTH = 80;
+const GENERIC_TOKENS = new Set(["package.json", "package-lock.json", "tsconfig.json", "readme.md", "agents.md", "claude.md", "gemini.md", "skill.md", "go.mod", "go.sum", ".gitignore", "node_modules", "make test", "make build", "make lint", "npm test", "npm run test", "npm run build", "npm run lint"]);
+const NON_FILE_EXTENSIONS = new Set(["com", "org", "net", "io", "dev", "co"]);
+const COMMAND_TOKEN = /(?<![\w-])(?:make|npm run|pnpm run|yarn|just)[ \t]+[A-Za-z0-9][\w:./-]*/g;
+const INSTRUCTION_FILE_NAMES = new Set(["readme.md", "agents.md", "claude.md", "gemini.md", "skill.md"]);
+const AGENT_DIRECTORY_NAMES = new Set([".claude", ".codex", ".gemini", ".agents", ".agent"]);
+
+function usableToken(raw: string, fromCode: boolean): string | undefined {
+  const token = raw.trim().replace(/^\.\//, "").replace(/[.,;:)]+$/, "");
+  if (token.length < MENTION_MIN_LENGTH || token.length > MENTION_MAX_LENGTH || !/[A-Za-z]/.test(token)) return undefined;
+  if (GENERIC_TOKENS.has(token.toLowerCase()) || GENERIC_NAMES.has(token.replace(/\/+$/, "").toLowerCase())) return undefined;
+  // A plain word in backticks (`value`, `true`) is a name for anything; one with structure is specific.
+  if (fromCode && !/[/.\-_:\s]|[a-z][A-Z]/.test(token)) return undefined;
+  return token;
+}
+
+// `strong` marks what is named on purpose: inline code and a deleted file's own path. Bare words are weak.
+export type MentionToken = { token: string; strong: boolean };
+
+function mentionTokens(line: string): MentionToken[] {
+  const found: MentionToken[] = [];
+  const add = (raw: string, strong: boolean, fromCode = false): void => { const token = usableToken(raw, fromCode); if (token) found.push({ token, strong }); };
+  for (const span of line.matchAll(/`([^`\n]+)`/g)) add(span[1], true, true);
+  const plain = line.replace(/`[^`\n]*`/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
+  for (const command of plain.matchAll(COMMAND_TOKEN)) add(command[0].replace(/\s+/g, " "), false);
+  for (const word of plain.matchAll(/[\w@~./-]+/g)) {
+    const text = word[0].replace(/[.,;:)]+$/, "");
+    const extension = /^[\w-][\w.-]*[\w-]\.([A-Za-z][A-Za-z0-9]{0,5})$/.exec(text)?.[1];
+    const slashes = text.split("/").length - 1;
+    const pathLike = slashes > 0 && !text.startsWith("//") && (slashes > 1 || text.endsWith("/") || extension !== undefined || text.length >= 8);
+    if (pathLike || (extension !== undefined && !NON_FILE_EXTENSIONS.has(extension.toLowerCase()))) add(text, false);
+  }
+  return found;
+}
+
+// A deleted file's path is a token whatever its shape (Makefile, a/b.sh); only length and the generic list apply.
+export function pathMention(path: string): MentionToken | undefined {
+  const token = usableToken(path, false);
+  return token ? { token, strong: true } : undefined;
+}
+
+// Tokens named by the lines `before` has and `after` lacks, minus those `after` still names anywhere: a
+// reworded line that keeps its token removed nothing. Only prose (documents) is read for tokens; the lines
+// of a code file are identifiers and string literals, whose names say nothing about what a document mentions.
+export function removedTokens(before: string, after: string, prose: boolean): MentionToken[] {
+  if (!prose) return [];
+  const kept = new Set(after.split(/\r?\n/).flatMap((line) => mentionTokens(line).map((item) => item.token)));
+  const result = new Map<string, MentionToken>();
+  for (const line of removedLines(before, after)) for (const item of mentionTokens(line)) {
+    if (kept.has(item.token)) continue;
+    const known = result.get(item.token);
+    if (!known) result.set(item.token, item); else if (item.strong) known.strong = true;
+  }
+  return [...result.values()];
+}
+
+// Documents that still mention something a change removed from a file: every Markdown under the doc root,
+// plus README/AGENTS/CLAUDE/GEMINI/SKILL files anywhere and any Markdown inside an agent configuration
+// directory. The file a token was removed from is not listed for that token (its own remaining text is
+// part of the change under review).
+export function removedMentions(root: string, docRoot: string, removed: { path: string; tokens: MentionToken[] }[], visitLimit = UNINDEXED_VISIT_LIMIT): JsonObject {
+  const origins = new Map<string, Set<string>>();
+  const strong = new Set<string>();
+  for (const { path, tokens } of removed) for (const { token, strong: named } of tokens) {
+    (origins.get(token) ?? origins.set(token, new Set()).get(token)!).add(path);
+    if (named) strong.add(token);
+  }
+  // One alternation over every token costs time in proportion to tokens x document lines, so a change that
+  // removes thousands of lines searches the strong tokens first and a bounded number in all.
+  const ordered = [...origins.keys()].sort((left, right) => Number(strong.has(right)) - Number(strong.has(left)));
+  const tokenCut = ordered.length > MENTION_TOKEN_LIMIT;
+  const pattern = tierPattern(ordered.slice(0, MENTION_TOKEN_LIMIT), "A-Za-z0-9_-", "g");
+  if (!pattern) return { removed_mentions: [] };
+  const accept = (name: string, next: string, base: string): boolean => name.endsWith(".md") && (isWithin(next, base) || INSTRUCTION_FILE_NAMES.has(name.toLowerCase()) || relative(root, next).split(/[\\/]/).some((segment) => AGENT_DIRECTORY_NAMES.has(segment)));
+  const scan = unindexedCandidates(root, docRoot, visitLimit, accept);
+  const hits: { token: string; path: string; line: number; text: string }[] = [];
+  for (const file of scan.files) {
+    let body: string;
+    try { if (statSync(file).size > UNINDEXED_FILE_LIMIT_BYTES) continue; body = readFileSync(file, "utf8"); } catch { continue; }
+    const path = relative(root, file).replaceAll("\\", "/");
+    body.split(/\r?\n/).forEach((text, index) => {
+      for (const token of new Set([...text.matchAll(pattern)].map((match) => match[0]))) {
+        if (origins.get(token)?.has(path)) continue;
+        const trimmed = text.trim();
+        hits.push({ token, path, line: index + 1, text: trimmed.length > UNINDEXED_MATCH_LENGTH ? `${trimmed.slice(0, UNINDEXED_MATCH_LENGTH)}…` : trimmed });
+      }
+    });
+  }
+  const order = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+  hits.sort((left, right) => order(left.path, right.path) || left.line - right.line || order(left.token, right.token));
+  return { removed_mentions: hits.slice(0, MENTION_LIMIT), ...(hits.length > MENTION_LIMIT ? { removed_mentions_truncated: hits.length - MENTION_LIMIT } : {}), ...(scan.incomplete || tokenCut ? { removed_mentions_incomplete: true } : {}) } as unknown as JsonObject;
 }
 
 // The index block in the architecture document is generated from the cards, so it is never edited by

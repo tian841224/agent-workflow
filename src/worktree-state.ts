@@ -7,7 +7,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync 
 import { homedir } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
 import { JsonObject, git, normal, now, projectIdentity, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
-import { cardKey, cardOf, checkDocument, docTypeOf, formatIssues, indexOutdated, isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
+import type { MentionToken } from "./doc-index.js";
+import { cardKey, cardOf, checkDocument, docTypeOf, formatIssues, indexOutdated, isDocExemptPath, lookupDocs, pathMention, relatedUnindexed, removedMentions, removedTokens } from "./doc-index.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
@@ -309,7 +310,7 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
     if (!currentPass) missing.push({
       item: "check",
       detail: !runs.length ? "目前的程式碼沒有任何 check-run 紀錄" : stale ? "目前的程式碼沒有通過的 check-run 紀錄（程式在上次檢查後又改過）" : "目前的程式碼沒有通過的 check-run 紀錄",
-      remedy: `${remedyCommand(root, "check-run", "-- <檢查指令>")}（專案沒有可執行的檢查時：${remedyCommand(root, "check-run", "--none --reason \"<理由>\"")}；review 後的修正可以只用 check-run 跑改到的部分）`
+      remedy: `${remedyCommand(root, "check-run", "-- <檢查指令>")}（專案沒有可執行的檢查時：${remedyCommand(root, "check-run", "--none --reason \"<理由>\"")}${runs.length ? "；檢查失敗時，修正後用同一個指令重跑" : ""}）`
     });
     // A failing run blocks until the same command passes, whichever fingerprint it ran at.
     const latest = new Map<string, RunRecord>();
@@ -618,4 +619,25 @@ export function docLookup(repo: string, paths: string[], withUnindexed = false):
     uncovered: found.uncovered.filter((path) => !isDocExemptPath(path)),
     ...(withUnindexed ? (relatedUnindexed(repo, DOC_ROOT, paths) as unknown as Partial<Lookup>) : {})
   };
+}
+
+// What a review scope took away, as tokens for removedMentions: the path of every deleted file, and for prose
+// files (documents, including agent instruction Markdown) the tokens of the lines they lost. `files` carries each
+// file's baseline copy path (or a marker such as "absent") the way review-mark --prepare lists it.
+export function removedMentionsOf(repo: string, files: { path: string; status: string; base: string }[]): JsonObject {
+  const removed: { path: string; tokens: MentionToken[] }[] = [];
+  for (const { path, status, base } of files) {
+    const tokens: MentionToken[] = [];
+    const named = status === "deleted" ? pathMention(path) : undefined;
+    if (named) tokens.push(named);
+    if (status !== "added" && !["absent", "unavailable", "HEAD"].includes(base)) {
+      try {
+        const before = readFileSync(base);
+        const after = status === "deleted" ? Buffer.alloc(0) : readFileSync(join(repo, path));
+        if (before.length <= COPY_LIMIT_BYTES && after.length <= COPY_LIMIT_BYTES && !before.includes(0)) tokens.push(...removedTokens(before.toString("utf8"), after.toString("utf8"), DOC_EXTENSIONS.has(posix.extname(path).toLowerCase())));
+      } catch { /* an unreadable copy has nothing to compare */ }
+    }
+    if (tokens.length) removed.push({ path, tokens });
+  }
+  return removedMentions(repo, DOC_ROOT, removed);
 }

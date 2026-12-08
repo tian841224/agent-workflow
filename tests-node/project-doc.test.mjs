@@ -489,3 +489,66 @@ test("Index writes only when --dry-run is absent: any value of --dry-run, includ
     assert.equal(readFileSync(join(root, "docs/architecture.md"), "utf8"), ARCHITECTURE, flagText);
   }
 });
+
+test("a card that covers a root-level tool file such as Makefile is routed by Lookup", () => {
+  const root = fixture("covers-makefile", { "docs/modules/build.md": "---\ndescription: 建置與檢查流程\ncovers:\n  - Makefile\n  - .github/workflows/\n---\n\n# Build\n" });
+  assert.deepEqual(lookup(root, "Makefile").docs.map((doc) => doc.path.replaceAll("\\", "/").replace(/^.*\/docs\//, "docs/")), ["docs/modules/build.md"]);
+  assert.equal(lookup(root, ".github/workflows/ci.yml").docs.length, 1);
+});
+
+const removedFiles = { "docs/a.md": "# A\n\n用 `make db-start` 啟動，細節見 docs/old/setup.md。\n", "README.md": "# R\n\n執行 make db-start\n", "notes/x.md": "make db-start\n" };
+
+test("removedMentions extracts inline code and path-like tokens, skips short or generic ones, and searches docs plus agent instruction files", async () => {
+  const { removedMentions, removedTokens } = await sourceModule("src/doc-index.ts");
+  const root = fixture("removed-mentions", { ...removedFiles, ".agents/skills/s/SKILL.md": "# S\n\nrun `make db-start`\n", "docs/b.md": "普通文字 true 與 `src/` 與 `ab`\n" });
+  const tokens = removedTokens("沒有 Docker 時 make db-start、`true`、`src/`、`ab`、docs/old/setup.md 與 v1.2.3，見 https://example.com/x", "", true);
+  const found = removedMentions(root, "docs", [{ path: "docs/gone.md", tokens }]);
+  assert.deepEqual(found.removed_mentions.map((item) => [item.token, item.path, item.line]), [
+    ["make db-start", ".agents/skills/s/SKILL.md", 3],
+    ["make db-start", "README.md", 3],
+    ["docs/old/setup.md", "docs/a.md", 3],
+    ["make db-start", "docs/a.md", 3]
+  ]);
+});
+
+test("removedTokens drops tokens the current content still has, whether on the rewritten line or another line", async () => {
+  const { removedTokens } = await sourceModule("src/doc-index.ts");
+  assert.deepEqual(removedTokens("先 `make db-start` 再\n", "先 `make db-start` 之後再\n", true), []);
+  assert.deepEqual(removedTokens("舊說明 `scripts/x.sh`\n", "別處仍寫 `scripts/x.sh`\n", true), []);
+  assert.deepEqual(removedTokens("舊說明 `scripts/x.sh`\n", "全部改寫\n", true).map((item) => item.token), ["scripts/x.sh"]);
+  assert.deepEqual(removedTokens("舊說明 `scripts/x.sh`\n", "", true).map((item) => item.token), ["scripts/x.sh"], "a deleted file has no current content");
+});
+
+test("removedTokens takes bare identifiers and file names only from prose, never from code lines", async () => {
+  const { removedTokens } = await sourceModule("src/doc-index.ts");
+  const line = "console.log(`x`); Node.js see scripts/x.sh `make db-start`";
+  assert.deepEqual(removedTokens(line, "", false), []);
+  assert.deepEqual(removedTokens(line, "", true).map((item) => item.token).sort(), ["Node.js", "console.log", "make db-start", "scripts/x.sh"]);
+});
+
+test("removedMentions skips the file the token was removed from and reports truncation past 50", async () => {
+  const { removedMentions, removedTokens } = await sourceModule("src/doc-index.ts");
+  const root = fixture("removed-mentions-cap", { "docs/a.md": "see `scripts/x.sh`\n", "README.md": Array.from({ length: 60 }, () => "run `scripts/x.sh`").join("\n") });
+  const tokens = removedTokens("see `scripts/x.sh`", "", true);
+  const found = removedMentions(root, "docs", [{ path: "docs/a.md", tokens }]);
+  assert.deepEqual(found.removed_mentions.map((item) => item.path), Array(50).fill("README.md"));
+  assert.equal(found.removed_mentions_truncated, 10);
+  assert.equal(removedMentions(root, "docs", [{ path: "elsewhere.md", tokens }]).removed_mentions_truncated, 11, "docs/a.md counts once the token was not removed from it");
+});
+
+test("removedMentions searches at most 300 distinct tokens, strong ones (deleted paths, inline code) first, and says the result is incomplete", async () => {
+  const { removedMentions } = await sourceModule("src/doc-index.ts");
+  const root = fixture("removed-mentions-tokens", { "docs/a.md": "needle `tools/strong.sh` and weak/token-0 and weak/token-299\n" });
+  const tokens = [...Array.from({ length: 300 }, (_, index) => ({ token: `weak/token-${index}`, strong: false })), { token: "tools/strong.sh", strong: true }];
+  const found = removedMentions(root, "docs", [{ path: "gone.sh", tokens }]);
+  assert.equal(found.removed_mentions_incomplete, true);
+  assert.deepEqual(found.removed_mentions.map((item) => item.token), ["tools/strong.sh", "weak/token-0"]);
+  assert.equal("removed_mentions_incomplete" in removedMentions(root, "docs", [{ path: "gone.sh", tokens: tokens.slice(0, 300) }]), false);
+});
+
+test("removedLines returns the baseline lines that no longer appear in the current content", async () => {
+  const { removedLines } = await sourceModule("src/doc-index.ts");
+  assert.deepEqual(removedLines("a\nb\n  c  \nd\n", "a\nd\nx\n"), ["b", "c"]);
+  assert.deepEqual(removedLines("a\nb\n", ""), ["a", "b"]);
+  assert.deepEqual(removedLines("a\n\n", "a\n"), []);
+});

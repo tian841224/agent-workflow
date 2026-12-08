@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { flag, now, option, output, runCommand, stateRoot } from "./core.js";
 import {
-  Change, DELETED, ReviewResult, RunRecord, activeRuns, baselineCopies, blobPath, captureBlobs, classify, commandKey, displayText, docLookup, evaluate, quoteArg, recordsDirectory, riskChecklistPath, withWorktreeState, worktreeRoot
+  Change, DELETED, ReviewResult, RunRecord, activeRuns, baselineCopies, blobPath, captureBlobs, classify, commandKey, displayText, docLookup, evaluate, quoteArg, recordsDirectory, removedMentionsOf, riskChecklistPath, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, string | boolean | string[]>;
@@ -116,7 +116,7 @@ export function reviewMark(values: Options): number {
   if (!summary && rawResult !== undefined) return refuse("review-mark: --result is only used with --summary");
   const result = rawResult as ReviewResult | undefined;
   if (prepare) {
-    // The Lookup walks the repository, so it runs after the state lock is released.
+    // The Lookup and the removed-mention search walk the repository, so they run after the state lock is released.
     const prepared = withWorktreeState(root, repo, (state) => {
       const evaluation = evaluate(root, repo, state);
       state.prepared = { fingerprint: evaluation.reviewFingerprint, at: now() };
@@ -158,6 +158,7 @@ export function reviewMark(values: Options): number {
         valid: true,
         worktree: repo,
         records_directory: recordsDirectory(root, repo),
+        base_commit: state.baseline.head_sha,
         round: reviews.length + 1,
         scope: last ? "delta" : "full",
         fingerprint: evaluation.reviewFingerprint,
@@ -166,12 +167,13 @@ export function reviewMark(values: Options): number {
         checks,
         withdrawn_checks: state.checks.flatMap((record) => record.kind === "withdrawn" ? [{ command: record.command.map(quoteArg).join(" "), cwd: record.cwd, reason: record.reason, at: record.at }] : []),
         lookup_paths: evaluation.code.map((change) => change.path),
+        removal_files: reviewed.map((change) => ({ path: change.path, status: change.status, base: baseOf(change.path, change.status) })),
         risk_checklist: riskChecklistPath(),
         diff_hint: "base/since 是內容副本路徑時：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，請主 agent 在派工指示提供內容"
       };
     });
-    const { lookup_paths: lookupPaths, ...rest } = prepared;
-    output({ ...rest, doc_lookup: docLookup(repo, lookupPaths, true) } as unknown as Parameters<typeof output>[0]);
+    const { lookup_paths: lookupPaths, removal_files: removalFiles, ...rest } = prepared;
+    output({ ...rest, doc_lookup: docLookup(repo, lookupPaths, true), ...removedMentionsOf(repo, removalFiles) } as unknown as Parameters<typeof output>[0]);
     return 0;
   }
   const recorded = withWorktreeState(root, repo, (state): { refused: string } | { fingerprint: string; round: number; file_count: number } => {

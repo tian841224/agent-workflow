@@ -99,6 +99,7 @@ test("an untracked code file is a change; ignored files, images, VCS config and 
   assert.match(result.reason, /src\/new\.js/);
   assert.match(result.reason, /check-run/);
   assert.match(result.reason, /review-mark/);
+  assert.doesNotMatch(result.reason, /修正後用同一個指令重跑/, "no run is recorded yet, so there is no failed command to rerun");
 });
 
 test("agent-instruction markdown counts as code", (t) => {
@@ -137,7 +138,8 @@ test("--none cannot stand in for a check that already ran", (t) => {
   const result = box.stop();
   assert.equal(result.decision, "block");
   assert.match(result.reason, /- 檢查：目前的程式碼沒有通過的 check-run 紀錄/);
-  assert.match(result.reason, /review 後的修正可以只用 check-run 跑改到的部分/);
+  assert.match(result.reason, /檢查失敗時，修正後用同一個指令重跑/);
+  assert.doesNotMatch(result.reason, /只用 check-run 跑改到的部分/);
 });
 
 test("a command that passed at an older fingerprint does not need a rerun once another command passes at the current one", (t) => {
@@ -531,7 +533,7 @@ test("check-run, review-mark and pause report valid, their own fields, and error
   assert.equal(refused.valid, false);
   assert.ok(refused.errors.length);
   const prepared = box.cli(["review-mark", "--prepare"]).json;
-  for (const key of ["worktree", "records_directory", "round", "scope", "fingerprint", "files", "changed_paths", "checks", "withdrawn_checks", "doc_lookup", "risk_checklist", "diff_hint"]) assert.ok(key in prepared, key);
+  for (const key of ["worktree", "records_directory", "round", "scope", "fingerprint", "files", "changed_paths", "checks", "withdrawn_checks", "doc_lookup", "removed_mentions", "base_commit", "risk_checklist", "diff_hint"]) assert.ok(key in prepared, key);
   const recorded = box.review().json;
   assert.deepEqual([recorded.valid, recorded.recorded, recorded.result, recorded.round], [true, "review", "pass", 1]);
   assert.equal(box.cli(["review-mark", "--skip-reason", "comment only"]).json.recorded, "skip");
@@ -1716,4 +1718,124 @@ test("the Index reminder comes back when a later card change makes the index sta
   box.write("docs/design/03-party.md", PARTY_CARD_DOC);
   assert.match(box.stop().systemMessage, INDEX_LINE);
   assert.equal(box.stop().systemMessage, undefined, "the same stale index is reported once");
+});
+
+test("a duration_ms left in an older state file is ignored: no last-run text in the block and none in --prepare checks", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.pass().status, 0);
+  const file = box.stateFile();
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  for (const record of state.checks) record.duration_ms = 120000;
+  writeFileSync(file, JSON.stringify(state));
+  box.write("src/app.js", "export const value = 3;\n");
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /check-run/);
+  assert.doesNotMatch(result.reason, /上次執行/);
+  const [check] = box.prepare().json.checks;
+  assert.equal("duration_ms" in check, false);
+});
+
+const LOCAL_DOC = "# 本機環境\n\n沒有 Docker 時執行 `scripts/local-postgres.sh`\n其他說明\n";
+
+test("removed_mentions lists other documents that still mention a path removed from a reviewed file", (t) => {
+  const box = sandbox(t);
+  box.write("docs/local.md", LOCAL_DOC);
+  box.write("AGENTS.md", "# Rules\n\n- 本機資料庫：沒有 Docker 時改跑 `scripts/local-postgres.sh`。\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "local doc");
+  box.start();
+  box.write("docs/local.md", "# 本機環境\n\n其他說明\n");
+  const { removed_mentions: found, removed_mentions_truncated: truncated } = box.prepare().json;
+  assert.deepEqual(found, [{ token: "scripts/local-postgres.sh", path: "AGENTS.md", line: 3, text: "- 本機資料庫：沒有 Docker 時改跑 `scripts/local-postgres.sh`。" }]);
+  assert.equal(truncated, undefined);
+});
+
+test("removed_mentions does not list the file the token was removed from, and is empty for plain removed text", (t) => {
+  const box = sandbox(t);
+  box.write("docs/local.md", `${LOCAL_DOC}之後仍保留 scripts/local-postgres.sh 的說明\n`);
+  box.write("docs/notes.md", "# 筆記\n\n一般文字沒有路徑也沒有指令。\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "docs");
+  box.start();
+  box.write("docs/local.md", "# 本機環境\n\n其他說明\n之後仍保留 scripts/local-postgres.sh 的說明\n");
+  assert.deepEqual(box.prepare().json.removed_mentions, []);
+  box.write("docs/notes.md", "# 筆記\n");
+  assert.deepEqual(box.prepare().json.removed_mentions, []);
+});
+
+test("removed_mentions treats the path of a deleted file as a token and lists documents that still mention it", (t) => {
+  const box = sandbox(t);
+  box.write("scripts/local-postgres.sh", "#!/bin/sh\necho start\n");
+  box.write("AGENTS.md", "# Rules\n\n- 本機資料庫：沒有 Docker 時改跑 scripts/local-postgres.sh。\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "script");
+  box.start();
+  rmSync(join(box.repo, "scripts/local-postgres.sh"));
+  assert.deepEqual(box.prepare().json.removed_mentions, [{ token: "scripts/local-postgres.sh", path: "AGENTS.md", line: 3, text: "- 本機資料庫：沒有 Docker 時改跑 scripts/local-postgres.sh。" }]);
+});
+
+test("review-mark --prepare gives the baseline commit and lists a failed check without extra fields", (t) => {
+  const box = sandbox(t);
+  box.start();
+  const head = box.git("rev-parse", "HEAD");
+  box.write("src/app.js", "export const value = 2;\n");
+  box.fail();
+  const { base_commit: base, checks } = box.prepare().json;
+  assert.equal(base, head);
+  assert.equal(checks.length, 1);
+  assert.deepEqual({ ...checks[0], at: undefined }, { command: `${process.execPath} -e "process.exit(3)"`, cwd: ".", exit_code: 3, passed: false, current: true, at: undefined });
+});
+
+test("removed_mentions uses the path of a deleted file whatever its shape, such as Makefile or a/b.sh", (t) => {
+  const box = sandbox(t);
+  box.write("Makefile", "all:\n\ttrue\n");
+  box.write("a/b.sh", "echo b\n");
+  box.write("AGENTS.md", "# Rules\n\n執行 Makefile 的 all\n或 a/b.sh\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "tools");
+  box.start();
+  rmSync(join(box.repo, "Makefile"));
+  rmSync(join(box.repo, "a/b.sh"));
+  assert.deepEqual(box.prepare().json.removed_mentions.map((item) => [item.token, item.path, item.line]), [["Makefile", "AGENTS.md", 3], ["a/b.sh", "AGENTS.md", 4]]);
+});
+
+test("removed_mentions takes identifiers from removed prose only: a removed code line naming console.log lists nothing", (t) => {
+  const box = sandbox(t);
+  box.write("src/app.js", "export const value = 1;\nconsole.log(value);\n");
+  box.write("AGENTS.md", "# Rules\n\n用 console.log 除錯\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "log");
+  box.start();
+  box.write("src/app.js", "export const value = 1;\n");
+  assert.deepEqual(box.prepare().json.removed_mentions, []);
+});
+
+test("removed_mentions skips a token the rewritten file still contains", (t) => {
+  const box = sandbox(t);
+  box.write("docs/local.md", "# 本機環境\n\n先 `make db-start` 再 migrate\n");
+  box.write("AGENTS.md", "# Rules\n\n- 用 `make db-start`\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "local doc");
+  box.start();
+  box.write("docs/local.md", "# 本機環境\n\n先 `make db-start` 之後再 migrate\n");
+  assert.deepEqual(box.prepare().json.removed_mentions, []);
+});
+
+test("a failed check stays required after a smaller command passes, until the same command passes again", (t) => {
+  const box = sandbox(t);
+  box.start();
+  const larger = ["check-run", "--", process.execPath, "-e", "process.exit(require('fs').readFileSync('src/app.js','utf8').includes('3') ? 0 : 3)"];
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.cli(larger).status, 3);
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(box.pass().status, 0);
+  box.review();
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /readFileSync.*最近一次失敗（exit 3）/);
+  assert.equal(box.cli(larger).status, 0);
+  assert.equal(blocked(box.stop()), false);
 });
