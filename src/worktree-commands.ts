@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { flag, now, option, output, runCommand, stateRoot } from "./core.js";
 import {
-  Change, DELETED, ReviewResult, RunRecord, activeRuns, blobPath, captureBlobs, classify, commandKey, displayText, docLookup, evaluate, quoteArg, recordsDirectory, riskChecklistPath, withWorktreeState, worktreeRoot
+  Change, DELETED, ReviewResult, RunRecord, activeRuns, baselineCopies, blobPath, captureBlobs, classify, commandKey, displayText, docLookup, evaluate, quoteArg, recordsDirectory, riskChecklistPath, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, string | boolean | string[]>;
@@ -101,8 +101,9 @@ type FileEntry = { path: string; class: string; status: string; base: string; si
 // --result is refused unless the worktree still matches it, so a pass cannot cover code or documents
 // the reviewer never saw. Round 1 lists every change against the baseline; later rounds list only
 // what changed since the last review.
-// base/since name the comparison point: "HEAD", "absent", a content-copy path, or "unavailable"
-// when the file was too large to copy.
+// base/since name the comparison point: "absent", a content-copy path, "unavailable" when the file was too
+// large to copy, or "HEAD" when a file clean at baseline has no readable blob (a submodule, a failed git).
+// The baseline commit equals HEAD here: withWorktreeState reconciles a moved HEAD before the callback runs.
 export function reviewMark(values: Options): number {
   const { root, cwd, repo } = context(values);
   if (!repo) return refuse(`review-mark: ${cwd} is not inside a git work tree`);
@@ -119,13 +120,18 @@ export function reviewMark(values: Options): number {
       const evaluation = evaluate(root, repo, state);
       state.prepared = { fingerprint: evaluation.reviewFingerprint, at: now() };
       const reviewed = [...evaluation.code, ...evaluation.docs].sort((left, right) => left.path.localeCompare(right.path));
-      const copy = (digest: string): string => digest === DELETED ? "absent" : blobPath(root, repo, digest) ?? "unavailable";
-      const baseOf = (path: string, status: string): string => {
-        const digest = state.baseline.file_digests[path];
-        return digest === undefined ? (status === "added" ? "absent" : "HEAD") : copy(digest);
-      };
+      // Forward slashes: Windows accepts them, and a Codex reviewer's command allow list has no backslash.
+      const portable = (path: string): string => path.replaceAll("\\", "/");
+      const copy = (digest: string): string => digest === DELETED ? "absent" : portable(blobPath(root, repo, digest) ?? "unavailable");
       const reviews = state.reviews.filter((record): record is Extract<typeof record, { kind: "review" }> => record.kind === "review");
       const last = reviews.at(-1);
+      // Files clean at baseline have no recorded copy; their baseline content comes from the commit, one git call for all of them.
+      const cleanPaths = [...new Set([...reviewed.map((change) => change.path), ...Object.keys(last?.file_digests ?? {})])].filter((path) => state.baseline.file_digests[path] === undefined);
+      const committed = baselineCopies(root, repo, state.baseline.head_sha, cleanPaths);
+      const baseOf = (path: string, status: string): string => {
+        const digest = state.baseline.file_digests[path];
+        return digest === undefined ? (status === "added" ? "absent" : portable(committed.get(path) ?? "HEAD")) : copy(digest);
+      };
       let files: FileEntry[];
       if (!last) files = reviewed.map((change) => ({ path: change.path, class: change.class, status: change.status, base: baseOf(change.path, change.status) }));
       else {
@@ -160,7 +166,7 @@ export function reviewMark(values: Options): number {
         withdrawn_checks: state.checks.flatMap((record) => record.kind === "withdrawn" ? [{ command: record.command.map(quoteArg).join(" "), cwd: record.cwd, reason: record.reason, at: record.at }] : []),
         doc_lookup: docLookup(repo, evaluation.code.map((change) => change.path)),
         risk_checklist: riskChecklistPath(),
-        diff_hint: "base/since 是內容副本路徑時用 git diff --no-index -- <副本> <檔案> 比對；HEAD 用 git diff HEAD -- <檔案>；absent 表示當時檔案不存在，直接讀全文"
+        diff_hint: "base/since 是內容副本路徑時：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，請主 agent 在派工指示提供內容"
       };
     }));
     return 0;

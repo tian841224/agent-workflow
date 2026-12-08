@@ -51,7 +51,7 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 唯讀派工只蒐集可查證的事實。實作 worker 接受主 agent 指派的目標、檔案範圍與驗證方式，保留其他人的修改，回報實際驗證結果與 blocker；整合、檢查紀錄與 review 由主 agent 負責。沒有可用原生 subagent 的平台循序執行。
 
-`code-reviewer` 與 `security-reviewer` 是派工指示裡的角色，用一般的唯讀 subagent 執行。Installer 不產生原生 agent 定義。
+`code-reviewer` 與 `security-reviewer` 是 Claude Code 與 Codex 的原生 agent 類型，Installer 只安裝這兩個 reviewer 定義檔，由 `review-guard` 的 `PreToolUse` hook 強制唯讀，見 [platform hooks](modules/platform-hooks.md)。Antigravity 沒有定義檔與強制，以派工指示要求唯讀。
 
 ### 開發紀錄與工作樹狀態
 
@@ -73,11 +73,11 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 ## Hook trust boundary
 
-`stop-check` 是唯一會擋下 agent 的 hook，三個平台都註冊。相對基準改過程式時，要符合「開發完畢」（以目前程式通過的檢查紀錄、改過的專案文件格式正確、`pass` 的 review 紀錄或純非邏輯變更的略過理由）或「暫停」才放行；擋下時列出缺少的項目與可直接執行的補救指令。同一組缺少項目連續擋下 8 次後放行一次並列出仍缺的項目，避免 agent 卡死；Antigravity 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查；hook 自身出錯時放行並說明原因。
+`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊。相對基準改過程式時，要符合「開發完畢」（以目前程式通過的檢查紀錄、改過的專案文件格式正確、`pass` 的 review 紀錄或純非邏輯變更的略過理由）或「暫停」才放行；擋下時列出缺少的項目與可直接執行的補救指令。同一組缺少項目連續擋下 8 次後放行一次並列出仍缺的項目，避免 agent 卡死；Antigravity 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查；hook 自身出錯時放行並說明原因。
 
-其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準並列出開發紀錄，`locale-context` 在每次提交訊息時注入臺灣用詞清單（Antigravity 在 session 開始時），`memory-context` 注入其他平台的原生記憶。注入內容緊接在要寫的回覆之前，讓 agent 不必多一次工具往返；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者。用詞清單每一輪都進 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。
+`review-guard` 另外在 Claude 與 Codex 的 `PreToolUse` 擋下 `code-reviewer`、`security-reviewer` 兩種 subagent 的工具呼叫，讓 reviewer 唯讀；它只看 payload 的 `agent_type`，主 agent 的呼叫一律放行。Codex 的 payload 欄位與工具名稱依 openai/codex 原始碼（commit a288a05）查證，尚未在實際 Codex 執行中驗證，見 [platform hooks](modules/platform-hooks.md)。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準並列出開發紀錄，`locale-context` 在每次提交訊息時注入臺灣用詞清單（Antigravity 在 session 開始時），`memory-context` 注入其他平台的原生記憶。注入內容緊接在要寫的回覆之前，讓 agent 不必多一次工具往返；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者。用詞清單每一輪都進 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。
 
-平台模板不註冊 `PreToolUse` Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
+平台模板的 `PreToolUse` 只註冊 `review-guard`，不註冊 Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
 
 ## 文件路由
 

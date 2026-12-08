@@ -1,12 +1,14 @@
 // Hook-only entrypoint. These hooks run on every session start, stop and submitted prompt, so they
 // are bundled apart from the CLI and never pay for loading the installer or the memory reader.
-// session-start keeps or creates the worktree baseline; stop-check is the single enforcement point.
+// session-start keeps or creates the worktree baseline; stop-check is the single enforcement point for
+// finishing; review-guard only denies tool calls made by the two reviewer subagents.
 import { option, parseArgs, stateRoot, stdinJson } from "./core.js";
 import { runLocaleContext } from "./locale-hooks.js";
+import { runReviewGuard } from "./review-guard.js";
 import { runSessionStart, runStopCheck } from "./worktree-hooks.js";
 
 const [command, ...rest] = process.argv.slice(2);
-const HOOK_COMMANDS = new Set(["session-start", "stop-check", "locale-context"]);
+const HOOK_COMMANDS = new Set(["session-start", "stop-check", "locale-context", "review-guard"]);
 if (!HOOK_COMMANDS.has(command)) {
   process.stderr.write(`Unknown command: ${command}\n`);
   process.exitCode = 2;
@@ -23,7 +25,8 @@ if (!HOOK_COMMANDS.has(command)) {
     // A hook that cannot read its payload still has to answer, so an unreadable stdin becomes an
     // empty event rather than an exception the platform would read as "no opinion".
     let payload = {}; try { payload = stdinJson(); } catch { payload = {}; }
-    if (command === "locale-context") runLocaleContext(payload, root, platform);
+    if (command === "review-guard") runReviewGuard(payload, platform);
+    else if (command === "locale-context") runLocaleContext(payload, root, platform);
     else if (command === "session-start") runSessionStart(payload, root, platform);
     else runStopCheck(payload, root, platform);
   }

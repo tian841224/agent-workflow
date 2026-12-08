@@ -55,13 +55,13 @@ test("AC1 the Claude entrypoint imports the canonical rules instead of carrying 
   assert.match(readFileSync(join(target.canonical, "AGENTS.md"), "utf8"), SHARED_RULE);
 });
 
-test("AC2 the install lays down no delegation rule and no Codex agent definition", () => {
+test("AC2 the install lays down no delegation rule and only the Codex reviewer definitions", () => {
   const target = installed("ac2");
   assert.deepEqual(files(target.root).filter((file) => /delegation\.md$/.test(file)), []);
   // Canonical retains the shared body; Codex points at it.
   assert.match(readFileSync(join(target.canonical, "AGENTS.md"), "utf8"), SHARED_RULE);
   assertCodexEntrypoint(readFileSync(join(target.codex, "AGENTS.md"), "utf8"), join(target.canonical, "AGENTS.md"));
-  assert.deepEqual(files(join(target.codex, "agents")), []);
+  assert.deepEqual(files(join(target.codex, "agents")).map((file) => file.slice(join(target.codex, "agents").length + 1)).sort(), ["code-reviewer.toml", "security-reviewer.toml"]);
 });
 
 test("AC3 a Codex-only install lays down no Claude delegation rule", () => {

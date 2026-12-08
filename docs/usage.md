@@ -54,7 +54,7 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 
 ## 派原生 subagent
 
-何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。review 一律派唯讀 subagent 擔任 `code-reviewer`，碰到資安邊界時同時派 `security-reviewer`。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
+何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。review 一律以 `code-reviewer` agent 類型派 subagent，碰到資安邊界時同時派 `security-reviewer`；這兩種類型由 hook 限制為唯讀，主對話改用其他類型派 reviewer 時沒有這個限制。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
 
 ## 記憶
 

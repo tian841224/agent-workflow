@@ -7,7 +7,7 @@
 ## 每一輪
 
 1. 執行 `agent-workflow review-mark --prepare`。它不寫 review 紀錄，只記下這次交給 reviewer 的範圍。輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`files`（含比對點 `base`／`since`，比對方式見 `diff_hint`）、`checks`、`doc_lookup`（命中的文件與沒有文件涵蓋的路徑）、`risk_checklist` 與 `records_directory`（開發紀錄目錄）。
-2. 派唯讀 subagent 擔任 `code-reviewer`。本次變更碰到資安邊界（外部輸入邊界如 API／CLI／Webhook、認證授權、SQL／檔案路徑／指令執行、金流、敏感資料）時，同一次平行派出 `security-reviewer`；`code-reviewer` 回報潛在資安邊界時再補派。兩者都是派工指示裡的角色，用一般的唯讀 subagent 執行。派工指示附上：
+2. 以 `code-reviewer` 這個 agent 類型派 subagent。本次變更碰到資安邊界（外部輸入邊界如 API／CLI／Webhook、認證授權、SQL／檔案路徑／指令執行、金流、敏感資料）時，同一次平行派出 `security-reviewer` 類型；`code-reviewer` 回報潛在資安邊界時再補派。這兩種類型由安裝器提供，hook 限制它們唯讀（Claude 只能 Read、Grep、Glob，比對 `--prepare` 的 `base`／`since` 副本時用 Read 讀副本與目前檔案；Codex 只能執行唯讀白名單指令（不含引號、`$`、括號、管線等 shell 語法），用 `cat` 讀副本，或 `git --no-pager diff --no-index -- <副本> <檔案>`，git 指令一律帶 `--no-pager`。`base` 是 `unavailable`（超過 8 MiB）或 `HEAD`（例如 submodule）時取不到基準內容，在派工指示附上該檔案修改前的內容）。改用其他類型派 reviewer 時沒有這個限制，派工指示要寫明只讀。派工指示附上：
    - 使用者原始需求原文與確認過的規格（非小修改從開發紀錄複製原文，不轉述）
    - `--prepare` 的完整輸出
    - 該角色的檢查表（見下節）
@@ -38,6 +38,8 @@
 
 檢查三件事：上一輪的 findings 是否已修正、`files` 列出的 delta，以及沿 anchors 從入口走完整條流程，確認歷次修正累積後仍符合原始需求。每個修正單看 delta 都合理，疊加後偏離原設計，只有看整條流程才看得出來；偏離時列為 finding，並指出應該回到哪個起因修正。修正需要改到 anchors 以外的檔案時，把它加進 anchors 並寫明原因；anchors 持續增加代表修正正在往外擴散，先確認是否有共同的起因。
 
-## 沒有原生 subagent 的平台
+## 沒有 reviewer 類型的平台
 
-主 agent 另開一次 review：只讀 `--prepare` 列出的變更與判斷所需的程式，不沿用實作時的推論，依同一份檢查表回報。`--summary` 與結束回報都標明「這次 review 不是由獨立 agent 執行」。
+Antigravity 沒有這兩種 agent 類型，用一般 subagent 並在派工指示要求只讀、不修改檔案。
+
+沒有原生 subagent 的平台，主 agent 另開一次 review：只讀 `--prepare` 列出的變更與判斷所需的程式，不沿用實作時的推論，依同一份檢查表回報。`--summary` 與結束回報都標明「這次 review 不是由獨立 agent 執行」。

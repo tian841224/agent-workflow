@@ -7,6 +7,7 @@ covers:
   - tests-node/installer.test.mjs
   - tests-node/skills.test.mjs
   - tests-node/claude-delegation.test.mjs
+  - tests-node/reviewer-agents.test.mjs
   - tests-node/antigravity-delegation.test.mjs
   - tests-node/entrypoint-content.test.mjs
   - tests-node/platform-isolation.test.mjs
@@ -36,7 +37,7 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 - `skills.<name>.platforms` 是可選的非空平台清單，值為 `Claude`、`Codex`、`Antigravity`；省略時適用所有平台。無效清單使安裝失敗，避免錯誤設定被當成全平台安裝。
 - 選取的技能保存於 canonical `~/.agents/skills`；建立平台連結時套用清單，不連結整個 skills 根目錄。
 - 目前 catalog 的技能都未設定 `platforms`，適用 Claude Code、Codex 與 Antigravity 全平台；除了 `git-commit` 以外都是必裝。
-- Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；細節見 [platform hooks](platform-hooks.md)。
+- Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；另補一條只涵蓋 review 內容副本目錄的 `permissions.allow` Read 規則，讓 Claude reviewer 讀得到副本；細節見 [platform hooks](platform-hooks.md)。
 - `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能，以及 v8 整併或刪除的 8 個技能（併入 `spec`、`architecture`、`testing`、`diagnosing-bugs` 或 `workflow`）；完整名單以 manifest 為準。
 - Repair／Install 只處理選取平台：舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除；舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。canonical 實體保留供回復。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報；dry-run 只回報 `planned`，未選取平台維持原狀。
 - 寫入前檢查所有選取平台：技能根目錄與共用技能必須是普通目錄；拒絕指向其他目標的既有連結、巢狀連結與不同內容的非 catalog 技能。
@@ -47,7 +48,17 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 
 ### Native agents
 
-安裝器不產生原生角色。舊版安裝產生的角色檔（Claude 與 Codex 的 `agents/agent-workflow-*`），由選取該平台的 Install／Repair 依 `platform-agent` 紀錄移除，使用者改過的檔案保留。
+安裝器只產生 reviewer 的定義檔，讓 `code-reviewer` 與 `security-reviewer` 成為可指定的 agent 類型，並由 [platform hooks](platform-hooks.md) 的 `review-guard` 強制唯讀：
+
+| 平台 | 來源 | 安裝位置 |
+|---|---|---|
+| Claude Code | `adapters/claude/agents/*.md`（`tools: Read, Grep, Glob`） | `<claude target>/agents/` |
+| Codex | `adapters/codex/agents/*.toml`（`developer_instructions`，不關閉 shell 工具） | `<codex target>/agents/` |
+| Antigravity | 不安裝 | 沒有辨識 subagent 的 hook |
+
+定義檔以 `platform-reviewer` 紀錄管理，與已退役的 `platform-agent` 分開：目標路徑不存在、內容與來源相同、或仍是前次安裝記錄的內容時才寫入；其他內容（使用者改過的檔案，或安裝前就存在的同名檔）原樣保留、不建立紀錄，Install／Repair 在輸出的 `notices` 回報，並說明該 agent 類型仍會被 `review-guard` 限制為唯讀。`<target>/agents` 是連結時不寫入，同樣以 `notices` 回報。Uninstall 只移除雜湊仍相符的定義檔，並移除因此變空的 `agents/` 目錄；使用者自己的 agent 檔不動。
+
+舊版安裝產生的角色檔（Claude 與 Codex 的 `agents/agent-workflow-*`），由選取該平台的 Install／Repair 依 `platform-agent` 紀錄移除，使用者改過的檔案保留。
 
 npm package 保留 `adapters/<platform>/` 原始來源，共用 runtime 只保存 `adapters/` 最上層的 manifest，不保存任何平台子目錄或專屬設定；Install／Repair 從 repo 或 `managed-runtime.json` 記錄的 package／repo 來源讀取，來源缺失時明確失敗。Verify 檢查已產生的受管檔案與雜湊。
 

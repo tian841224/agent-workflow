@@ -160,6 +160,23 @@ export function captureBlobs(root: string, repo: string, paths: string[]): void 
   for (const path of paths) { const { digest, content } = readContent(repo, path); storeBlob(blobs, digest, content); }
 }
 
+// The baseline commit's content of paths that were clean at baseline, stored like any other copy so a reader
+// without git can open it. Only review-mark --prepare calls it, never a hook. A path maps to its copy, or to
+// "unavailable" when the file is over the copy limit; a path that is not a readable blob (a gitlink, a missing
+// path, a failed git, a name with a line break) is left out.
+export function baselineCopies(root: string, repo: string, commit: string, paths: string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const [path, found] of readCommitObjects(repo, commit, paths, COPY_LIMIT_BYTES)) {
+    if (typeof found === "string" || found.type !== "blob") continue;
+    if (!found.content) { result.set(path, "unavailable"); continue; }
+    const digest = sha256(found.content);
+    storeBlob(blobDirectory(root, repo), digest, found.content);
+    const copy = blobPath(root, repo, digest);
+    if (copy) result.set(path, copy);
+  }
+  return result;
+}
+
 export function blobPath(root: string, repo: string, digest: string): string | undefined {
   const path = join(blobDirectory(root, repo), digest);
   return existsSync(path) ? path : undefined;
@@ -350,27 +367,62 @@ function pruneBlobs(root: string, repo: string, state: WorktreeState): void {
   for (const name of readdirSync(directory)) if (!keep.has(name) && /^[a-f0-9]{64}$/.test(name)) rmSync(join(directory, name), { force: true });
 }
 
-// Content of a path at a commit, hashed the same way as a worktree file; batched through one
-// cat-file process so a pull that touched many files does not spawn one git per path.
-function digestsAtCommit(repo: string, commit: string, paths: string[]): Map<string, string> {
-  const result = new Map<string, string>();
-  if (!commit || !paths.length) { for (const path of paths) result.set(path, DELETED); return result; }
-  const batch = spawnSync("git", ["-C", repo, "cat-file", "--batch"], { input: paths.map((path) => `${commit}:${path}\n`).join(""), maxBuffer: 1024 * 1024 * 1024 });
-  const output = batch.stdout || Buffer.alloc(0);
+type CommitObject = { type: string; size: number; content?: Buffer };
+
+// "<sha> <type> <size>" is a found object; a missing one echoes the request, which ends in "missing" and may hold spaces.
+function objectHeader(line: string): { type: string; size: number } | undefined {
+  const parts = line.split(" ");
+  return parts.length === 3 && /^[0-9a-f]+$/.test(parts[0]) && /^\d+$/.test(parts[2]) ? { type: parts[1], size: Number(parts[2]) } : undefined;
+}
+
+// Objects `<commit>:<path>` read through one cat-file process, so a pull that touched many files does not spawn
+// one git per path. With a copyLimit the sizes come first (--batch-check) and only blobs within the limit are
+// read; a larger blob or a non-blob is reported without content. Requests are lines, so a path holding a line
+// break is not sent (it would split the request and shift every answer after it) and comes back as "skipped".
+// A gitlink's commit lives in the submodule, so it reads as "missing".
+function readCommitObjects(repo: string, commit: string, paths: string[], copyLimit?: number): Map<string, CommitObject | "missing" | "skipped"> {
+  const result = new Map<string, CommitObject | "missing" | "skipped">();
+  const requests: string[] = [];
+  for (const path of paths) { if (/[\r\n]/.test(path)) result.set(path, "skipped"); else requests.push(path); }
+  if (!commit) { for (const path of requests) result.set(path, "missing"); return result; }
+  const run = (mode: "--batch-check" | "--batch", list: string[]): Buffer => {
+    const done = spawnSync("git", ["-C", repo, "cat-file", mode], { input: list.map((path) => `${commit}:${path}\n`).join(""), maxBuffer: 1024 * 1024 * 1024 });
+    return done.status === 0 && done.stdout ? done.stdout : Buffer.alloc(0);
+  };
+  let fetch = requests;
+  if (copyLimit !== undefined && requests.length) {
+    const lines = run("--batch-check", requests).toString("utf8").split("\n");
+    fetch = [];
+    requests.forEach((path, index) => {
+      const found = objectHeader(lines[index] ?? "");
+      if (!found) result.set(path, "missing");
+      else if (found.type === "blob" && found.size <= copyLimit) fetch.push(path);
+      else result.set(path, found);
+    });
+  }
+  const output = fetch.length ? run("--batch", fetch) : Buffer.alloc(0);
   let offset = 0;
-  for (const path of paths) {
+  for (const path of fetch) {
     const newline = output.indexOf(0x0a, offset);
-    if (batch.status !== 0 || newline < 0) { result.set(path, DELETED); continue; }
-    const line = output.subarray(offset, newline).toString("utf8");
-    offset = newline + 1;
-    // A found object prints "<sha> <type> <size>" then its content; a missing one echoes the request.
-    // A gitlink's commit lives in the submodule, so it reads as missing here and is resolved below.
-    if (/ (missing|ambiguous)$/.test(line)) { result.set(path, DELETED); continue; }
-    const [, type, sizeText] = line.split(" ");
-    const size = Number(sizeText);
-    if (type !== "blob") { result.set(path, DIRECTORY); offset += size + 1; continue; }
-    result.set(path, sha256(output.subarray(offset, offset + size)));
-    offset += size + 1;
+    const found = newline < 0 ? undefined : objectHeader(output.subarray(offset, newline).toString("utf8"));
+    if (newline >= 0) offset = newline + 1;
+    if (!found) { result.set(path, "missing"); continue; }
+    result.set(path, { ...found, content: found.type === "blob" ? output.subarray(offset, offset + found.size) : undefined });
+    offset += found.size + 1;
+  }
+  return result;
+}
+
+// Content of a path at a commit, hashed the same way as a worktree file. A path with a line break cannot go
+// through the batch, so it is read on its own: the digest stays right instead of reading as a deleted file.
+export function digestsAtCommit(repo: string, commit: string, paths: string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const [path, found] of readCommitObjects(repo, commit, paths)) {
+    if (found === "skipped") {
+      const alone = spawnSync("git", ["-C", repo, "cat-file", "blob", `${commit}:${path}`], { maxBuffer: 1024 * 1024 * 1024 });
+      result.set(path, commit && alone.status === 0 ? sha256(alone.stdout) : DELETED);
+    } else if (found === "missing") result.set(path, DELETED);
+    else result.set(path, found.content ? sha256(found.content) : DIRECTORY);
   }
   const unresolved = paths.filter((path) => result.get(path) === DELETED);
   if (unresolved.length) {

@@ -1149,3 +1149,87 @@ test("block wording names only what is actually missing", (t) => {
   assert.doesNotMatch(docOnly, /- 檢查：|- review：/);
   assert.doesNotMatch(docOnly, /尚未完成檢查與 review/);
 });
+
+test("review-mark --prepare gives a clean tracked file's pre-edit content as a copy, so a reader without git can compare", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.write("src/fresh.js", "export const fresh = 1;\n");
+  rmSync(join(box.repo, "README.md"));
+  const prepared = box.cli(["review-mark", "--prepare"]).json;
+  const entry = (path) => prepared.files.find((file) => file.path === path);
+  assert.equal(readFileSync(entry("src/app.js").base, "utf8"), "export const value = 1;\n", "the copy holds the committed text, not the edit");
+  assert.ok(entry("src/app.js").base.startsWith(join(box.state, "worktrees").replaceAll("\\", "/")), "the copy sits in the worktree's blobs directory");
+  assert.doesNotMatch(entry("src/app.js").base, /\\/, "copy paths use forward slashes so a Codex reviewer's allow list accepts them on Windows");
+  assert.equal(entry("src/fresh.js").base, "absent");
+  assert.equal(readFileSync(entry("README.md").base, "utf8"), "# Fixture\n", "a deleted file's base is its committed content");
+  assert.match(prepared.diff_hint, /Claude reviewer 用 Read.*Codex reviewer 用 cat（或 git --no-pager diff --no-index/);
+  assert.doesNotMatch(prepared.diff_hint, /git diff HEAD/);
+  // The copy is content-addressed: preparing again names the same path.
+  assert.equal(box.cli(["review-mark", "--prepare"]).json.files.find((file) => file.path === "src/app.js").base, entry("src/app.js").base);
+});
+
+test("review-mark --prepare reports a clean file over the copy limit as unavailable, not HEAD", (t) => {
+  const box = sandbox(t);
+  box.write("src/big.js", `// ${"x".repeat(9 * 1024 * 1024)}\n`);
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "big");
+  box.start();
+  box.write("src/big.js", "// small\n");
+  box.write("src/app.js", "export const value = 2;\n");
+  const files = box.cli(["review-mark", "--prepare"]).json.files;
+  assert.equal(files.find((file) => file.path === "src/big.js").base, "unavailable");
+  assert.equal(readFileSync(files.find((file) => file.path === "src/app.js").base, "utf8"), "export const value = 1;\n");
+});
+
+test("review-mark --prepare keeps HEAD for a clean submodule it cannot copy", (t) => {
+  const box = sandbox(t);
+  const sub = join(box.base, "sub");
+  mkdirSync(sub);
+  const run = (...args) => assert.equal(spawnSync("git", ["-C", sub, ...args], { encoding: "utf8", env: { ...process.env, ...GIT_ENV } }).status, 0, args.join(" "));
+  run("init", "-q", "-b", "main");
+  writeFileSync(join(sub, "f.txt"), "one\n");
+  run("add", "-A");
+  run("commit", "-q", "-m", "sub");
+  box.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor/sub");
+  box.git("commit", "-q", "-m", "add submodule");
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  writeFileSync(join(box.repo, "vendor/sub/f.txt"), "two\n");
+  const files = box.cli(["review-mark", "--prepare"]).json.files;
+  const app = files.find((file) => file.path === "src/app.js");
+  assert.equal(readFileSync(app.base, "utf8"), "export const value = 1;\n");
+  const gitlink = files.find((file) => file.path === "vendor/sub");
+  assert.equal(gitlink?.base, "HEAD");
+});
+
+// Windows cannot create a file name with a line break, so there is nothing to test there.
+const lineBreakName = { skip: process.platform === "win32" && "Windows file names cannot contain a line break" };
+
+test("a file name with a line break does not shift the baseline copies of the files after it", lineBreakName, (t) => {
+  const box = sandbox(t);
+  box.write("src/a\nb.js", "export const odd = 1;\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "odd name");
+  box.start();
+  box.write("src/a\nb.js", "export const odd = 2;\n");
+  box.write("src/app.js", "export const value = 2;\n");
+  const files = box.cli(["review-mark", "--prepare"]).json.files;
+  assert.equal(files.find((file) => file.path === "src/a\nb.js").base, "HEAD", "no copy for a name that cannot be requested");
+  assert.equal(readFileSync(files.find((file) => file.path === "src/app.js").base, "utf8"), "export const value = 1;\n", "the next file still gets its own content");
+});
+
+test("digestsAtCommit answers every path after one with a line break, and reads that path on its own", lineBreakName, async (t) => {
+  const box = sandbox(t);
+  box.write("a\nb.txt", "odd\n");
+  box.write("z.txt", "last\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "files");
+  const { digestsAtCommit, DELETED } = await sourceModule("src/worktree-state.ts");
+  const commit = box.git("rev-parse", "HEAD");
+  const digests = digestsAtCommit(box.repo, commit, ["a\nb.txt", "nope.txt", "z.txt"]);
+  // sha256 of the exact file contents ("odd\n", "last\n")
+  assert.equal(digests.get("a\nb.txt"), "80a3ef2f5539b0a6b5ee045e2a1de83bfb38550da54aa4d60dc1b9526b4b0805");
+  assert.equal(digests.get("nope.txt"), DELETED);
+  assert.equal(digests.get("z.txt"), "761d1fb145ca8c7130231412276df60f34dd34554c4d174b973a45e3222475a9");
+});

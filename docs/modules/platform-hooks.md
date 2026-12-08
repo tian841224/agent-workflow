@@ -5,25 +5,29 @@ covers:
   - adapters/codex/
   - adapters/antigravity/
   - src/locale-hooks.ts
+  - src/review-guard.ts
   - tests-node/adapters/
   - tests-node/locale-hooks.test.mjs
+  - tests-node/review-guard.test.mjs
 ---
 
 # Platform hooks
 
 ## Responsibility
 
-平台 hook templates 把 runtime 接到三個平台：session 開始時建立或沿用工作樹基準（`session-start`），agent 結束時檢查是否可以結束（`stop-check`），以及在 agent 寫回覆前注入臺灣用詞清單（`locale-context`）與其他平台的原生記憶（`memory-context`）。`stop-check` 是唯一會擋下 agent 的 hook，三個平台都註冊；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
+平台 hook templates 把 runtime 接到三個平台：session 開始時建立或沿用工作樹基準（`session-start`），agent 結束時檢查是否可以結束（`stop-check`），以及在 agent 寫回覆前注入臺灣用詞清單（`locale-context`）與其他平台的原生記憶（`memory-context`）。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）只擋 reviewer subagent 的工具呼叫；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
+
+`review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。判斷只看 payload，不讀狀態檔、不取鎖、不跑 git：`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不輸出並放行。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
 
 Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，不註冊 Git guard hook。Claude 另由安裝器把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，由平台跳出確認。
 
 ## Entrypoints
 
-| 平台 | 設定檔 | SessionStart | Stop | UserPromptSubmit |
-|---|---|---|---|---|
-| Claude Code | `settings.json`（`adapters/claude/settings.hooks.json`） | `session-start` | `stop-check`（逾時 30 秒） | `locale-context`、`memory-context` |
-| Codex | `hooks.json`（`adapters/codex/hooks.json`） | `session-start` | `stop-check`（逾時 15 秒） | `locale-context`、`memory-context` |
-| Antigravity | `config/hooks.json`（`adapters/antigravity/hooks.json`） | `session-start`、`locale-context`、`memory-context` | `stop-check`（逾時 30 秒） | 沒有這個事件 |
+| 平台 | 設定檔 | SessionStart | Stop | UserPromptSubmit | PreToolUse |
+|---|---|---|---|---|---|
+| Claude Code | `settings.json`（`adapters/claude/settings.hooks.json`） | `session-start` | `stop-check`（逾時 30 秒） | `locale-context`、`memory-context` | `review-guard`（matcher `*`） |
+| Codex | `hooks.json`（`adapters/codex/hooks.json`） | `session-start` | `stop-check`（逾時 15 秒） | `locale-context`、`memory-context` | `review-guard`（matcher `Bash\|apply_patch\|mcp__.*\|spawn_agent`） |
+| Antigravity | `config/hooks.json`（`adapters/antigravity/hooks.json`） | `session-start`、`locale-context`、`memory-context` | `stop-check`（逾時 30 秒） | 沒有這個事件 | 不註冊 |
 
 `memory-context` 執行完整 CLI `agent-workflow.mjs`，其餘執行輕量的 `agent-workflow-hook.mjs`。payload 的 session id、工作目錄與 `invocationNum` 由 `src/core.ts` 的 `hookSessionId`／`hookCwd`／`hookInvocationNum` 解析。Antigravity 以 `injectSteps` 的 `systemMessage` 注入，`invocationNum` 不是 0 時不重複注入。
 
@@ -33,7 +37,7 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 `install / repair > renderHook（代入 Node、runtime 與 state root 路徑）> removeOwnHooks（Claude、Antigravity）> 合併使用者 hooks > 寫入平台設定`
 
-`install / repair > ensureClaudeAskRules > settings.json permissions.ask`：補上 `adapters/claude/settings.permissions.json` 的規則，已存在的不重複，新增的記在 `managed-runtime.json` 的 `claude_permissions.ask`。
+`install / repair > ensureClaudeRules > settings.json permissions.ask／allow`：`ask` 補上 `adapters/claude/settings.permissions.json` 的規則；`allow` 補上一條只涵蓋副本目錄的 `Read(<state root>/worktrees/*/blobs/**)`（state root 在家目錄下寫成 `~/…`，否則寫成 `//` 開頭的絕對路徑），讓 Claude reviewer 在一般權限模式下讀得到 `review-mark --prepare` 的內容副本，同一 state root 下規則字串改變（例如家目錄變動）時移除舊規則。已存在的規則不重複，新增的記在 `managed-runtime.json` 的 `claude_permissions.ask`／`allow`，uninstall 只移除記錄的規則。
 
 `uninstall > removeOwnHooks > 寫入平台設定`（每個記錄的平台，在刪除 runtime 之前）：只移除 agent-workflow 寫入的 hook 與記錄的 `permissions.ask` 規則，使用者的 hook 與設定保留；沒有變化時不寫檔。
 
@@ -50,8 +54,14 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 - Antigravity 的 `Stop` 在取消、錯誤與預算耗盡時也會觸發，`stop-check` 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查，其餘直接放行並重設連續擋下計數；非 0 exit code 與逾時都會放行。已查證的 Stop 輸出只有 `{"decision":"continue","reason"}` 與 `{"decision":"stop"}`，放行時能否帶訊息未知，所以要給 agent 的訊息改在下一次 `session-start`（`injectSteps`）或擋下時顯示。
 - Codex 的 Stop 逾時較短，逾時視為放行；Claude Code 連續擋下 8 次後不再呼叫 Stop hook，所以 `stop-check` 自己在三個平台以同一個上限計數。
 - `permissions.ask` 以規則字串比對指令：`git -C <dir> reset --hard`、經 wrapper 或變數組出的指令不保證被比對到；行為邊界由 AGENTS.md 的硬護欄約束。
+- `review-guard` 的限制：只對 Claude 以 `code-reviewer`／`security-reviewer` agent 類型、Codex 以同名 agent 派出的 subagent 生效；主 agent 不用這兩種類型派 reviewer 時 hook 不套用。Claude 的 matcher 用 `*`，由 hook 自己放行非 reviewer 的呼叫，因為沒有確認負向 matcher 的語法一定受支援。
+- 保留使用者同名 agent 檔時，hook 仍依 `agent_type` 套用：使用者自己的 `code-reviewer`／`security-reviewer`（包含專案層 `.claude/agents/`、`.codex/agents/` 內的同名檔）也會被限制為唯讀。安裝器遇到這種檔案時在 `notices` 明講，使用者要避免就改用別的名稱。
+- `<target>/agents` 是連結時，installer 不寫入、不記錄，並在 `notices` 說明；定義檔改由連結目標管理。
+- Codex 的白名單比對指令文字，不是安全邊界，也不解析 shell：指令只能由字母、數字、空白與 `_ . / : = , + - ~ #` 組成，含任何其他字元（所有引號、`$`、大括號、小括號、`@`、反斜線、`%`、`!`、重導向、管線、`;`、`&`、反引號、換行、Tab）就整條擋下，shell 因此沒有可引用、展開、串接的語法；glob（`*`、`?`）也擋，因為 repo 裡命名成選項的檔案（例如 `--output=x`、`-delete`）會被展開成參數；`^` 也擋，因為 cmd.exe 會刪掉它，讓 `--ou^tput` 變回 `--output`。PowerShell 會把單一 `-` 開頭的參數在第一個 `.` 拆開，所以選項先取 `.` 之前的部分再比對；`cat`、`ls` 在 PowerShell 是別名，`-ErrorAction Inquire` 這類會跳出詢問、可經 Suspend 進入巢狀提示字元的參數一律擋。通過後依空白切 word 套用規則：指令只能是 `git`、`cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed`、`find`；`git` 必須寫成 `git --no-pager <diff|show|log|blame|status|ls-files>`，避免 PTY 下開 pager 後用 `!cmd` 執行 `write_stdin` 不經 hook 的指令，其他 git 全域選項（`-C`、`-c`）一律拒絕；`git` 的 `--output`、`--ext-diff`（含可縮寫的前綴）、`rg` 的 `--pre`、`find` 的 `-exec`、`-delete` 等寫入或執行選項也擋；`sed` 只接受 `sed -n <行號>p`、`sed -n <行號>,<行號>p` 加檔案。
+- `--prepare` 輸出的副本路徑一律用正斜線，Windows 上 Codex reviewer 才能用白名單內的指令讀取；家目錄路徑含空白時（例如 `C:/Users/John Doe`），因為指令不能加引號，Codex reviewer 仍讀不到副本，需要主代理在派工指示附上修改前的內容。
+- `git --no-pager status` 會更新 `.git/index` 的快取（不改內容）；本機或全域 git 設定（`diff.external`、`textconv`、`core.fsmonitor`）可以讓白名單內的 git 指令執行外部程式。這兩件事主代理自己跑 git 時同樣會發生，reviewer 沒有因此多拿到權限。
 - `tests-node/adapters/parity.test.mjs` 檢查 templates 的跨平台契約與沒有已移除的 hook；installer tests 檢查舊 handler 清除及使用者 hooks 保留。
 
 ## Unverified
 
-隔離的 install／repair 測試不證明使用者本機設定已更新，也不證明既有 session 已重新載入 hooks。Codex 的 Stop hook 能擋下 agent 是依原始碼查證，各平台壓縮時是否觸發帶 `source: compact` 的 `SessionStart`、Antigravity `Stop` payload 的實際欄位，需在實機確認。
+隔離的 install／repair 測試不證明使用者本機設定已更新，也不證明既有 session 已重新載入 hooks。Codex 的 Stop hook 能擋下 agent 是依原始碼查證；`review-guard` 假設的 Codex PreToolUse payload 欄位（`agent_type`、`tool_name`、`tool_input.command`）與工具名稱（`Bash`、`apply_patch`、`mcp__<server>__<tool>`、`spawn_agent`）出自 openai/codex 原始碼 main 分支 commit a288a05 的 `codex-rs/core/src/tools/hook_names.rs`、`codex-rs/core/src/hook_runtime.rs`、`codex-rs/core/src/tools/handlers/apply_patch.rs`，尚未在實際 Codex 執行中驗證；各平台壓縮時是否觸發帶 `source: compact` 的 `SessionStart`、Antigravity `Stop` payload 的實際欄位，需在實機確認。

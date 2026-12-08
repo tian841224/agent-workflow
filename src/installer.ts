@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
@@ -212,10 +212,31 @@ function pruneRuntime(runtime: string, records: FileRecord[], dryRun: boolean): 
 }
 // "platform-agent" and "platform-rule" are no longer produced; they stay so Install and Repair remove the files an
 // earlier install recorded.
-const MANAGED_ASSET_KINDS = new Set(["canonical-skill", "platform-skill", "platform-skill-link", "canonical-template", "platform-agent", "platform-rule", "platform-entrypoint"]);
+const MANAGED_ASSET_KINDS = new Set(["canonical-skill", "platform-skill", "platform-skill-link", "canonical-template", "platform-agent", "platform-reviewer", "platform-rule", "platform-entrypoint"]);
 // Temp files a previous generator left behind would otherwise sit in the agents directory forever.
 function removeStaleAgentTemps(directory: string): void {
   if (existsSync(directory)) for (const name of readdirSync(directory)) if (/^\.agent-workflow-.*\.tmp$/.test(name)) rmSync(join(directory, name), { force: true });
+}
+// The reviewer definitions live in the platform's own agents directory next to the user's agents, so a file is
+// written only when it is absent, already identical, or still the bytes an earlier install recorded. Anything
+// else is the user's, stays untouched and carries no record, so Uninstall leaves it too. The platform-agent kind
+// stays retired: it names the removable worker definitions of an earlier version.
+function installReviewerAgents(sourceDirectory: string, destinationDirectory: string, previous: JsonObject, records: FileRecord[], notices: string[], dryRun: boolean, roots: string[]): void {
+  const recorded = new Map((Array.isArray(previous.files) ? previous.files : [])
+    .filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-reviewer" && typeof item.path === "string"))
+    .map((item) => [pathKey(item.path), item.sha256]));
+  // A linked agents directory belongs to wherever it points (often a dotfiles repository); the definitions are
+  // optional, so the install skips them instead of failing as it does for the skills root.
+  if (linkedAncestor(destinationDirectory, roots)) { notices.push(`${destinationDirectory} 是連結，未安裝 reviewer 定義檔；請改在連結目標管理，或把它換成一般目錄後重新 Repair`); return; }
+  for (const file of filesAt(sourceDirectory)) {
+    const destination = join(destinationDirectory, relative(sourceDirectory, file));
+    const digest = sha256(readFileSync(file));
+    const existing = lstatSync(destination, { throwIfNoEntry: false });
+    const current = existing?.isFile() ? sha256(readFileSync(destination)) : undefined;
+    const ours = !existing || (current !== undefined && (current === digest || current === recorded.get(pathKey(destination))));
+    if (!ours) { notices.push(`保留既有的 reviewer 定義檔，未覆寫：${destination}；這個 agent 類型仍會被 review-guard 限制為唯讀`); continue; }
+    copyFile(file, destination, records, "platform-reviewer", dryRun);
+  }
 }
 function pruneClaudeOrchestrationDirectory(settingsPath: string, state: string, dryRun: boolean): void {
   if (!existsSync(settingsPath)) return;
@@ -229,14 +250,26 @@ function pruneClaudeOrchestrationDirectory(settingsPath: string, state: string, 
   }
 }
 // Claude asks before it commits, pushes, rebases or merges, whatever the user's allow list says. The
-// rules this install added are recorded so uninstall removes those and leaves the user's own.
-function ensureClaudeAskRules(settingsPath: string, rules: string[], recorded: string[], dryRun: boolean): string[] {
+// rules this install added are recorded so uninstall removes those and leaves the user's own. `obsolete`
+// names recorded rules this install no longer wants (the allow rule is spelled from the state root and the home directory, so it can change under the same state root).
+function ensureClaudeRules(settingsPath: string, list: "ask" | "allow", rules: string[], recorded: string[], dryRun: boolean, obsolete = false): string[] {
   const current = existsSync(settingsPath) ? readJson(settingsPath) : {};
   const permissions = current.permissions && typeof current.permissions === "object" && !Array.isArray(current.permissions) ? current.permissions as JsonObject : {};
-  const listed = Array.isArray(permissions.ask) ? permissions.ask as Json[] : [];
+  const stale = obsolete ? recorded.filter((rule) => !rules.includes(rule)) : [];
+  const listed = (Array.isArray(permissions[list]) ? permissions[list] as Json[] : []).filter((rule) => !stale.includes(String(rule)));
   const added = rules.filter((rule) => !listed.includes(rule));
-  if (added.length && !dryRun) writeJson(settingsPath, { ...current, permissions: { ...permissions, ask: [...listed, ...added] } });
-  return [...new Set([...recorded, ...added])];
+  if ((added.length || stale.length) && !dryRun) writeJson(settingsPath, { ...current, permissions: { ...permissions, [list]: [...listed, ...added] } });
+  return [...new Set([...recorded.filter((rule) => !stale.includes(rule)), ...added])];
+}
+// Claude's permission system refuses a subagent's Read outside the project, and the review copies live in the
+// state root. The rule covers only the copies directories; ~ marks a path under the home directory and a
+// leading // an absolute one.
+function reviewCopyReadRule(state: string): string {
+  const inHome = relative(home(), state);
+  const root = inHome && !inHome.startsWith("..") && !isAbsolute(inHome)
+    ? `~/${inHome.replaceAll("\\", "/")}`
+    : `/${state.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`;
+  return `Read(${root}/worktrees/*/blobs/**)`;
 }
 function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonical: string, selected: Platform[], targetRoots: Record<Platform, string>, rewrittenSkillRoots: string[], dryRun: boolean, roots: string[]): void {
   const keep = new Set(records.filter((record) => MANAGED_ASSET_KINDS.has(record.kind)).map((record) => pathKey(record.path)));
@@ -322,7 +355,7 @@ async function selectSkills(value: Record<string, JsonObject>, options: InstallO
 const OWN_HOOK_MARKER = "[agent-workflow managed:";
 // Every hook action an install has ever written: the current ones are replaced in place and the
 // retired ones (session-cleanup, task-reminder, edit-reminder, ...) are removed on upgrade.
-const MANAGED_HOOK_ACTIONS = new Set(["session-start", "stop-check", "locale-context", "memory-context",
+const MANAGED_HOOK_ACTIONS = new Set(["session-start", "stop-check", "locale-context", "memory-context", "review-guard",
   "git-guard", "locale-lint", "locale-reminder", "session-cleanup", "session-baseline", "task-reminder", "edit-reminder", "skill-guard"]);
 // Codex runs a new or changed hook only after the user approves it again in its hook review.
 const CODEX_REVIEW_NOTICE = "Codex 的 agent-workflow hooks 已新增或變更：在 Codex 執行 /hooks 重新核准，否則這些 hooks（含結束檢查 stop-check）不會執行。";
@@ -674,17 +707,20 @@ export async function install(options: InstallOptions): Promise<number> {
   }
   if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), destinations, records, options.dryRun, presentSkills, entryImports);
   const node = process.execPath;
-  let claudeAskRecorded: string[] = Array.isArray(((previous.claude_permissions || {}) as JsonObject).ask) ? ((previous.claude_permissions as JsonObject).ask as string[]).map(String) : [];
+  const recordedRules = (list: string): string[] => Array.isArray(((previous.claude_permissions || {}) as JsonObject)[list]) ? ((previous.claude_permissions as JsonObject)[list] as string[]).map(String) : [];
+  let claudeAskRecorded = recordedRules("ask"); let claudeAllowRecorded = recordedRules("allow");
   for (const platform of selected) {
     const root = targetRoots[platform];
     const fragment = readJson(join(source, "adapters", platform.toLowerCase(), platform === "Claude" ? "settings.hooks.json" : "hooks.json"));
     const hooksChanged = mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
     if (platform === "Codex" && hooksChanged) notices.push(CODEX_REVIEW_NOTICE);
     if (!options.dryRun && platform !== "Antigravity") removeStaleAgentTemps(join(root, "agents"));
+    if (platform !== "Antigravity") installReviewerAgents(join(source, "adapters", platform.toLowerCase(), "agents"), join(root, "agents"), previous, records, notices, options.dryRun, guardRoots);
     if (platform === "Claude") {
       pruneClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
       const rules = readJson(join(source, "adapters", "claude", "settings.permissions.json")).permissions as JsonObject;
-      claudeAskRecorded = ensureClaudeAskRules(join(root, ...platforms[platform].hook), (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
+      claudeAskRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "ask", (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
+      claudeAllowRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "allow", [reviewCopyReadRule(state)], claudeAllowRecorded, options.dryRun, true);
     }
   }
   const rewrittenSkillRoots = [...materializedSkills].map((skill) => join(sharedSkills, skill));
@@ -709,7 +745,7 @@ export async function install(options: InstallOptions): Promise<number> {
   // Recorded after this run wrote into the targets, so the real path is the one Verify and Uninstall
   // compare against to decide whether a recorded target can still be trusted as a managed root.
   const targetRealpaths = Object.fromEntries(Object.entries(targets).filter(([, path]) => typeof path === "string").map(([name, path]) => [name, realTarget(path)]));
-  if (!options.dryRun) writeJson(managedPath, { schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded }, files: records });
+  if (!options.dryRun) writeJson(managedPath, { schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded, allow: claudeAllowRecorded }, files: records });
   const integrations = options.integrations;
   const native = integrations.length ? integrations.map((name) => installUpstreamIntegration(name, source, selected, options)) : null;
   const failed = native?.some((item) => (item.results as Json[]).some((result) => (result as JsonObject).status === "failed")) || false;
@@ -823,7 +859,14 @@ export function uninstall(options: InstallOptions): number {
       if (removeManagedEntryBlock(record.path, record.sha256, options.dryRun, guardRoots)) removed += 1;
       continue;
     }
-    if (existsSync(record.path) && sha256(readFileSync(record.path)) === record.sha256) { if (!options.dryRun) rmSync(record.path); removed += 1; }
+    if (existsSync(record.path) && sha256(readFileSync(record.path)) === record.sha256) {
+      if (!options.dryRun) {
+        rmSync(record.path);
+        // The agents directory the install created goes with its last definition; the user's own agents keep it.
+        if (record.kind === "platform-reviewer" && readdirSync(dirname(record.path)).length === 0) rmdirSync(dirname(record.path));
+      }
+      removed += 1;
+    }
   }
   // Hooks go before the runtime they point at; each platform's hook file is read and written once, and only when something of ours was in it.
   const targets = managed.targets && typeof managed.targets === "object" && !Array.isArray(managed.targets) ? managed.targets as JsonObject : {};
@@ -833,8 +876,11 @@ export function uninstall(options: InstallOptions): number {
     if (linkedAncestor(hookFile, guardRoots) || !existsSync(hookFile)) continue;
     const current = readJson(hookFile); const cleaned = removeOwnHooks(current, join(state, "runtime")) as JsonObject; const permissions = cleaned.permissions as JsonObject | undefined;
     if (platform === "Claude" && permissions && Array.isArray(permissions.additionalDirectories)) permissions.additionalDirectories = permissions.additionalDirectories.filter((item) => resolve(String(item)) !== resolve(join(state, "orchestration")));
-    const addedAsk = new Set(Array.isArray(((managed.claude_permissions || {}) as JsonObject).ask) ? ((managed.claude_permissions as JsonObject).ask as string[]).map(String) : []);
-    if (platform === "Claude" && permissions && Array.isArray(permissions.ask) && addedAsk.size) permissions.ask = permissions.ask.filter((item) => !addedAsk.has(String(item)));
+    if (platform === "Claude" && permissions) for (const list of ["ask", "allow"]) {
+      const added = new Set(Array.isArray(((managed.claude_permissions || {}) as JsonObject)[list]) ? ((managed.claude_permissions as JsonObject)[list] as string[]).map(String) : []);
+      const rules = permissions[list];
+      if (Array.isArray(rules) && added.size) permissions[list] = rules.filter((item) => !added.has(String(item)));
+    }
     if (!options.dryRun && JSON.stringify(cleaned) !== JSON.stringify(current)) writeJson(hookFile, cleaned);
   }
   if (!options.dryRun && existsSync(join(state, "runtime"))) rmSync(join(state, "runtime"), { recursive: true, force: true });
