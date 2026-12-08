@@ -35,11 +35,13 @@ test("install writes the Codex reviewer definitions without disabling the shell 
   const target = fixture("codex");
   target.ok("install");
   for (const role of ROLES) {
-    const body = readFileSync(target.codexAgent(role), "utf8");
+    const installed = readFileSync(target.codexAgent(role), "utf8");
+    assert.equal(installed, readFileSync(join("adapters", "codex", "agents", `${role}.toml`), "utf8"), "copied byte for byte");
+    // A Windows checkout may hand the source over with CRLF line ends; TOML reads either.
+    const body = installed.replaceAll("\r\n", "\n");
     assert.match(body, new RegExp(`^name = "${role}"\\ndescription = ".+"\\ndeveloper_instructions = """\\n`));
     assert.match(body, /只能執行唯讀指令/);
     assert.doesNotMatch(body, /shell_tool|\[features\]/);
-    assert.equal(body, readFileSync(join("adapters", "codex", "agents", `${role}.toml`), "utf8"));
   }
   assert.equal(existsSync(join(target.gemini, "agents")), false, "Antigravity gets no reviewer definitions");
   assert.match(target.run("verify").stdout, /"valid":true/);
@@ -118,7 +120,9 @@ test("install lets Claude read the review copies, and uninstall removes only tha
   const target = fixture("allow");
   mkdirSync(target.claude, { recursive: true });
   writeFileSync(join(target.claude, "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(npm test)"] } }));
-  const rule = `Read(/${target.state}/worktrees/*/blobs/**)`;
+  // Claude Code matches Windows paths in POSIX form: C:\Users\x becomes /c/Users/x, written after the `//` absolute prefix.
+  const posix = process.platform === "win32" ? target.state.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`).replaceAll("\\", "/") : target.state;
+  const rule = `Read(/${posix}/worktrees/*/blobs/**)`;
   target.ok("install");
   target.ok("repair");
   assert.deepEqual(allowRules(target), ["Bash(npm test)", rule]);
