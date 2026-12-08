@@ -309,7 +309,7 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
     if (!currentPass) missing.push({
       item: "check",
       detail: !runs.length ? "目前的程式碼沒有任何 check-run 紀錄" : stale ? "目前的程式碼沒有通過的 check-run 紀錄（程式在上次檢查後又改過）" : "目前的程式碼沒有通過的 check-run 紀錄",
-      remedy: `${remedyCommand(root, "check-run", "-- <檢查指令>")}（專案沒有可執行的檢查時：${remedyCommand(root, "check-run", "--none --reason \"<理由>\"")}）`
+      remedy: `${remedyCommand(root, "check-run", "-- <檢查指令>")}（專案沒有可執行的檢查時：${remedyCommand(root, "check-run", "--none --reason \"<理由>\"")}；review 後的修正可以只用 check-run 跑改到的部分）`
     });
     // A failing run blocks until the same command passes, whichever fingerprint it ran at.
     const latest = new Map<string, RunRecord>();

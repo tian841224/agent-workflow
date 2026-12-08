@@ -19,9 +19,7 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
    - 非小修改：依 [spec](../spec/SKILL.md) 寫規格與具體例子，取得使用者明確確認後才動手，確認前只做唯讀探索；確認後立刻建立[開發紀錄](#開發紀錄)。
    - 確認後規格有實質變更（行為、範圍、對外契約、具體例子）時，先更新開發紀錄並重新取得確認。
 2. **實作與測試**：依 [testing](../testing/SKILL.md)；新增檔案、模組或依賴，修改已經很大的檔案，或要改的地方有規範條目時，先依 [architecture](../architecture/SKILL.md) 做設計檢查。
-3. **檢查**：`agent-workflow check-run [--cwd <目錄>] -- <指令>` 執行對應的測試，以及專案有的 lint、格式、型別、依賴方向、secret scanning 與相依套件弱點檢查。程式記錄 exit code 與程式碼指紋，之後再改程式就要重跑。指令執行前後的指紋不同（例如 formatter 改寫了檔案）時這次結果不算數，輸出會列出執行期間被改寫的檔案，再跑一次同一個指令。每次執行都會改寫的產出檔（例如 coverage、junit 報告、log）重跑也不會穩定，要加進 `.gitignore`，或告知使用者。除錯期間可以直接跑原生指令取得快速回饋，收尾再用 `check-run` 記錄。
-   - 專案沒有任何可執行的檢查：`check-run --none --reason "<理由>"`，只在還沒跑過任何檢查時算數。
-   - 打錯或已不適用的指令：`check-run --withdraw --reason "<理由>" -- <原指令>`，`--cwd` 與指令要和原本的紀錄一致。因程式錯誤而失敗的檢查要修到通過，不能撤回。
+3. **檢查**：依 [testing](../testing/SKILL.md) 的測試流程。
 4. **文件同步**：review 前依 [project-docs](../project-docs/SKILL.md) 更新涵蓋改動路徑的文件，reviewer 會核對。格式檢查由結束 hook 自動執行。
 5. **Review**：依 [review.md](review.md)。`review-mark --result` 只接受最近一次 `--prepare` 之後沒有再改過程式與文件的狀態；`--prepare` 之後改了任何東西，就重新 `--prepare` 並把新的範圍交給 reviewer。
 6. **結束回報**：固定包含下列 5 項，沒有內容的項目寫「無」：

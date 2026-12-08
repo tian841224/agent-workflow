@@ -16,7 +16,7 @@
 3. 每個 finding 固定包含等級、位置（repo 相對路徑、symbol 或 diff hunk）、依據、影響與最小修正方向；沒有 finding 時回傳單行 `PASS`。第一輪另外回報這次修改經過的入口、呼叫端與共用狀態，作為 anchors。
 4. 主 agent 逐項核對 finding 是否成立，依 `AGENTS.md` 的等級規則決定哪些要修。最後再核對一次 reviewer 缺乏脈絡而判斷不了的部分：與既有慣例是否一致、是否和既有功能重複或互相覆蓋。
 5. 記錄這一輪：`agent-workflow review-mark --result pass|fail --summary "<結論>"`。沒有要修的 finding 時記 `pass`，有要修的 finding 時記 `fail`；只有 `pass` 能讓結束 hook 放行。結論寫要修的 findings、不修的 finding 與理由；非小修改另把摘要與 anchors 寫進開發紀錄。下一輪的 delta 以最後一筆紀錄為比對點，所以 `fail` 也要記錄。從第 1 步到記錄之間不可再改程式或文件：記錄時的內容與最近一次 `--prepare` 不同就會被拒絕，這時回到第 1 步重新 `--prepare`，讓 reviewer 看過新的範圍。
-6. 有要修的 finding：第二輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正是否同一個起因 → 修正 → 重跑受影響的 `check-run` → 回到第 1 步。修正改變了指紋，結束 hook 會要求下一輪 review。
+6. 有要修的 finding：第二輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正是否同一個起因 → 修正 → 依 [testing](../testing/SKILL.md) 的測試流程重跑 `check-run` → 回到第 1 步。修正改變了指紋，結束 hook 會要求下一輪 review。
 
 ## code-reviewer 檢查表
 

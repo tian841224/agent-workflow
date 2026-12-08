@@ -137,6 +137,18 @@ test("--none cannot stand in for a check that already ran", (t) => {
   const result = box.stop();
   assert.equal(result.decision, "block");
   assert.match(result.reason, /- 檢查：目前的程式碼沒有通過的 check-run 紀錄/);
+  assert.match(result.reason, /review 後的修正可以只用 check-run 跑改到的部分/);
+});
+
+test("a command that passed at an older fingerprint does not need a rerun once another command passes at the current one", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.pass().status, 0);
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(box.cli(["check-run", "--", process.execPath, "-e", "0"]).status, 0);
+  box.review();
+  assert.equal(blocked(box.stop()), false);
 });
 
 test("a failing check blocks until that same command passes, even after another command passes", (t) => {

@@ -770,6 +770,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | `review-mark --result` 的拒絕訊息 | `--prepare` 之後基準重建（HEAD 移動、條件 A 放行、新 session 重建）時，訊息說明基準已重建、要重新 `--prepare`，與從未執行 `--prepare` 區分 |
 | reviewer 唯讀強制（取代第五輪的「reviewer 角色」） | reviewer 唯讀由 agent 定義檔加 PreToolUse hook 強制：Claude 與 Codex 安裝 `code-reviewer`、`security-reviewer` 的 agent 定義檔，`review-guard` hook 依 payload 的 `agent_type` 判斷，Claude 只放行 `Read`、`Grep`、`Glob`；Codex 沒有 shell 以外的讀檔工具，改以指令白名單放行唯讀指令，白名單比對指令文字，不是安全邊界。Antigravity 未做：hook 無法辨識 subagent，讀取工具名稱也未查證，仍以派工指示要求唯讀。主 agent 不以這兩種 agent 類型派 reviewer 時 hook 不套用 |
 | reviewer 強制前景執行 | Claude Code 的 Agent 工具未帶 `run_in_background: false` 時預設背景執行，reviewer 跑到背景，主代理等待期間結束回合被 `stop-check` 連續擋下。`review-guard` 對非 reviewer 呼叫端以 `Agent`／`Task` 派 reviewer 的呼叫輸出 `allow` 加 `updatedInput`（只把 `run_in_background` 設為 `false`）；本機實測 `run_in_background: true` 的呼叫會改成前景，且同一則回應派出的兩個前景 subagent 同時執行。Codex 沒有對應參數，不做 |
+| 測試流程 | 開發中只直接跑改到的套件／模組；實作完成、review 前用 `check-run` 跑一次完整檢查；review 後修正只用 `check-run` 跑改到的部分，改到共用程式碼或跨模組介面時才再跑完整檢查；完整檢查在前景設長逾時，預期超時才放背景並只等一次。實測一次完整 `make check` 在開發中、結束前與 review 後各跑一次，測試時間 14.6 分鐘（無 workflow 對照 4.4 分鐘）。規則集中在 testing skill，條件 A 不變，stop-check 補救文字補一句提醒 |
 
 ---
 
