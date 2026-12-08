@@ -17,7 +17,7 @@ function delegationFixture(copySource = false, prefix) {
   if (copySource) {
     mkdirSync(join(source, "dist"), { recursive: true });
     for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
-    for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
+    for (const folder of ["adapters", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
     copyFileSync("AGENTS.md", join(source, "AGENTS.md"));
   }
   const run = (action, target = "All", extra = [], bundle = join(source, "dist", "agent-workflow.mjs")) => spawnSync(process.execPath, [bundle, action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
@@ -33,7 +33,7 @@ test("verify identifies missing or changed Codex handlers while accepting user h
   const userHooks = [
     { type: "command", command: `node "${join(root, "state", "runtime-tools", "custom.mjs")}"` },
     { type: "command", command: "user-owned-context", statusMessage: join(root, "state", "runtime", "user-message") },
-    { type: "command", command: `node "inspect.js" "${join(root, "state", "runtime", "schemas", "task.schema.json")}"` }
+    { type: "command", command: `node "inspect.js" "${join(root, "state", "runtime", "adapters", "managed-manifest.json")}"` }
   ];
   config.hooks.UserPromptSubmit[0].hooks.push(...userHooks);
   const userGroup = { hooks: [{ type: "command", command: "outer-user-group" }] };
@@ -48,13 +48,13 @@ test("verify identifies missing or changed Codex handlers while accepting user h
   assert.deepEqual(config.hooks.UserPromptSubmit[1], userGroup);
   const good = run("verify", "Codex");
   assert.equal(good.status, 0, good.stdout + good.stderr);
-  config.hooks.SessionEnd[0].matcher = "unmatched";
+  config.hooks.Stop[0].matcher = "unmatched";
   config.hooks.UserPromptSubmit[0].hooks.splice(1, 1);
   writeFileSync(path, JSON.stringify(config));
   const bad = run("verify", "Codex");
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
   const errors = JSON.parse(bad.stdout).errors;
-  assert.ok(errors.some((error) => error.includes("SessionEnd") && error.includes("hooks.json")), errors);
+  assert.ok(errors.some((error) => error.includes("(Stop)") && error.includes("hooks.json")), errors);
   assert.ok(errors.some((error) => error.includes("UserPromptSubmit") && error.includes("hooks.json")), errors);
 });
 
@@ -76,7 +76,7 @@ test("the installed Windows Codex handler passes its payload through PowerShell"
 
 test("verify resolves installed skill references and identifies missing targets", () => {
   const { root, source, run } = delegationFixture(true);
-  const skill = join(source, ".agents", "skills", "root-cause", "SKILL.md");
+  const skill = join(source, ".agents", "skills", "diagnosing-bugs", "SKILL.md");
   const body = readFileSync(skill, "utf8");
   writeFileSync(skill, body + "\n[Missing document](./missing-installed-reference.md)\n");
   const installed = run("install", "Codex");
@@ -84,8 +84,8 @@ test("verify resolves installed skill references and identifies missing targets"
   const checked = run("verify", "Codex");
   assert.equal(checked.status, 1, checked.stdout + checked.stderr);
   assert.ok(JSON.parse(checked.stdout).errors.some((error) =>
-    error.includes("root-cause") && error.includes("missing-installed-reference.md")), checked.stdout);
-  assert.ok(existsSync(join(root, "state", "runtime", "schemas", "review-cause.schema.json")));
+    error.includes("diagnosing-bugs") && error.includes("missing-installed-reference.md")), checked.stdout);
+  assert.equal(existsSync(join(root, "state", "runtime", "schemas")), false, "v8 installs no schemas");
 });
 
 test("verify accepts a user-edited retired canonical skill without discarding its recovery record", () => {
@@ -127,7 +127,7 @@ test("Codex delegation installs no native roles and leaves other platform instru
         const body = readFileSync(path, "utf8");
         assert.match(body, /User's shared instructions/);
         if (path === entries[2]) {
-          const block = body.match(/<!-- agent-workflow v7 managed:start -->[\s\S]*?<!-- agent-workflow v7 managed:end -->/)[0];
+          const block = body.match(/<!-- agent-workflow v8 managed:start -->[\s\S]*?<!-- agent-workflow v8 managed:end -->/)[0];
           assert.equal((block.match(/開始任何工作前，先完整讀取/g) || []).length, 1);
         } else {
           assert.doesNotMatch(body, /開始任何工作前，先完整讀取|agent-workflow-planner|最新可用 (?:Luna|Sol|Astra)/);
@@ -281,7 +281,7 @@ function retirementFixture() {
   const source = join(root, "source");
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
-  for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
+  for (const folder of ["adapters", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
   copyFileSync("AGENTS.md", join(source, "AGENTS.md"));
   const manifestPath = join(source, "adapters", "managed-manifest.json");
   const current = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -321,6 +321,22 @@ test("retired skills leave the catalog and repair removes only selected unchange
   const installed = run("install", "All", ["--skills", "all"]);
   assert.equal(installed.status, 0, installed.stderr);
   for (const name of ["adhd-comms", "humanizer"]) assert.equal(JSON.parse(installed.stdout).selected_skills.includes(name), false);
+});
+
+test("upgrading to v8 retires the 8 merged or removed skills from every platform", () => {
+  const { root, run } = retirementFixture();
+  const v8Retired = ["planning", "implementation-spec", "codebase-design", "architecture-review", "tdd", "root-cause", "operational-verification", "task-retrospective"];
+  const skillRoots = [join(root, "claude", "skills"), join(root, "codex", "skills"), join(root, "gemini", "config", "skills")];
+  for (const name of v8Retired) for (const skills of skillRoots) assert.ok(lstatSync(join(skills, name)).isSymbolicLink(), `${name} was installed before the upgrade`);
+  const repaired = run("repair");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const retired = JSON.parse(repaired.stdout).retired_skills;
+  for (const name of v8Retired) {
+    assert.deepEqual(retired.filter((entry) => entry.name === name).map((entry) => entry.status), ["retired", "retired", "retired"], name);
+    for (const skills of skillRoots) assert.equal(existsSync(join(skills, name)), false, `${skills}/${name}`);
+  }
+  for (const skills of skillRoots) for (const name of ["spec", "architecture", "testing"]) assert.ok(lstatSync(join(skills, name)).isSymbolicLink(), `${skills}/${name}`);
+  assert.equal(run("verify").status, 0);
 });
 
 test("retirement preserves changed shared content, unexpected targets, extras and unknown user skills", () => {
@@ -382,26 +398,26 @@ test("install writes a standalone Node runtime and required skills", () => {
   assert.match(run(["verify", "--state-root", join(root, "state")]).stdout, /"valid":true/);
 });
 
-test("required implementation-spec installs on every platform on install and repair", () => {
+test("required spec installs on every platform on install and repair", () => {
   const root = fixtureTemp("agent-workflow-platform-skills-");
   const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
   const targets = ["--target-agent", "All", "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   for (const action of ["install", "repair"]) {
     const result = run([action, "--non-interactive", "--skills", "workflow", ...targets]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.ok(JSON.parse(result.stdout).selected_skills.includes("implementation-spec"));
+    assert.ok(JSON.parse(result.stdout).selected_skills.includes("spec"));
     for (const platform of ["claude", "codex", "gemini"]) {
       const skills = platform === "gemini" ? join(root, platform, "config", "skills") : join(root, platform, "skills");
       assert.ok(existsSync(join(skills, "workflow", "SKILL.md")));
       assert.ok(lstatSync(join(skills, "workflow")).isSymbolicLink());
       assert.equal(realpathSync(join(skills, "workflow")), realpathSync(join(root, "home", ".agents", "skills", "workflow")));
-      assert.equal(existsSync(join(skills, "implementation-spec", "SKILL.md")), true);
-      assert.equal(lstatSync(join(skills, "implementation-spec")).isSymbolicLink(), true);
-      assert.equal(realpathSync(join(skills, "implementation-spec")), realpathSync(join(root, "home", ".agents", "skills", "implementation-spec")));
+      assert.equal(existsSync(join(skills, "spec", "SKILL.md")), true);
+      assert.equal(lstatSync(join(skills, "spec")).isSymbolicLink(), true);
+      assert.equal(realpathSync(join(skills, "spec")), realpathSync(join(root, "home", ".agents", "skills", "spec")));
     }
     const state = JSON.parse(readFileSync(join(root, "state", "managed-runtime.json"), "utf8"));
     for (const [platform, skillsPath] of [["claude", join(root, "claude", "skills")], ["codex", join(root, "codex", "skills")], ["gemini", join(root, "gemini", "config", "skills")]]) {
-      assert.equal(state.files.some((record) => record.path === join(skillsPath, "implementation-spec") && record.kind === "platform-skill-link"), true, `${platform} link is recorded`);
+      assert.equal(state.files.some((record) => record.path === join(skillsPath, "spec") && record.kind === "platform-skill-link"), true, `${platform} link is recorded`);
     }
     const verified = run(["verify", "--state-root", join(root, "state")]);
     assert.equal(verified.status, 0, verified.stdout + verified.stderr);
@@ -413,46 +429,46 @@ test("platform restriction repairs prune only unchanged managed files and reject
   const sandbox = join(root, "source");
   mkdirSync(join(sandbox, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(sandbox, "dist", bundle));
-  for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(sandbox, folder), { recursive: true });
+  for (const folder of ["adapters", ".agents"]) cpSync(folder, join(sandbox, folder), { recursive: true });
   copyFileSync("AGENTS.md", join(sandbox, "AGENTS.md"));
   const manifestPath = join(sandbox, "adapters", "managed-manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const allowed = ["Codex"];
-  const claudeSkill = join(root, "claude", "skills", "implementation-spec", "SKILL.md");
+  const claudeSkill = join(root, "claude", "skills", "spec", "SKILL.md");
   const run = (action) => spawnSync(process.execPath, [join(sandbox, "dist", "agent-workflow.mjs"), action, "--non-interactive", "--target-agent", "All", "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")], { cwd: sandbox, encoding: "utf8", env: isolatedHome(root) });
   for (const edited of [false, true]) {
-    delete manifest.skills["implementation-spec"].platforms;
+    delete manifest.skills["spec"].platforms;
     writeFileSync(manifestPath, JSON.stringify(manifest));
     const installed = run("install");
     assert.equal(installed.status, 0, installed.stdout + installed.stderr);
     assert.ok(existsSync(claudeSkill));
-    const directory = join(root, "claude", "skills", "implementation-spec");
+    const directory = join(root, "claude", "skills", "spec");
     unlinkSync(directory);
-    cpSync(join(root, "home", ".agents", "skills", "implementation-spec"), directory, { recursive: true });
+    cpSync(join(root, "home", ".agents", "skills", "spec"), directory, { recursive: true });
     const statePath = join(root, "state", "managed-runtime.json");
     const state = JSON.parse(readFileSync(statePath, "utf8"));
     state.files = state.files.filter((record) => record.path !== directory);
     state.files.push({ path: claudeSkill, sha256: createHash("sha256").update(readFileSync(claudeSkill)).digest("hex"), kind: "platform-skill" });
     writeFileSync(statePath, JSON.stringify(state));
     if (edited) writeFileSync(claudeSkill, "user-owned modification");
-    manifest.skills["implementation-spec"].platforms = allowed;
+    manifest.skills["spec"].platforms = allowed;
     writeFileSync(manifestPath, JSON.stringify(manifest));
     const repaired = run("repair");
     assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);
-    assert.ok(existsSync(join(root, "home", ".agents", "skills", "implementation-spec", "SKILL.md")), "platform cleanup preserves the shared target");
+    assert.ok(existsSync(join(root, "home", ".agents", "skills", "spec", "SKILL.md")), "platform cleanup preserves the shared target");
     assert.equal(existsSync(claudeSkill), edited);
-    assert.equal(existsSync(join(root, "gemini", "config", "skills", "implementation-spec")), false, "restricted platforms are pruned");
-    const codexSkill = join(root, "codex", "skills", "implementation-spec");
+    assert.equal(existsSync(join(root, "gemini", "config", "skills", "spec")), false, "restricted platforms are pruned");
+    const codexSkill = join(root, "codex", "skills", "spec");
     assert.equal(existsSync(join(codexSkill, "SKILL.md")), true, "selected platform keeps the skill");
-    assert.equal(realpathSync(codexSkill), realpathSync(join(root, "home", ".agents", "skills", "implementation-spec")));
+    assert.equal(realpathSync(codexSkill), realpathSync(join(root, "home", ".agents", "skills", "spec")));
     if (edited) assert.equal(readFileSync(claudeSkill, "utf8"), "user-owned modification");
   }
   for (const invalid of [[], ["codex"], "Codex", ["Claude", 1]]) {
-    manifest.skills["implementation-spec"].platforms = invalid;
+    manifest.skills["spec"].platforms = invalid;
     writeFileSync(manifestPath, JSON.stringify(manifest));
     const result = run("repair");
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /invalid platforms for skill implementation-spec/);
+    assert.match(result.stderr, /invalid platforms for skill spec/);
   }
 });
 
@@ -569,6 +585,44 @@ test("managed roots under a linked ancestor install, while a linked managed root
   assert.deepEqual(readdirSync(elsewhere), []);
 });
 
+// The home directory is a managed root too, and nested managed roots are checked up to the outermost
+// one: a target inside the home directory sits below a link that the target root alone would hide.
+test("a target inside the home directory is refused when a directory between them is a link", () => {
+  const root = fixtureTemp("agent-workflow-home-link-");
+  const home = join(root, "home"); const real = join(root, "real-config");
+  mkdirSync(home, { recursive: true }); mkdirSync(real, { recursive: true });
+  symlinkSync(real, join(home, "linked"), process.platform === "win32" ? "junction" : "dir");
+  const result = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "install", "--non-interactive", "--target-agent", "Claude", "--state-root", join(root, "state"), "--claude-target", join(home, "linked", "claude")], { encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /skills root must be an ordinary directory/);
+  assert.deepEqual(readdirSync(real), []);
+});
+
+// A previous target counts as a managed root only while it still resolves to the real path recorded
+// at install time; once a parent is swapped for a link, Uninstall checks it like any unknown path.
+test("uninstall leaves alone a directory that an old target's parent was relinked to", () => {
+  const root = fixtureTemp("agent-workflow-relinked-target-");
+  const home = join(root, "home"); const state = join(root, "state");
+  const old = join(root, "outside", "old"); const claude = join(old, "claude");
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const run = (action, extra = []) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--target-agent", "Claude", "--state-root", state, ...extra], { encoding: "utf8", env });
+  const installed = run("install", ["--claude-target", claude]);
+  assert.equal(installed.status, 0, installed.stderr);
+  const recorded = JSON.parse(readFileSync(join(state, "managed-runtime.json"), "utf8"));
+  assert.equal(recorded.target_realpaths.Claude, realpathSync(claude), "the install records the target's real path");
+  // The same tree, links and hashes included, now lives elsewhere and old/ points at it.
+  const elsewhere = join(root, "elsewhere");
+  cpSync(old, elsewhere, { recursive: true, verbatimSymlinks: true });
+  rmSync(old, { recursive: true });
+  symlinkSync(elsewhere, old, process.platform === "win32" ? "junction" : "dir");
+  const before = readFileSync(join(elsewhere, "claude", "settings.json"), "utf8");
+  const uninstalled = run("uninstall");
+  assert.equal(uninstalled.status, 0, uninstalled.stderr);
+  assert.ok(lstatSync(join(elsewhere, "claude", "skills", "workflow")).isSymbolicLink(), "skill links behind the relinked parent stay");
+  assert.equal(readFileSync(join(elsewhere, "claude", "settings.json"), "utf8"), before, "hooks behind the relinked parent stay");
+  assert.equal(existsSync(join(state, "runtime")), false, "what is still under a trusted root is removed");
+});
+
 test("platform target relocation removes old managed links and keeps other platform records", () => {
   const root = fixtureTemp("agent-workflow-relocate-");
   const state = join(root, "state"); const oldCodex = join(root, "codex-a"); const newCodex = join(root, "codex-b");
@@ -665,7 +719,7 @@ test("a cloned upstream is installed with its own command and the clone is remov
   // and stand in for the upstream's install command with a script that only needs the clone.
   mkdirSync(join(sandbox, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(sandbox, "dist", bundle));
-  for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(sandbox, folder), { recursive: true });
+  for (const folder of ["adapters", ".agents"]) cpSync(folder, join(sandbox, folder), { recursive: true });
   const manifestPath = join(sandbox, "adapters", "upstream-manifest.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const installScript = "const fs=require('fs'),path=require('path');const [checkout,dest]=process.argv.slice(1);fs.cpSync(path.join(checkout,'skills','hallmark'),dest,{recursive:true});fs.writeFileSync(path.join(dest,'saw-docs'),String(fs.existsSync(path.join(checkout,'docs','recipes.md'))));";
@@ -749,7 +803,7 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
   assert.equal((prompt.match(/memory-context --platform Claude/g) || []).length, 1);
 });
 
-test("session cleanup hooks install once per platform across repairs and uninstall removes them", () => {
+test("v8 hooks install once per platform across repairs, an upgrade removes the v7 hooks, and uninstall removes them", () => {
   const root = fixtureTemp("agent-workflow-session-hooks-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
@@ -757,13 +811,68 @@ test("session cleanup hooks install once per platform across repairs and uninsta
   const geminiTarget = join(root, "gemini");
   const targets = ["--claude-target", claudeTarget, "--codex-target", codexTarget, "--antigravity-target", geminiTarget];
   const run = (action) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--state-root", state, ...targets], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
+  const hookBundle = join(state, "runtime", "agent-workflow-hook.mjs");
+  const cliBundle = join(state, "runtime", "agent-workflow.mjs");
+  // What a v7 install left in each platform's hook file, next to a user's own hook.
+  const v7 = (platform) => ({
+    SessionStart: [{ hooks: [{ type: "command", command: `node "${hookBundle}" session-start --platform ${platform} --state-root "${state}"` }] }],
+    SessionEnd: [{ hooks: [{ type: "command", command: `node "${hookBundle}" session-cleanup --platform ${platform} --state-root "${state}"` }] }],
+    UserPromptSubmit: [{ hooks: [
+      { type: "command", command: `node "${hookBundle}" locale-context --platform ${platform} --state-root "${state}"` },
+      { type: "command", command: `node "${hookBundle}" task-reminder --platform ${platform} --state-root "${state}"` },
+      { type: "command", command: `node "${cliBundle}" memory-context --platform ${platform} --state-root "${state}" --auto --event UserPromptSubmit` },
+      { type: "command", command: "user-prompt-hook" }
+    ] }],
+    PostToolUse: [{ matcher: "Edit|Write", hooks: [{ type: "command", command: `node "${hookBundle}" edit-reminder --platform ${platform} --state-root "${state}"` }] }]
+  });
+  mkdirSync(claudeTarget, { recursive: true }); mkdirSync(codexTarget, { recursive: true }); mkdirSync(join(geminiTarget, "config"), { recursive: true });
+  writeFileSync(join(claudeTarget, "settings.json"), JSON.stringify({ hooks: v7("Claude") }));
+  writeFileSync(join(codexTarget, "hooks.json"), JSON.stringify({ hooks: v7("Codex") }));
+  writeFileSync(join(geminiTarget, "config", "hooks.json"), JSON.stringify({
+    "agent-workflow-session-cleanup": { PreInvocation: [{ type: "command", command: "session-start" }], Stop: [{ type: "command", command: "session-cleanup" }] },
+    "agent-workflow-task-reminder": { SessionStart: [{ type: "command", command: "task-reminder" }] },
+    "user-own-hook": { Stop: [{ type: "command", command: "user's own stop hook" }] }
+  }));
   const files = [join(claudeTarget, "settings.json"), join(codexTarget, "hooks.json"), join(geminiTarget, "config", "hooks.json")];
   const count = (pattern) => files.map((file) => (readFileSync(file, "utf8").match(pattern) || []).length);
-  for (const action of ["install", "repair", "repair"]) assert.equal(run(action).status, 0);
+  const installed = run("install");
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.deepEqual(JSON.parse(installed.stdout).notices, ["Codex 的 agent-workflow hooks 已新增或變更：在 Codex 執行 /hooks 重新核准，否則這些 hooks（含結束檢查 stop-check）不會執行。"]);
+  for (const action of ["repair", "repair"]) {
+    const repaired = run(action);
+    assert.equal(repaired.status, 0, repaired.stderr);
+    assert.deepEqual(JSON.parse(repaired.stdout).notices, [], "an unchanged Codex hook file needs no new approval");
+  }
   assert.deepEqual(count(/session-start --platform/g), [1, 1, 1]);
-  assert.deepEqual(count(/session-cleanup --platform/g), [1, 1, 1]);
+  assert.deepEqual(count(/stop-check --platform/g), [1, 1, 1]);
+  assert.deepEqual(count(/locale-context --platform/g), [1, 1, 1]);
+  assert.deepEqual(count(/memory-context --platform/g), [1, 1, 1]);
+  assert.deepEqual(count(/session-cleanup|task-reminder|edit-reminder|--auto/g), [0, 0, 0]);
+  assert.deepEqual(count(/user-prompt-hook|user's own stop hook/g), [1, 1, 1]);
+  const codex = JSON.parse(readFileSync(files[1], "utf8")).hooks;
+  assert.equal(codex.Stop.flatMap((group) => group.hooks).find((hook) => /stop-check/.test(hook.command)).timeout, 15);
+  const verified = run("verify");
+  assert.equal(verified.status, 0, verified.stdout);
+  assert.match(JSON.parse(verified.stdout).notices.join(""), /Codex 的 agent-workflow hooks 新增或變更後，在 Codex 執行 \/hooks 重新核准/);
   assert.equal(run("uninstall").status, 0);
-  assert.deepEqual(count(/session-start|session-cleanup/g), [0, 0, 0]);
+  assert.deepEqual(count(/agent-workflow(?:-hook)?\.mjs/g), [0, 0, 0]);
+  assert.deepEqual(count(/user-prompt-hook|user's own stop hook/g), [1, 1, 1]);
+});
+
+test("installed hook commands run through a POSIX shell", { skip: process.platform === "win32" }, () => {
+  const root = fixtureTemp("agent-workflow-hook-shell-");
+  const state = join(root, "state");
+  const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
+  assert.equal(spawnSync(process.execPath, ["dist/agent-workflow.mjs", "install", "--non-interactive", "--state-root", state, ...targets], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) }).status, 0);
+  const claude = JSON.parse(readFileSync(join(root, "claude", "settings.json"), "utf8")).hooks;
+  const antigravity = JSON.parse(readFileSync(join(root, "gemini", "config", "hooks.json"), "utf8"));
+  const commands = [claude.SessionStart[0].hooks[0].command, claude.Stop[0].hooks[0].command, claude.UserPromptSubmit[0].hooks[0].command, antigravity["agent-workflow-session-start"].SessionStart[0].command];
+  for (const command of commands) {
+    assert.doesNotMatch(command, /runtime\\/, command);
+    const result = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: JSON.stringify({ cwd: root, session_id: "shell", hook_event_name: "UserPromptSubmit", terminationReason: "NO_TOOL_CALL" }), env: isolatedHome(root) });
+    assert.equal(result.status, 0, `${command}\n${result.stderr}`);
+    assert.equal(result.stderr, "", command);
+  }
 });
 
 test("repair removes retired Git guards on all platforms while preserving mixed user hooks", () => {
@@ -824,7 +933,7 @@ test("install keeps clean-comments out of runtime hooks while retaining locale l
   assert.doesNotMatch(preToolUse, /\[agent-workflow managed: clean-comments\]|clean-comments\/SKILL\.md|Edit\|Write/, "clean-comments must not run on every Edit/Write");
 });
 
-test("repair preserves a platform's own Stop hook and adds none of its own", () => {
+test("repair preserves a platform's own Stop hook beside the single stop-check", () => {
   const root = fixtureTemp("agent-workflow-stop-merge-");
   const state = join(root, "state");
   const claudeTarget = join(root, "claude");
@@ -838,6 +947,7 @@ test("repair preserves a platform's own Stop hook and adds none of its own", () 
   assert.equal(run(["repair", "--non-interactive", "--state-root", state, ...targets]).status, 0);
   const stopHooks = JSON.stringify(JSON.parse(readFileSync(settingsPath, "utf8")).hooks.Stop);
   assert.match(stopHooks, /user's own stop hook/);
+  assert.equal((stopHooks.match(/stop-check --platform Claude/g) || []).length, 1);
   assert.doesNotMatch(stopHooks, /locale-lint/, "no after-reply lint is installed");
 });
 
@@ -906,7 +1016,7 @@ test("the installed entrypoint drops repo-only lines and points .agents links at
   const sandbox = join(root, "source");
   mkdirSync(join(sandbox, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(sandbox, "dist", bundle));
-  for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(sandbox, folder), { recursive: true });
+  for (const folder of ["adapters", ".agents"]) cpSync(folder, join(sandbox, folder), { recursive: true });
   writeFileSync(join(sandbox, "AGENTS.md"), [
     "# entry",
     "- shared rule → [workflow](.agents/skills/workflow/SKILL.md)",
@@ -957,7 +1067,7 @@ function staleCanonicalFixture(label, { skillName = "workflow", relativePath = [
   const source = join(root, "source");
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
-  for (const folder of ["adapters", "schemas", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
+  for (const folder of ["adapters", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
   copyFileSync("AGENTS.md", join(source, "AGENTS.md"));
   const sourceStale = join(source, ".agents", "skills", skillName, ...relativePath);
   mkdirSync(join(sourceStale, ".."), { recursive: true });
@@ -1006,11 +1116,11 @@ test("removing a source-deleted canonical file stops at the first directory that
 });
 
 test("a canonical skill that is not rewritten in this run keeps its source-deleted file and record", () => {
-  const { run, stale, recorded, removeFromSource } = staleCanonicalFixture("not-rewritten", { skillName: "architecture-review", target: "Claude", installArgs: ["--skills", "all"] });
+  const { run, stale, recorded, removeFromSource } = staleCanonicalFixture("not-rewritten", { skillName: "git-commit", target: "Claude", installArgs: ["--skills", "all"] });
   removeFromSource();
   const installed = run("install", ["--skills", "workflow"], "Codex");
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
-  assert.equal(JSON.parse(installed.stdout).selected_skills.includes("architecture-review"), false);
+  assert.equal(JSON.parse(installed.stdout).selected_skills.includes("git-commit"), false);
   assert.ok(existsSync(stale));
   assert.equal(recorded(), true);
   assert.equal(run("verify").status, 0);
@@ -1095,7 +1205,7 @@ test("canonical shared entrypoint never inherits unmanaged content from platform
 
   const installedGemini = readFileSync(geminiEntry, "utf8");
   assert.match(installedGemini, /Antigravity 派工與協同規則/);
-  assert.match(installedGemini, /agent-workflow v7 managed:start/);
+  assert.match(installedGemini, /agent-workflow v8 managed:start/);
 
   const canonicalEntry = join(root, "home", ".agents", "AGENTS.md");
   const installedCanonical = readFileSync(canonicalEntry, "utf8");

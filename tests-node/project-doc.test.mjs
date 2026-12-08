@@ -68,8 +68,6 @@ test("Lookup applies repository path case rules instead of lowercasing every pla
 test("Lookup returns matched docs and lazy overview candidates, not the whole docs tree", () => {
   const root = fixture("covers-scope", {
     "docs/architecture.md": "---\ndoc_type: architecture\ncovers: []\n---\n\n# arch\n",
-    "docs/structure.md": "---\ndoc_type: structure\ncovers: []\n---\n\n# structure\n",
-    "docs/dataflow.md": "---\ndoc_type: dataflow\ncovers: []\n---\n\n# dataflow\n",
     "docs/glossary.md": "---\ndoc_type: glossary\ncovers: []\n---\n\n# glossary\n",
     "docs/modules/hit.md": "---\ndoc_type: module\ncovers:\n  - src/hit/\n---\n\n# hit\n",
     "docs/modules/miss.md": "---\ndoc_type: module\ncovers:\n  - src/miss/\n---\n\n# miss\n",
@@ -79,27 +77,8 @@ test("Lookup returns matched docs and lazy overview candidates, not the whole do
 
   const result = lookup(root, "src/hit/thing.ts");
   assert.deepEqual(result.docs.map((doc) => doc.doc_type).sort(), ["module"]);
-  assert.deepEqual(result.overview_candidates.map((doc) => doc.doc_type).sort(), ["architecture", "dataflow", "glossary", "structure"]);
-  assert.match(result.overview_candidates[0].content_sha256, /^[a-f0-9]{64}$/);
-});
-
-test("Remember persists document digests and Lookup marks only unchanged reads reusable", () => {
-  const root = fixture("remember-digests", {
-    "docs/architecture.md": "---\ndoc_type: architecture\ncovers: []\n---\n\n# architecture\n",
-    "task/20260101-000000-digest/task.md": "# Digest\n\n## Goal\n\nRemember a document.\n\n## Scope\n\nOne document.\n\n## Completion criteria\n\n- [ ] digest is recorded\n"
-  });
-  const task = join(root, "task/20260101-000000-digest");
-  const init = run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const remembered = run(["project-doc", "--action", "Remember", "--repo-root", root, "--task-path", task, "--paths", "docs/architecture.md"]);
-  assert.equal(remembered.status, 0, remembered.stdout || remembered.stderr);
-  const body = JSON.parse(remembered.stdout);
-  assert.equal(body.remembered.length, 1);
-  const lookup = JSON.parse(run(["project-doc", "--action", "Lookup", "--repo-root", root, "--task-path", task, "--paths", "src/anything.ts"]).stdout);
-  assert.equal(lookup.overview_candidates[0].digest_status, "reusable");
-  writeFileSync(join(root, "docs/architecture.md"), "---\ndoc_type: architecture\ncovers: []\n---\n\n# changed\n");
-  const stale = JSON.parse(run(["project-doc", "--action", "Lookup", "--repo-root", root, "--task-path", task, "--paths", "src/anything.ts"]).stdout);
-  assert.equal(stale.overview_candidates[0].digest_status, "stale");
+  assert.deepEqual(result.overview_candidates.map((doc) => doc.doc_type).sort(), ["architecture", "glossary"]);
+  assert.doesNotMatch(JSON.stringify(result), /digest|content_sha256|exploration profile/, "Lookup carries no read-tracking state");
 });
 
 test("Check rejects malformed module docs and accepts a complete one", () => {
@@ -132,38 +111,33 @@ test("Check rejects duplicate singleton overview documents", () => {
   assert.match(JSON.parse(result.stdout)[0].issues.join(";"), /duplicate singleton/);
 });
 
-// Remember addresses documents by name instead of picking them out of the tree walk, so the walk's
-// `.md`-only filter no longer stands between a mistyped --paths value and the file read.
-test("Remember rejects a directory and a non-Markdown path with a JSON error", () => {
-  const root = fixture("remember-rejects", {
-    "docs/architecture.md": "---\ndoc_type: architecture\ncovers: []\n---\n\n# architecture\n",
-    "docs/modules/note.txt": "---\ndoc_type: architecture\ncovers: []\n---\n\n# not markdown\n",
-    "task/20260101-000000-reject/task.md": "# Reject\n\n## Goal\n\nReject invalid paths.\n\n## Scope\n\nOne document.\n\n## Completion criteria\n\n- [ ] invalid paths are rejected\n"
+const check = (root, doc) => { const result = run(["project-doc", "--action", "Check", "--repo-root", root, "--doc", doc]); return { status: result.status, issues: JSON.parse(result.stdout)[0].issues }; };
+
+test("Check knows the six v8 doc types: architecture needs no section, a flow's Business rules is optional", () => {
+  const flow = "---\ndoc_type: flow\ncovers: [src/checkout/]\n---\n\n# checkout\n\n## Trigger\n\nPOST.\n\n## Steps\n\nA > B.\n\n## Failure modes\n\nnone.\n\n## Unverified\n\nnone.\n";
+  const root = fixture("check-v8-types", {
+    "docs/architecture.md": "---\ndoc_type: architecture\n---\n\n# Architecture\n\nFree-form overview.\n",
+    "docs/flows/checkout.md": flow,
+    "docs/flows/refund.md": flow.replace("## Unverified", "## Business rules\n\n- amount > 0 → refund\n\n## Unverified"),
+    "docs/flows/broken.md": flow.replace("## Steps\n\nA > B.\n\n", ""),
+    "docs/structure.md": "---\ndoc_type: structure\n---\n\n# retired\n",
+    "docs/dataflow.md": "---\ndoc_type: dataflow\n---\n\n# retired\n"
   });
-  const task = join(root, "task/20260101-000000-reject");
-  assert.equal(run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) }).status, 0);
-  for (const [path, pattern] of [["docs/modules", /not a file/], ["docs/modules/note.txt", /must be a \.md file/]]) {
-    const rejected = run(["project-doc", "--action", "Remember", "--repo-root", root, "--task-path", task, "--paths", path]);
-    assert.equal(rejected.status, 1, rejected.stdout || rejected.stderr);
-    const body = JSON.parse(rejected.stdout);
-    assert.equal(body.valid, false);
-    assert.match(body.errors.join(";"), pattern);
+  assert.deepEqual(check(root, "docs/architecture.md"), { status: 0, issues: [] });
+  assert.deepEqual(check(root, "docs/flows/checkout.md"), { status: 0, issues: [] });
+  assert.deepEqual(check(root, "docs/flows/refund.md"), { status: 0, issues: [] });
+  assert.deepEqual(check(root, "docs/flows/broken.md").issues, ["missing required section: ## steps"]);
+  for (const retired of ["docs/structure.md", "docs/dataflow.md"]) {
+    assert.match(check(root, retired).issues.join(";"), /doc_type must be one of: architecture, flow, module, api, decision, glossary$/);
   }
 });
 
-// A case-insensitive filesystem accepts a mis-cased request, and Lookup compares the recorded path
-// against the tree walk's verbatim, so an un-canonicalized record becomes a digest that never matches.
-test("Remember records the on-disk path even when the request is mis-cased", () => {
-  const root = fixture("remember-case", {
-    "docs/modules/auth.md": "---\ndoc_type: module\ncovers:\n  - src/auth.ts\n---\n\n# auth\n\n## Responsibility\n\nOne thing.\n\n## Entrypoints\n\nCLI.\n\n## Flow\n\nA > B.\n\n## Shared state\n\nnone.\n\n## Invariants and gotchas\n\nnone.\n\n## Unverified\n\nnone.\n",
-    "task/20260101-000000-case/task.md": "# Case\n\n## Goal\n\nRecord a mis-cased path.\n\n## Scope\n\nOne document.\n\n## Completion criteria\n\n- [ ] the digest is reusable\n"
-  });
-  const task = join(root, "task/20260101-000000-case");
-  assert.equal(run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) }).status, 0);
-  const remembered = run(["project-doc", "--action", "Remember", "--repo-root", root, "--task-path", task, "--paths", "docs/MODULES/Auth.md"]);
-  // Only a case-insensitive filesystem reaches the file at all; elsewhere the request is a miss.
-  if (remembered.status !== 0) { assert.match(JSON.parse(remembered.stdout).errors.join(";"), /does not exist/); return; }
-  assert.deepEqual(JSON.parse(remembered.stdout).remembered.map((item) => item.path), ["docs/modules/auth.md"]);
-  const lookup = JSON.parse(run(["project-doc", "--action", "Lookup", "--repo-root", root, "--task-path", task, "--paths", "src/auth.ts"]).stdout);
-  assert.equal(lookup.docs[0].digest_status, "reusable");
+test("project-doc has no Remember action and no --task-path option", () => {
+  const root = fixture("no-remember", { "docs/architecture.md": "---\ndoc_type: architecture\n---\n" });
+  const remember = run(["project-doc", "--action", "Remember", "--repo-root", root, "--paths", "docs/architecture.md"]);
+  assert.notEqual(remember.status, 0);
+  assert.match(remember.stderr, /unsupported project-doc action: Remember/);
+  const taskPath = run(["project-doc", "--action", "Lookup", "--repo-root", root, "--task-path", root, "--paths", "src/a.ts"]);
+  assert.equal(taskPath.status, 2);
+  assert.match(taskPath.stderr, /Unknown option\(s\) for project-doc: --task-path/);
 });

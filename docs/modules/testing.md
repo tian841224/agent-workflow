@@ -4,40 +4,40 @@ covers:
   - tests-node/
   - scripts/run-tests.mjs
   - package.json
+  - .github/workflows/ci.yml
 ---
 
 # 程式測試
 
 ## Responsibility
 
-測試只驗證程式行為與機器契約，涵蓋 hook、安裝器、CLI、狀態轉換、資料讀寫、schema 與錯誤處理。
-文件措辭、skill 清單、文件連結與原始碼文字結構於修改時檢查，不維護成固定測試。
+測試只驗證程式行為與機器契約：hook 輸出、工作樹狀態與結束判斷、CLI 指令與選項、安裝器、原生記憶讀取、文件檢查器與 scratch。文件措辭、skill 內容與文件連結在修改時檢查，不維護成固定測試；`skills.test.mjs` 只檢查 skill 目錄與 managed manifest 的一致性。
 
 ## Entrypoints
 
-- `npm test`：建置後執行全部程式測試。
-- `npm run test:node -- --profile affected tests-node/<name>.test.mjs`：執行指定測試。
-- `npm run ci`：型別檢查、lint、建置與測試、套件封裝檢查。
-- `npm run lint:contract`：修改相關文件時按需執行，不列入固定 CI。
+- `npm test`：建置後執行全部測試。
+- `npm run test:node -- --profile affected tests-node/<name>.test.mjs`：執行指定的測試檔或目錄。
+- `npm run ci`：型別檢查、ESLint、建置與測試、`npm pack --dry-run`。
+- `npm run lint:contract`：檢查文件與 skills 引用的指令、選項、本機連結與已移除名稱；修改文件、skills 或 CLI 選項時執行。
+- `.github/workflows/ci.yml`：Windows、Ubuntu、macOS 與 Node 20、22 執行 `npm run ci`，另以打包後的套件執行 `--help` 與 `contract-lint`。
 
 ## Flow
 
-建置 CLI、hook 與共用 scratch library → runner 選取測試並建立批次 scratch → Node test runner 繼承暫存環境 → finally 清理並以 exit code 回報結果。
-指定路徑不存在或沒有選到測試時失敗，不偷偷改跑全套。
+`npm run build > scripts/run-tests.mjs 選取測試檔 > 建立本次執行的暫存 root > node --test（繼承暫存環境）> finally 刪除暫存 root，以 exit code 回報`
+
+`--profile` 可選 `focused`、`affected`（兩者都需指定路徑）、`regression`（路徑可省略，省略時跑全部）、`full`（不接受路徑）；沒有指定時，有路徑用 `focused`，沒有路徑用 `full`。指定路徑不存在、在 `tests-node/` 以外或沒有選到測試時失敗，不改跑全套。
 
 ## Shared state
 
-測試透過暫存 fixture 驗證檔案、任務與安裝狀態；安裝測試使用獨立 home 與平台目錄。fixture 統一使用 `tests-node/helpers/temp.mjs`，測試檔結束的 after 以共用 scratch 清理器清除；單獨以 node --test 執行也適用。來源 bundle helper 保留 .mjs 副檔名。
+`scripts/run-tests.mjs` 為每次執行建立一個暫存 root，並把 `AGENT_WORKFLOW_STATE_ROOT`、`AGENT_WORKFLOW_CLI_DIR`、`AGENT_WORKFLOW_SCRATCH_ROOT`、`AGENT_WORKFLOW_TEST_STATE_ROOT` 與 `TEMP`／`TMP`／`TMPDIR` 指到其中，測試不會寫到真實的 `~/.agent-workflow` 或全域 CLI 目錄。測試檔內的 fixture 統一用 `tests-node/helpers/temp.mjs` 建立，測試檔結束時刪除；沒有 CLI 的內部模組（scratch supervisor、記憶選取）由 `tests-node/source-module.mjs` 從原始碼即時打包載入。
 
 ## Invariants and gotchas
 
-同一案例混有文件檢查時，只移除文件斷言，保留程式輸出、副作用與失敗路徑驗證。
-驗證安裝產物與來源一致屬於程式測試；驗證來源必須包含某句話則不屬於。
-測試不得寫入真實 state root 與全域 CLI 目錄：`scripts/run-tests.mjs` 為測試子行程設定暫存的 `AGENT_WORKFLOW_STATE_ROOT` 與 `AGENT_WORKFLOW_CLI_DIR`，結束後移除；測試自己設定的值照常覆蓋。直接執行 `node --test` 不受這項保護，所以把 `AGENT_WORKFLOW_STATE_ROOT` 設成安裝用 state root 的測試要一併設定 `AGENT_WORKFLOW_CLI_DIR`。
-文件檢查器自身的解析、錯誤偵測與輸出契約仍是程式行為，使用 fixture 驗證；不把現有 repo 的文件品質當成測試通過條件。
-
-清理失敗會讓測試失敗，不能把殘留當成成功。測試 runner 以獨立 `AGENT_WORKFLOW_TEST_STATE_ROOT` 管理批次與 fixture，保留命令失敗的 exit code；異常中止的 scope 由後續啟動補清。細節見 [暫存清理](scratch-cleanup.md)。
+- 直接執行 `node --test` 不受 runner 的環境保護；把 `AGENT_WORKFLOW_STATE_ROOT` 設成安裝用 state root 的測試要一併設定 `AGENT_WORKFLOW_CLI_DIR`，否則安裝會寫入真實的 npm 全域目錄。
+- 安裝測試以獨立的 home 與平台目錄執行，驗證安裝產物與來源一致；不驗證來源文件必須包含某句話。
+- 清理失敗會讓測試失敗，不把殘留當成成功。
+- Windows 專屬的情境（Codex `commandWindows`、檔案鎖定）以 `skip` 限定平台，由 CI 的 Windows 矩陣執行。
 
 ## Unverified
 
-程式測試不證明模型會遵循 skill 的自然語言指示；重要指示的實際效果於修改時按需求驗證。
+程式測試不證明模型會遵循 skill 的自然語言指示；重要指示的實際效果在修改時依 [skill 行為驗證](../../.agents/skills/writing-for-agents/behavior-validation.md) 按需比較。

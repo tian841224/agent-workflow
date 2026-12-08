@@ -29,15 +29,22 @@ test("managed-manifest catalog and .agents/skills stay a parity set in both dire
 });
 
 
-test("project-bootstrap is required and its references resolve", () => {
+// v8 consolidated the skills; a retired name left in the catalog would install a second, outdated
+// copy beside the skill that replaced it.
+test("the catalog is the 13 v8 skills, the 8 merged or removed ones are retired, and descriptions follow each SKILL.md", () => {
   const root = process.cwd();
   const manifest = JSON.parse(readFileSync(join(root, "adapters", "managed-manifest.json"), "utf8"));
-  assert.equal(manifest.skills["project-bootstrap"]?.required, true);
-  const skill = readFileSync(join(root, ".agents", "skills", "project-bootstrap", "SKILL.md"), "utf8");
-  assert.match(skill, /name: project-bootstrap/);
-  assert.match(skill, /blocking/);
-  for (const name of ["architecture-review", "project-docs", "codebase-design", "learn"]) {
-    assert.ok(existsSync(join(root, ".agents", "skills", name, "SKILL.md")));
+  assert.equal(manifest.schema_version, 8);
+  assert.deepEqual(Object.keys(manifest.skills).sort(), ["architecture", "clean-comments", "diagnosing-bugs", "fix-convergence", "git-commit", "learn", "localization-tw", "project-bootstrap", "project-docs", "refactor-sweep", "spec", "testing", "workflow"]);
+  for (const retired of ["planning", "implementation-spec", "codebase-design", "architecture-review", "tdd", "root-cause", "operational-verification", "task-retrospective"]) {
+    assert.ok(manifest.retired_skills.includes(retired), retired);
+    assert.equal(existsSync(join(root, ".agents", "skills", retired)), false, retired);
   }
-  assert.match(readFileSync(join(root, "AGENTS.md"), "utf8"), /skill:project-bootstrap/);
+  assert.deepEqual(manifest.unmanaged_skills, ["writing-for-agents"]);
+  assert.equal(manifest.canonical, undefined, "templates/ is gone");
+  assert.doesNotMatch(JSON.stringify(manifest.runtime), /schemas/);
+  for (const [name, meta] of Object.entries(manifest.skills)) {
+    const description = readFileSync(join(root, ".agents", "skills", name, "SKILL.md"), "utf8").match(/^description:\s*"(.*)"\s*$/m)[1];
+    assert.equal(meta.description, description, name);
+  }
 });

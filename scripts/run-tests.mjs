@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { createScratch, releaseScratch, runScratchCommand, sweepScratch } from "../dist/agent-workflow-scratch.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const testDir = join(root, "tests-node");
@@ -77,16 +77,24 @@ if (!files.length) {
 }
 
 console.error(`run-tests: profile=${profile} files=${files.length}`);
-const scratchRoot = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(tmpdir(), "agent-workflow-test-state");
-sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
-const scratch = createScratch({ root: scratchRoot, kind: "run", owner: `test-run:${process.pid}` });
+// Every run gets its own temporary root: the suite's state root, CLI shim directory and fixtures all
+// live under it, so nothing a test writes reaches the real ~/.agent-workflow, and the root is removed
+// when the run ends whatever its outcome.
+const parent = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(tmpdir(), "agent-workflow-test-state");
+mkdirSync(parent, { recursive: true });
+const runRoot = mkdtempSync(join(parent, "run-"));
+mkdirSync(join(runRoot, "tmp"));
 let status = 1;
 try {
-  const result = runScratchCommand(scratch, { file: process.execPath, args: ["--test", ...files], cwd: root, inherit: true, env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: join(scratch.temp, "state"), AGENT_WORKFLOW_CLI_DIR: join(scratch.temp, "cli"), AGENT_WORKFLOW_TEST_STATE_ROOT: scratchRoot, AGENT_WORKFLOW_SCRATCH_ROOT: scratchRoot } });
-  status = result.status ?? 1;
+  const result = spawnSync(process.execPath, ["--test", ...files], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, AGENT_WORKFLOW_STATE_ROOT: join(runRoot, "state"), AGENT_WORKFLOW_CLI_DIR: join(runRoot, "cli"), AGENT_WORKFLOW_TEST_STATE_ROOT: runRoot, AGENT_WORKFLOW_SCRATCH_ROOT: runRoot, TMPDIR: join(runRoot, "tmp"), TEMP: join(runRoot, "tmp"), TMP: join(runRoot, "tmp") }
+  });
+  status = result.error ? 1 : result.status ?? 1;
+  if (result.error) console.error(`run-tests: ${result.error.message}`);
 } finally {
-  const cleaned = releaseScratch(scratch);
-  sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
-  if (cleaned.pending) { console.error(`run-tests: cleanup pending: ${cleaned.error || scratch.temp}`); if (!status) status = 1; }
+  try { rmSync(runRoot, { recursive: true, force: true }); }
+  catch (error) { console.error(`run-tests: cleanup failed for ${runRoot}: ${error.message}`); if (!status) status = 1; }
 }
 process.exit(status);

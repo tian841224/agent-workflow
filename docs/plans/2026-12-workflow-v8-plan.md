@@ -51,7 +51,7 @@
 | 指令 | 職責 | 備註 |
 |---|---|---|
 | `install`／`repair`／`verify`／`uninstall` | 跨平台安裝、修復、驗證、解除安裝 | 移除舊版 hooks／`templates/`／`schemas/`；依 `retired_skills` 自動清理 8 個舊 skill。 |
-| `check-run` | 執行測試／lint／型別檢查並記錄結果與程式碼指紋；`--none --reason` 記錄專案沒有可執行檢查的理由 | 內部沿用 `src/scratch.ts` 的 `run` 模式 supervisor，支援跨平台逾時終止（含 Windows 子行程樹）與獨立 `TEMP` 自動清理。文件格式檢查不由 `check-run` 執行，改由 `stop-check` 自動處理。 |
+| `check-run` | 執行測試／lint／型別檢查並記錄結果與程式碼指紋；`--none --reason` 記錄專案沒有可執行檢查的理由 | 內部沿用 `src/scratch.ts` 的 `run` 模式 supervisor，提供獨立 `TEMP` 與自動清理。文件格式檢查不由 `check-run` 執行，改由 `stop-check` 自動處理。 |
 | `review-mark` | 1. `--prepare`（唯讀）：自動輸出本次全量／第二輪後 delta 變更清單、已通過的 `check-run` 摘要、只讀文件 `Lookup` 提醒（命中既有文件與未涵蓋路徑）與 `workflow/risk-checklist.md` 路徑提示。<br>2. 記錄模式：記錄本次 review 結果（含程式＋文件指紋），或記錄「純非邏輯變更」的略過理由 | 程式自動重算當下指紋與多輪 delta，不接受外部偽造指紋；檔案提醒為只讀參考、無填表 gate。 |
 | `pause` | 記錄開發中途的暫停理由（一次性，下一次結束即失效） | 不以程式過濾理由內容：理由是否合理屬於判斷，由 `AGENTS.md` 的規則與使用者在結束回報中判斷。 |
 | `project-doc` | `Lookup`、`Check`、按需 `Stale` | 剝除 `--task-path` 與 `Remember` action。 |
@@ -110,11 +110,11 @@
   - 實作 HEAD 移動時的基準重建，以及跨 session 沿用未通過的基準。
   - 實作檔案鎖寫入與工作樹狀態讀寫（存於 `~/.agent-workflow/worktrees/`）。
 - 實作 `session-start`：讀取或建立工作樹狀態、計算 `project_id`、輸出開發紀錄目錄路徑與 `status: in_progress` 的紀錄清單。
-- 實作 `check-run`：接上 `src/scratch.ts` 的 `run` 模式 supervisor（跨平台逾時終止與獨立 `TEMP` 清理），記錄指令、exit code 與程式碼指紋；`--none --reason` 記錄沒有可執行檢查的理由。
+- 實作 `check-run`：接上 `src/scratch.ts` 的 `run` 模式 supervisor（獨立 `TEMP` 與清理），記錄指令、exit code 與程式碼指紋；`--none --reason` 記錄沒有可執行檢查的理由。
 - 實作 `review-mark` 與 `pause`：`review-mark --prepare` 自動輸出全量／第二輪 delta 變更清單、已跑檢查摘要、只讀文件 `Lookup` 提醒與風險檢查清單路徑提示；記錄模式保存 review 通過指紋／純非邏輯略過理由；`pause` 記錄一次性暫停理由，不過濾理由內容。
 - 實作 `stop-check`：HEAD 移動時重建基準；對本次改過的文件自動執行 `project-doc Check`；驗證條件 A（含「至少 1 筆檢查通過」與放行推進基準）與條件 B；擋下時附精確補救指令與只讀文件 `Lookup` 提醒；實作 Claude Code 與 Antigravity（檢查 `terminationReason === "NO_TOOL_CALL"`）的輸出格式。
 - 接線至 `src/hook-entry.ts` 與 `src/cli.ts`（此階段先與舊指令並存）。
-- 撰寫完整單元與整合測試（涵蓋：未追蹤檔案、已髒檔案的 review 範圍只含 agent 修改、同一 session 多輪基準推進、新 session 沿用未通過的基準、HEAD 移動後重建基準、0 筆檢查漏洞與 `--none`、改文件不使測試失效但使 review 失效、改壞文件被擋下、agent 指令型 markdown 視同程式、Antigravity `USER_CANCELED`/`ERROR` 放行、逾時強制終止）。
+- 撰寫完整單元與整合測試（涵蓋：未追蹤檔案、已髒檔案的 review 範圍只含 agent 修改、同一 session 多輪基準推進、新 session 沿用未通過的基準、HEAD 移動後重建基準、0 筆檢查漏洞與 `--none`、改文件不使測試失效但使 review 失效、改壞文件被擋下、agent 指令型 markdown 視同程式、Antigravity `USER_CANCELED`/`ERROR` 放行）。
 
 **完成條件（DoD）**：
 - `npm run typecheck`、`npm run lint`、`npm test` 全部通過。

@@ -36,7 +36,7 @@ function files(directory) {
   });
 }
 const managedLines = (entry) => {
-  const block = readFileSync(entry, "utf8").match(/<!-- agent-workflow v7 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v7 managed:end -->/);
+  const block = readFileSync(entry, "utf8").match(/<!-- agent-workflow v8 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v8 managed:end -->/);
   assert.ok(block, `${entry} has no managed block`);
   return block[1].split("\n").filter(Boolean);
 };
@@ -44,7 +44,7 @@ const managedLines = (entry) => {
 // The Codex block is a pointer to the canonical file; it carries no shared rule text.
 function assertCodexEntrypoint(entry, canonicalFile) {
   const pointer = `開始任何工作前，先完整讀取 \`${canonicalFile}\` 並遵守其中的共用規則。`;
-  assert.equal(entry, `<!-- agent-workflow v7 managed:start -->\n${pointer}\n<!-- agent-workflow v7 managed:end -->\n`);
+  assert.equal(entry, `<!-- agent-workflow v8 managed:start -->\n${pointer}\n<!-- agent-workflow v8 managed:end -->\n`);
   assert.doesNotMatch(entry, SHARED_RULE);
 }
 
@@ -128,6 +128,7 @@ test("an entrypoint that carries a copied body is rewritten to the imports", () 
   ok(target.run("install"));
   assert.deepEqual(managedLines(target.claudeEntry), IMPORTS);
   assert.doesNotMatch(readFileSync(target.claudeEntry, "utf8"), /copied shared body/);
+  assert.equal(readFileSync(target.claudeEntry, "utf8").match(/managed:start/g).length, 1);
 });
 
 test("AC4 repair removes a Codex agent definition an earlier install recorded", () => {

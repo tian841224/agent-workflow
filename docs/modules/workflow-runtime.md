@@ -1,88 +1,116 @@
 ---
 doc_type: module
 covers:
-  - src/lifecycle/
-  - src/misc.ts
-  - src/workflow-policy.ts
+  - src/cli.ts
+  - src/hook-entry.ts
+  - src/worktree-state.ts
+  - src/worktree-commands.ts
+  - src/worktree-hooks.ts
+  - src/scratch.ts
+  - src/path-guard.ts
+  - src/core.ts
+  - src/memory.ts
+  - src/native-memory.ts
   - src/project-doc.ts
-  - src/task-context.ts
-  - src/task-report.ts
-  - src/procedures.ts
-  - scripts/run-tests.mjs
-  - schemas/task.schema.json
-  - schemas/workflow-policy.json
-  - schemas/cli-output.schema.json
+  - src/doc-index.ts
+  - src/contract-lint.ts
+  - tests-node/worktree-enforcement.test.mjs
+  - tests-node/memory.test.mjs
+  - tests-node/scratch.test.mjs
+  - tests-node/project-doc.test.mjs
+  - tests-node/cli-contract.test.mjs
 ---
 
 # Workflow runtime
 
 ## Responsibility
 
-The runtime owns task classification, lifecycle transitions, compiled workflow plans, evidence freshness, project-document checks, and generated task reports. It does not decide whether an agent's initial risk classification is truthful; it enforces the declared plan and rejects stale or incomplete evidence.
+runtime 只做能機械判定的事：以工作樹為單位保存基準快照與檢查、review、暫停紀錄，並由結束 hook（`stop-check`）判斷改過程式的工作能不能結束。另外提供專案文件的 Lookup 與格式檢查、其他平台原生記憶的讀取與注入，以及驗證文件引用的 `contract-lint`。
+
+規格是否確認、選了哪些檢查、review 是否真的由獨立 agent 執行、暫停理由是否合理，都不由 runtime 判斷，交給 [workflow](../../.agents/skills/workflow/SKILL.md) 的規則、reviewer 與使用者。
 
 ## Entrypoints
 
-The command registry is `commandOptions` in `src/cli.ts`; the managed lifecycle uses the commands in the workflow skill's command card.
+兩個 bundle，指令與選項以 `src/cli.ts` 的 `commandOptions` 與 `src/hook-entry.ts` 的 `HOOK_COMMANDS` 為準：
+
+| Bundle | 指令 | 用途 |
+|---|---|---|
+| `agent-workflow-hook.mjs` | `session-start`、`stop-check`、`locale-context` | 平台 hook；只接受 `--platform` 與 `--state-root`，payload 從 stdin 讀取，讀不到時當成空物件 |
+| `agent-workflow.mjs` | `check-run` | 透過 scratch supervisor 執行 `--` 之後的檢查指令並記錄結果；`--none --reason` 記錄專案沒有可執行的檢查；`--withdraw --reason -- <指令>` 撤回打錯或不再適用的指令 |
+| | `review-mark` | `--prepare` 輸出 review 範圍並記下當時的完整指紋；`--result pass\|fail --summary` 記錄一輪 review，只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更的略過理由 |
+| | `pause` | `--reason` 記錄一次性暫停 |
+| | `project-doc` | `--action Lookup\|Check\|List\|Stale` |
+| | `memory-context` | `--event` 由 hook 注入記憶；`--query` 主動查詢 |
+| | `contract-lint` | 檢查 `.agents/`、`adapters/`、`docs/`、`README.md`、`AGENTS.md` 引用的指令、選項、本機連結與已移除名稱 |
+| | `install`／`repair`／`verify`／`uninstall` | 見 [managed skill installation](managed-skill-installation.md) |
+
+`check-run`、`review-mark`、`pause` 以 `--cwd`（預設目前目錄）找工作樹，`--state-root` 預設 `AGENT_WORKFLOW_STATE_ROOT` 或 `~/.agent-workflow`。沒有指令時執行 `install`。`--help`／`-h` 只在 `--` 之前有效，檢查指令自己的 `-h` 會原樣傳下去。
 
 ## Flow
 
-Managed development follows the Plan mode and user specification approval procedure in [workflow](../../.agents/skills/workflow/SKILL.md), using [implementation-spec](../../.agents/skills/implementation-spec/SKILL.md) before entering the runtime; other managed tasks keep the goal/scope/completion-criteria path. Native mode switching and user approval are agent procedures, not guarantees enforced by the runtime gate.
+`session-start > 印出開發紀錄目錄與 status: in_progress 的紀錄 > 讀取工作樹狀態 > 沒有狀態：建立基準 | 有未通過的變更：沿用舊基準並列出缺少項目 | 已通過：以目前工作樹重建基準並清除暫停`
 
-`Plan mode (managed development) > implementation-spec > user specification approval > task.md (Goal/Scope/Completion criteria + Given/When/Then acceptance cases) > task-init --paths --confirmed-by <source> --as-user (records the approval; returns compiled plan, readiness, context, next) > selected procedures`
+`check-run -- <指令> > 確保基準存在並算執行前的程式碼指紋 > runCommand（獨立 TEMP）> 算執行後的指紋 > 相同：以該指紋記錄 exit code | 不同：不記錄，列出執行期間被改寫的路徑並要求重跑`
 
-`focused: implementation > focused feedback > evidence-run acceptance cases and proofs > Reviewer (code tasks except mechanical) > close-task (evaluates gate)`
+`review-mark --prepare > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列上一筆 review 紀錄後的 delta > 附 checks、withdrawn_checks、doc_lookup、risk_checklist、records_directory、diff_hint`
 
-`expanded: ordered slice (goal/scope/acceptance/local verification/dependencies) > local feedback > next dependent slice > all slices complete > evidence-run acceptance cases and proofs > task-level Reviewer > close-task (evaluates gate)`
+`review-mark --result pass|fail --summary > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同）> 保存本輪內容副本與 file_digests（下一輪 delta 的比對點）> 以 review 指紋記錄結果`
 
-Subagent decisions follow the `Subagent` section of [AGENTS.md](../../AGENTS.md). When it dispatches,
-the coordinator uses available platform subagent tools and assigns goals, file scopes and acceptance directly.
-Isolation and worker count are task-specific. After integration, the parent executes all acceptance cases and proofs before the task-level
-Reviewer. Review timing is owned by [workflow review procedure](../../.agents/skills/workflow/review.md).
+`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案、對改過的專案文件執行 Check > 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
 
-`task-init` 與 `task-write` 共用 procedure resolver；在本 repo checkout 執行時回傳 `.agents/skills/...` 相對路徑，已安裝的 runtime 回傳 home 目錄下 `.agents/skills/...` 的絕對路徑，讓其他專案也解析得到（未安裝的選裝技能會回退至預設 `evidence.md`）。focused task 取得 selected capability 的文件，expanded task 另加入對應的探索文件，`doc_gap` 成立時加入 `project-docs`。一次 gate evaluation 對同一個 repository snapshot 只建立一份 delivery snapshot，所有 execution evidence 共用它做 freshness 檢查。
+條件 A（開發完畢）需要同時成立：
 
-`pre-review > reviewer > review-record`：`pre-review` 一次回傳 `git diff --check` 結果與該工作樹的 `workspace_sha256`；帶 `--task-path` 時另外回傳這一輪的 review brief（第一輪是完整 delivery，之後只有上一輪之後內容有變動的路徑，並附上一輪的結論、驗收案例與 checklist；每一輪都另外帶 `anchors`，內容是 task.md `## Review anchors` 的清單項目，沒有該章節時是空陣列），且 `git diff --check` 只檢查該輪的交付路徑，不被工作樹中無關檔案的換行或空白警告擋下。`review-record` 可接受這個 transient `--expected-workspace-sha256`；若工作樹（或 `--ignore-preexisting` 任務的交付範圍）已變更就拒絕寫入，review 欄位與每個路徑的 digest 仍由 runtime 依目前 diff 計算。
+- 以目前的程式碼指紋，至少 1 筆有效的 `check-run` 通過；沒有任何有效的執行紀錄時，以 `--none` 紀錄代替。
+- 每個有效指令最近一次的結果都是通過；失敗的指令要重跑到通過，或以 `--withdraw` 撤回。
+- 本次改過、位於 `docs/` 且帶 `doc_type` 的文件通過 `project-doc Check`。
+- 以目前的 review 指紋，最後一筆紀錄是 `pass` 的 review 或略過理由。
 
-每個 task 指令的輸出都附上 `next`：由 gate 的缺口（intent、分類、專案文件、驗收案例、proofs、Reviewer）推出補上缺口的完整指令，全部滿足時指向 `close-task`。專案文件排在所有 run 之前，因為修改文件會改變 delivery 並使 receipt 失效；多個待驗收項目與 proofs 會合併成單一 `evidence-run` 建議，在 Finalization 一次執行完畢。
-
-`project-doc Lookup/Check/Remember > document metadata and section validation > project_docs task state`
-
-`task.json + task.md > task-report > disposable Markdown view`
-
-`task-report` renders execution command, cwd, exit code, observed result and evidence validity from a single gate evaluation with optional per-receipt assessments. The report shares that evaluation's intent, plan and lazy delivery snapshot; ordinary gate calls do not evaluate extra historical receipts. Receipt validity includes schema shape, intent, applicable plan identity and delivery freshness. A newer observation supersedes an older receipt for the same requirement. Attested analysis is `NOT EXECUTED`; legacy records or invalid exit codes are `UNVERIFIED`, with original status and notes retained. A valid receipt is not a claim that the whole task can close: waivers, required coverage and other task-level checks remain in the Gate section. Fingerprints are supporting details rather than validity labels. Markdown table values escape pipes, HTML and line breaks so command text stays inside its cell.
-
-Runtime execution evidence is recorded only after the command exits. It keeps the command, cwd,
-exit code, output digest, and delivery freshness; `evidence.at` is the record timestamp, not an
-execution-time measurement. Pass `--timeout` on `evidence-run` to bound long-running test commands and terminate hung child trees cleanly. The pre-spawn snapshot and the in-lock post-command snapshot must agree
-on plan hash, intent hash, and delivery fingerprint. Code tasks fingerprint every delivered path from
-`base_commit` (excluding paths unchanged from `preexisting_dirty_digests` when initialized with `--ignore-preexisting`); managed non-code tasks fingerprint the current repository worktree.
-
-`runCommand` 將已登記 scratch 的 TEMP/TMP/TMPDIR 傳給子程序；evidence-run 的 scope 綁定 canonical task 路徑，命令完成解除 process lease，close-task／supersede 成功寫入終端狀態後才清 task scratch。pause／block 保留資料；清理 pending 與 task evidence／gate 分開，後續啟動補清。未綁 task 的 run scope 在 finally 清理。詳見 [scratch cleanup](scratch-cleanup.md)。
+暫停（條件 B）只讓下一次結束放行一次，用過即清除。
 
 ## Shared state
 
-`task.json` is the machine authority for lifecycle, classification, project document bookkeeping, evidence, plan revisions, waivers, and approvals. The sibling `task.md` is the human intent authority for Goal, Scope, and Completion criteria. `schemas/workflow-policy.json` selects capabilities and steps; `schemas/task.schema.json` validates persisted state.
+| 位置 | 內容 | 寫入者 |
+|---|---|---|
+| `<state-root>/worktrees/<工作樹路徑雜湊>.json` | 基準快照 `{ head_sha, file_digests }`、檢查紀錄、review 紀錄、最近一次 `--prepare` 的完整指紋、暫停、一次性通知、連續擋下計數 | `session-start`、`stop-check`、`check-run`、`review-mark`、`pause`，都經同一個檔案鎖（同名 `.lock` 目錄） |
+| `<state-root>/worktrees/<工作樹路徑雜湊>.json.busy` | 狀態檔鎖被占用時 `stop-check` 連續擋下的次數 | `stop-check`；取得鎖時刪除 |
+| `<state-root>/worktrees/<工作樹路徑雜湊>/blobs/<sha256>` | 已有未提交修改的檔案在基準當下的內容副本，以及每輪 review 時的內容；依內容雜湊存放 | 同上；條件 A 放行或其他原因重建基準時，刪除不再被基準或 review 紀錄引用的副本 |
+| `<state-root>/projects/<project_id>/records/` | 非小修改的開發紀錄，agent 自由撰寫，只讀 frontmatter 的 `title` 與 `status` | agent |
+| `<state-root>/scratch/<UUID>` 與 `<UUID>.json` | `check-run` 每次執行的 TEMP 目錄與擁有者紀錄 | `src/scratch.ts` |
+| `os.tmpdir()` 的 `agent-workflow-memory-<hash>.json` | 這個 session 已注入過的記憶 | `memory-context`；壓縮時由 `session-start` 刪除 |
+
+`project_id` 由 git common dir、`remote.origin.url` 與 root commit 算出，同一個 repo 的多個工作樹共用開發紀錄目錄。
 
 ## Invariants and gotchas
 
-- A code task's minimal runtime proof is its acceptance cases; `baseline_validation.BV2` is a gate proof only for a managed task without code, which has no acceptance cases of its own.
-- Capabilities backed by a skill (`tdd`, `bug_diagnosis`, `codebase_design`, `refactor_sweep`) list no steps in the policy; selecting one adds its skill to `procedures`. A suggested one is not selected, so `task-init`/`task-write` attach its document as `skill` on the `suggested` entry instead; the entry carries `skill` only when that skill is installed, and `tdd` is left out of the output of a call that passes `--adopt-current-diff` (the adoption is not recorded, so a later call lists it again).
-- `review-record --result fail` and a `close-task` after two failed review rounds add a `skills` array naming `root-cause` and `task-retrospective` when those skills are installed; from the second failed round on, `review-record --result fail` lists `fix-convergence` ahead of `root-cause`. Like suggestions, these never enter the gate.
-- Every acceptance case of a code-change managed task needs its own runtime receipt; the receipt binds `intent_hash` and the delivery fingerprint, not the plan, so reclassification leaves it valid.
-- Only `runtime_execution` steps (the plan's `proofs`) and roles are gate items; analysis steps are the plan's `checklist`, an undecided `workflow_facts` condition keeps an analysis step on it, while an undecided runtime step stays a proof marked `undecided_by` until the fact is declared.
-- Runtime evidence without a delivery fingerprint is stale and cannot satisfy a gate.
-- `review-cause --action Resolve` 同步改寫 `review-causes/findings/<id>.md` frontmatter 的 `status`；找不到 md 時不報錯，列在 `missing_finding_files`。`close-task` 不接受 `--state-root`（task 路徑已決定 state）。
-- `migrate-state` 每次執行（包含已遷移過的 state）都會把 `lifecycle.status` 為 `done` 的 task.json 改成 `closed` 並補一筆 `migrate` transition，改前備份到 `migrations/<本次>/tasks-status/`；其他不在 schema 列舉內的 status 不改，列在 `unrecognized_status`。舊 task 缺少其他必填欄位時不補，只檢查 `lifecycle` 合法。
-- A non-zero command is recorded as a failed observation, not a passing receipt.
-- `task-report` never writes task state and never changes gate results.
-- Explicit test paths are validated; a missing path fails instead of silently running zero tests. `scripts/run-tests.mjs` makes the validation scope explicit: focused and affected require selected paths, regression accepts a selected subsystem or all tests, and full runs the complete suite.
-- `project-doc Remember` records only documents that were actually checked and read; Lookup reports `reusable` only when both the path and current `content_sha256` are present in task state.
-- A code task's gate requires every non-overview doc that Lookup routes the delivered paths to be edited in the delivery or named in `project_docs.updated`/`unchanged`. `unchanged` merges across `task-write` calls and is not bound to the delivery fingerprint, so the Reviewer's doc check is what catches a doc that drifted after it was recorded.
-- `task-init` 支援 `--slug`（自動在 `task_root` 下建立符合 schema 的時間戳目錄，可搭配 `--task-md` 複製現有規格檔）與 `--ignore-preexisting`（將當下既有未提交檔案的內容雜湊存進 `preexisting_dirty_digests`，只要該檔未被本任務修改就不算進交付、文件檢查或 review；一旦被修改則自動重新納入）。
-- A code task's gate also requires every non-exempt delivered path that no doc covers to gain a covering doc in the delivery or be named in `project_docs.not_warranted` with a reason; `next` asks for this before any run. `not_warranted` merges across `task-write` calls by path. Docs (`docs/`), test files/directories, generated code/build outputs, agent/CI directories, and standard root metadata/lockfiles are exempt from `doc_gap`.
-- `review-record` never accepts persisted review scope or digest fields from the caller; `--expected-workspace-sha256` is only a pre-review freshness guard and is not stored as role evidence.
-- Role evidence is fail-closed on scope: a changed path that `reviewed_paths` does not cover invalidates the review, so a delivery that grows after a PASS needs another review round.
+- **檔案分類**以檔案類型判斷，不需要專案設定：`.md`、`.mdx`、`.txt`、`.rst`、`.adoc` 是文件；`.gitignore`、`.gitattributes`、`.editorconfig`、`.vscode/`、`.idea/`、編輯器工作區檔與圖片不追蹤；其餘都是程式。下列視同程式（檔名不分大小寫）：`AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`CLAUDE.local.md`、`GEMINI.md`、`SKILL.md`；上層目錄含有 `SKILL.md`（任何大小寫）的 `.md`；路徑中有 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 的 `.md`；建置或依賴宣告的 `.txt`（`CMakeLists.txt`、`requirements*.txt`、`constraints*.txt`，以及直接位於 `requirements/` 目錄內的 `.txt`）。`.agent/` 是 Antigravity 的 workspace rules／workflows 位置，未經官方文件查證；算成程式只會讓檢查更嚴格。git 忽略的檔案不算變更。
+- **submodule**：`git status` 列出的 gitlink 路徑，digest 由該 submodule 的 `HEAD` 與它自己的未提交變更（路徑加內容 digest）算出，所以 submodule 已經是 dirty 時，之後在裡面的修改仍算得到。`git status` 一律帶 `--ignore-submodules=none`，`.gitmodules` 的 `ignore=dirty|all` 或 `diff.ignoreSubmodules` 不會讓 submodule 內的修改消失。沒有註冊成 submodule 的巢狀 repo 在 `git status` 只是一個未追蹤目錄，不算變更，裡面的修改不追蹤。
+- **讀不到的檔案**（EACCES、EPERM、超過單一 buffer 上限等）以 `unreadable:<大小>:<mtimeMs>` 當 digest，`lstat` 也失敗時用 `unreadable:<錯誤碼>`：仍算變更，而且不會讓整個檢查失敗而放行。這類檔案沒有內容副本，內容改了但大小與 mtime 都沒變時看不出來。
+- **兩個指紋**：檢查指紋只算程式變更，改文件不會讓檢查失效；review 指紋涵蓋程式與文件。指紋一律由 runtime 依目前工作樹重算，不接受外部輸入。
+- **基準只在條件 A 放行時推進**，所以同一個 session 之後只改文件或純問答的回合不會被上一輪的程式變更誤擋。新 session 遇到未通過的變更時沿用舊基準，暫停或中斷留下的修改不會變成新基準。
+- **HEAD 移動**（commit、切換分支、pull）時以新 HEAD 與目前工作樹重建基準，舊紀錄一併清除；重建當下仍有未通過的程式變更時，下一次結束附一次通知，這些變更之後不再追蹤。只判斷目前 dirty、基準當下 dirty 或出現在 review 紀錄中的路徑：切換分支或 pull 帶進來的檔案不會被當成 agent 的變更；代價是 agent 改過、還沒有任何 review 紀錄就被使用者 commit 的檔案也不會出現在通知中。
+- **check-run 的指紋**在指令執行前後各算一次，兩者相同才記錄結果。formatter 這類改檔指令第一次會被判定為「檢查期間程式被修改」而不記錄，重跑一次（已無可改）就會穩定。例外是每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log 等）：重跑永遠不穩定，所以不記錄時輸出會列出前後 digest 不同的路徑（跳脫方式與 hook 輸出相同），提示加進 `.gitignore` 或告知使用者。
+- **review 的範圍**：`--prepare` 記下當時的完整指紋（程式＋文件），`--result` 只在目前的完整指紋與它相同時接受，所以 `pass` 只能涵蓋 reviewer 看過的內容；`--prepare` 之後再改，或基準在那之後重建（HEAD 移動、條件 A 放行、新 session 重建），都要重新 `--prepare`；基準重建的情況以不同的拒絕訊息說明。指紋一律由 runtime 計算，不接受外部傳入。`--skip-reason` 不需要 `--prepare`。
+- `--none` 只在沒有任何有效執行紀錄時算數，不能蓋過已經跑過而失敗或過期的檢查。`--withdraw` 依相同的 `--cwd` 與 argv 比對，只把指令移出條件 A，不算通過；同一個指令之後再跑會重新計入。
+- 同一個指紋有多筆 review 紀錄時以最後一筆為準，之後記的 `fail` 會蓋過先前的 `pass`。
+- 連續擋下以「同一輪、同一組缺少項目」計數（Codex 另以 `turn_id` 區分輪次，`stop_hook_active: false` 重新計數）。第 8 次之後的結束放行一次並列出仍缺的項目，不推進基準。指紋刻意不納入計數，否則邊改邊不完成會一直卡住。
+- 補救指令在 hook 的 state root 不是 CLI 預設值時，會自動帶上 `--state-root`。
+- 讀不到或版本不符的狀態檔以目前工作樹建立新基準，並留下一則通知在下一次結束時顯示；`stop-check` 自身出錯時放行並以 `systemMessage` 說明原因，不讓 agent 卡在結束迴圈。
+- **狀態檔鎖**是 `.lock` 目錄加 `owner` 紀錄（token、pid、hostname；Linux 另記 `/proc/<pid>/stat` 的程序啟動時間、boot id 與 `/proc/self/ns/pid` 的 pid namespace）。同一台機器上擁有者 pid 已不存在，或在 Linux 上 pid 雖存在但已是 zombie（`/proc/<pid>/stat` 狀態 `Z`／`X`）、啟動時間或 boot id 不同（pid 已被重用）時立即回收；紀錄的 pid namespace 與目前不同（或目前讀不到）時 pid 在本處沒有意義，改依存在時間判定，超過 5 分鐘才回收；其他平台只看 pid 是否存在；沒有 owner 紀錄超過 3 秒視為遺留；其他機器的鎖超過 5 分鐘才回收；pid 仍存在的鎖不因時間回收。回收前先以 `mkdir <鎖>.reclaim` 取得回收互斥，在互斥內重新判定一次再移走鎖，互斥已被某個等待者持有時其他等待者不會移走鎖；回收互斥內寫有建立者的 token，只有建立者自己移除它，超過 2 秒視為遺留，判定遺留後刪除前再核對 token，不同就不刪（核對與刪除之間仍有極短的空檔，無法完全排除）。hook（`session-start`、`stop-check`）最多等 5 秒，CLI 最多等 30 秒。`stop-check` 等不到時擋下並說明狀態檔被占用，不交給平台逾時決定；這種擋下另計次（`.busy`），同樣連續 8 次後放行。CLI 等不到時回報錯誤。
+- Codex 解析 Stop 輸出時拒絕未知欄位，`stop-check` 只輸出 `decision`、`reason` 與 `systemMessage`；Antigravity 以 `{"decision":"continue"}` 擋下、`{"decision":"stop"}` 放行，取消、錯誤與預算耗盡一律放行並重設連續擋下計數。Antigravity 的 Stop 輸出沒有已知可在放行時帶訊息的欄位，所以放行時不消耗通知；暫停理由、連續 8 次放行的說明與 HEAD 移動等通知保留在狀態檔，於下一次 Antigravity `session-start` 或下一次擋下時顯示。
+- hook 輸出中的檔名、紀錄標題與暫停理由會跳脫控制字元與換行（例如 `\n`、U+2028、C1 控制字元），補救指令中加引號的參數也一樣，無法偽造新的指示行。
+- 內容副本超過 8 MiB 的檔案只保留雜湊，`--prepare` 的比對點顯示 `unavailable`。副本保存的是使用者 dirty 檔案與 review 當下的原始內容（可能含尚未提交的敏感資料），存在 state root 下，檔案權限跟隨建立當下的 umask，不另外收緊。
+- `risk_checklist` 一律指向安裝位置 `~/.agents/skills/workflow/risk-checklist.md`。
+- **scratch**：每次 `check-run` 建立 UUID 目錄並把 `TEMP`、`TMP`、`TMPDIR` 指向其中的 `temp/`；supervisor 與實際指令的 PID 都登記在擁有者紀錄。指令留在呼叫端的 process group（不另建 group），平台以 process group 終止工具呼叫（逾時或取消）時，檢查指令與它的子孫會跟著結束，`check-run` 不會留下紀錄，`stop-check` 照常要求重跑；沒有逾時的終端機手動執行時要自行 Ctrl+C。指令結束即刪除；程序已不存在的 `run` 目錄由下一次 `check-run` 補清，仍有存活程序或啟動狀態不明的目錄保留。v7 留下的 `task`／`session` 目錄只讀取、不回收。從 state root 到 scratch 目錄的任何一層是連結時拒絕操作（`src/path-guard.ts`，安裝器共用同一個檢查）；資料內的連結只移除連結本身。
+- **記憶**：`memory-context` 只注入其他平台的原生記憶，目前平台由平台自己載入。來源與格式寫在 `src/native-memory.ts` 開頭：Claude 讀 `projects/<slug>/memory`（專案）與 `agent-memory/*/MEMORY.md`（通用）；Codex 讀 `memories` 與 `memories_v2` 的 `memory_summary.md`（通用）與 `MEMORY.md` 分塊（`applies_to: cwd=` 指向本 repo 的是專案，其餘只取 `## User preferences`）；Gemini 讀 `~/.gemini/antigravity/knowledge` 與 `~/.gemini/GEMINI.md` 的 `## Gemini Added Memories`（通用），不讀 `brain/`。各平台入口檔的受管區塊與超過 256 KiB 的檔案不讀。記憶原樣讀取，不過濾內容；秘密不寫入記憶的規則由 learn skill 在寫入端負責。注入時標題、內容與索引行的路徑中的換行與控制字元一律換成空白，檔名無法偽造新的一行。
+- hook 注入分兩層，上限以字元計：全文最多 5 筆、1,200 字元，通用記憶一律入選，專案記憶要命中訊息的關鍵字（session 開始時沒有訊息，全部入選），相關度優先、同分取較新；其餘列成標題索引，最多 10 筆、300 字元。高頻停用詞不算關鍵字。`--query` 要求每個關鍵字都命中，不受兩層上限限制。同一個 session 內，已帶出全文的記憶兩層都不再出現；只列在索引的記憶不再重複列入索引，但之後變相關時仍會以全文帶出；context 壓縮後重新計算。
+- `project-doc Check` 驗證 frontmatter、`doc_type`、`covers` 與各類型的必要區塊，以及 `architecture`／`glossary` 只有一份；`Lookup` 不回傳 `status: historical` 的文件；`Stale` 只比較提交時間。
 
 ## Unverified
 
-Remote CI and installed platform copies require release verification after the source bundle is rebuilt.
+- 各平台 hook payload 的實際欄位（Codex 的 `turn_id`、`stop_hook_active`，Antigravity 的 `terminationReason`、`workspacePaths`）以平台文件與原始碼建構測試 payload，未在每個平台的每個版本實機確認。
+- 原生記憶的目錄與檔案格式依目前版本查證；平台改版後可能需要調整讀取規則。
+- runtime 無法確認 review 真的由獨立 subagent 執行，也無法區分刻意編造的暫停理由。
+- session 的工作目錄不在 git 工作樹內時沒有強制點：`session-start` 不建立基準，`stop-check` 直接放行。
+- Antigravity 的 payload 只取 `workspacePaths` 的第一個路徑，多個 workspace 時其餘的工作樹不檢查。
+- Antigravity Stop 輸出能否在放行時帶訊息未查證，目前一律不帶，改延到下一次 `session-start` 或擋下時顯示。
+- 以自訂 `--state-root` 安裝時，hook 使用那個 state root；agent 直接執行 `agent-workflow check-run` 等指令則寫到預設 state root（`AGENT_WORKFLOW_STATE_ROOT` 或 `~/.agent-workflow`），hook 看不到。擋下訊息中的補救指令會帶上 `--state-root`，照著執行才會記到同一個地方。

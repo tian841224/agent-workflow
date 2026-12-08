@@ -2,88 +2,80 @@
 
 [回到首頁](../README.md)
 
-### 一個 managed task 如何完成
+安裝後照常用自然語言提出需求。agent 依 [AGENTS.md](../AGENTS.md) 與 [workflow](../.agents/skills/workflow/SKILL.md) 進行；下面說明一次開發怎麼走，以及使用者會在哪些地方被詢問。
+
+## 一次開發如何完成
 
 ```text
-使用者提出需求
-  |
-  +-- 不影響行為或驗證完整性 --> 直接處理
-  |
-  +-- managed change
-        |
-        v
-      目標與方向（不明確時先問答，由使用者確認）
-        |
-        v
-      +-- 開發任務 --> Plan mode --> implementation-spec 產出規格
-      |                               （做什麼、動哪裡、怎麼驗）
-      |                                 |
-      |                               使用者確認 --> 保存 task.md
-      |
-      +-- 其餘任務 --> task.md 寫明目標、範圍與完成條件
-        |
-        v
-      task-init --paths --> 計畫、readiness、相關文件／記憶／歷程、next
-        |
-        跨模組或涉及契約、資料的開發任務 --> 把規格展開到可直接實作
-        |
-        主 agent 自己實作，互不相依的讀取與指令在同一回合平行送出；
-        符合 Subagent 段落的工作才派原生 subagent
-        |
-        +-- focused  --> 無可獨立工作包時，直接走 `implementation -> focused feedback`
-        |
-        +-- expanded --> 依序完成切片，每片先取得局部回饋
-        |               （獨立工作可交給原生 subagent，相依工作維持循序）
-        v
-      交付內容穩定 --> 逐條執行驗收案例（evidence-run），失敗就修正重跑
-        |
-        v
-      獨立 Reviewer --> 有問題：修正 --> 重跑驗收 --> 審變動範圍與標記的流程
-        |               確認的問題依 root-cause 歸因，修正驗證後確認防線
-        v
-      close-task 檢查完成條件並結案；過程中的決策與更正交給 learn
+需求
+ |
+ +-- 規格確認 ---- 小修改且意圖明確：直接做；有歧義時一句話確認
+ |                 非小修改：依 spec 寫規格與具體例子，使用者確認後才動手，
+ |                 並寫進開發紀錄
+ |
+ +-- 實作與測試 -- 新行為先寫會失敗的測試；外部服務用一次性環境
+ |
+ +-- 檢查 -------- agent-workflow check-run -- <測試、lint、型別檢查...>
+ |
+ +-- 文件同步 ---- 更新涵蓋改動路徑的 docs/
+ |
+ +-- review ------ review-mark --prepare 取得範圍 -> 獨立 reviewer
+ |                 有要修的 finding：修正 -> 重跑檢查 -> 下一輪只審 delta
+ |                 沒有：review-mark --result pass --summary "<結論>"
+ |
+ +-- 結束回報 ---- 改了什麼、檢查與結果、review 結果、驗證缺口、暫停原因
+ |
+ +-- 結束 -------- stop-check：開發完畢或已暫停才放行
 ```
 
-task.md 的驗收案例寫法：
+「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與開發紀錄，但 review 照常；只有純非邏輯變更（文案、註解、log 文字、排版）可以用 `review-mark --skip-reason` 略過。
 
-```markdown
-### Acceptance cases
+## 結束 hook 會檢查什麼
 
-- **AC1** 有效帳密登入成功
-  - Given 使用者輸入有效的電子郵件與密碼
-  - When 點擊登入按鈕
-  - Then 系統回傳有效的 JWT 並導向首頁
-  - Verify: `npx playwright test e2e/login.spec.ts -g AC1`
-```
+agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改了文件或沒有改東西時直接放行；改過程式（含 `AGENTS.md`、`SKILL.md` 這類 agent 指令文件）時，要符合下列其一：
 
-### 閱讀證據與驗證 skill 修改
+- **開發完畢**：以目前的程式至少 1 筆 `check-run` 通過，跑過的每個檢查最近一次都通過，改過的專案文件格式正確，而且有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由）。
+- **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。暫停只對下一次結束有效，理由會寫在結束回報裡。
 
-閱讀任務證據時，執行 `agent-workflow task-report --task-path <task>`。報告列出驗收／proof 的執行指令、工作目錄、exit code、觀察結果與有效性：`VALID` 表示符合目前證據條件，`INVALID` 附上失效原因，`SUPERSEDED` 表示同一需求有較新的觀察。單次 `PASS` 仍可能因交付或 intent 改變而失效；整體是否能結案以 Gate 區塊為準。報告只讀取 task，不修改狀態。
+都不符合時，hook 擋下 agent 並列出缺少的項目與補救指令，agent 會接著補完。同一組缺少項目連續擋下 8 次後放行一次，結束回報會說明還缺什麼。
 
-舊的自述分析顯示 `NOT EXECUTED`，匯入的未驗證紀錄或無效 exit code 顯示 `UNVERIFIED`，並保留原始狀態與附註；這些都不代表實際執行失敗。
+基準在 session 開始時建立；前一個 session 留下未完成的變更時沿用舊基準，所以中斷或暫停的工作不會被當成新的起點。使用者 commit、切換分支或 pull 後，以新的 HEAD 重建基準，不要求替這些 commit 補檢查。
 
-修改 skill 的觸發或重要判斷時，維護者可依 [skill 行為驗證](../.agents/skills/writing-for-agents/behavior-validation.md) 比較修改前後的實際結果；這是修改時的按需實驗，不是每個任務的固定步驟。
+## 使用者會被詢問的時機
 
-### 派原生 subagent 平行實作
+- 非小修改動手前：確認規格、具體例子與假設。確認後規格又有實質變更時，會再確認一次。
+- 開發中途發現規格缺口、需要決策，或卡在缺少的環境、權限時：agent 先記錄暫停再詢問。
+- commit、push、rebase、merge 之前：一律先取得授權。
+- 結束回報的驗證缺口：無法自動驗證、需要在真實環境確認的項目。
 
-何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。需要派 worker 平行實作時，Agent 依任務及平台能力決定工作切分、worker 數量與隔離方式，直接指派目標、責任範圍與驗收條件，不需先執行固定的 orchestration 流程，平行開發的責任分配見 [workflow](../.agents/skills/workflow/SKILL.md)。
+## 開發紀錄
 
-Worker 只修改指派範圍，保留其他人的修改，回報實際驗證結果與 blocker。主 agent 整合後執行 task 的全部驗收案例與 proofs，再依 plan 完成 Reviewer 與結案；worker 的局部驗證不能取代整體證據。沒有可用原生 subagent 的平台採循序執行。
+非小修改在規格確認後，agent 會在 `~/.agent-workflow/projects/<project_id>/records/` 建立一份開發紀錄，保存原始需求原文、確認過的具體例子、進度與每輪 review 的摘要。session 開始時會列出進行中的紀錄，換 session 或 context 壓縮後可以從這裡接續。
 
-### 記憶如何累積
+## 派原生 subagent
+
+何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。review 一律派唯讀 subagent 擔任 `code-reviewer`，碰到資安邊界時同時派 `security-reviewer`。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
+
+## 記憶
 
 ```text
 使用者的決策、更正、可重用結論
         |
         v
-      learn（分類：kind + tags + paths）
+      learn
         |
-        +-- 專案決策、商業規則 --> 專案 docs/（decision 文件或對應的模組文件）
+        +-- 專案決策、業務規則、寫法規範 --> 專案 docs/（decision、flow、module 文件）
         |
-        +-- 個人偏好、agent 行為更正、專案 pitfall --> ~/.agent-workflow 共用記憶
-                                                        |
-下一次修改相關路徑：task-init --paths <----------------+
-                    帶出相關文件、記憶與已結案 task 的歷程
+        +-- 個人偏好、對 agent 做法的更正 --> 目前平台的原生記憶
 
-同一類更正第二次出現 --> learn --> 寫成專案文件或規則
+在任一平台提交訊息時 --> 自動帶出其他平台原生記憶的少量全文與標題索引
+需要全文時 --> agent-workflow memory-context --query "<關鍵字>" --cwd <repo>
+
+同一類更正第二次出現 --> 寫成專案文件的規則
 ```
+
+秘密、token、密碼、連線字串與個資不寫進任何記憶或文件。
+
+## 驗證 skill 修改
+
+修改 skill 的觸發或重要判斷時，維護者可依 [skill 行為驗證](../.agents/skills/writing-for-agents/behavior-validation.md) 比較修改前後的實際結果；這是修改時的按需實驗，不是每次開發的固定步驟。

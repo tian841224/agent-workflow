@@ -45,5 +45,3 @@ jobs:
         run: npx agent-workflow --help
       - working-directory: smoke
         run: npx agent-workflow contract-lint --root node_modules/@tian/agent-workflow
-      - working-directory: smoke
-        run: npx agent-workflow policy-matrix --policy-path node_modules/@tian/agent-workflow/schemas/workflow-policy.json

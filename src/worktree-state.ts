@@ -1,0 +1,462 @@
+// Per-worktree enforcement state for the v8 stop hook: the baseline snapshot every change is
+// measured against, the check/review/pause records, and the pass/block evaluation built on them.
+// State is keyed by worktree, not by session, because check-run, review-mark and pause run from a
+// shell and never see a hook payload's session id.
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, posix, relative, resolve } from "node:path";
+import { git, normal, now, projectIdentity, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { checkDocument, docTypeOf, isDocExemptPath, lookupDocs } from "./doc-index.js";
+
+export type FileClass = "code" | "doc" | "other";
+export type Digests = Record<string, string>;
+export type Snapshot = { head_sha: string; file_digests: Digests };
+export type CheckRecord =
+  | { kind: "run"; command: string[]; cwd: string; exit_code: number; passed: boolean; fingerprint: string; at: string }
+  | { kind: "none"; reason: string; fingerprint: string; at: string }
+  | { kind: "withdrawn"; command: string[]; cwd: string; reason: string; at: string };
+export type RunRecord = Extract<CheckRecord, { kind: "run" }>;
+// Only a "pass" review satisfies condition A; a "fail" review is kept as the next round's delta base.
+export type ReviewResult = "pass" | "fail";
+export type ReviewRecord =
+  | { kind: "review"; result: ReviewResult; summary: string; fingerprint: string; file_digests: Digests; at: string }
+  | { kind: "skip"; reason: string; fingerprint: string; at: string };
+export type WorktreeState = {
+  version: 1;
+  worktree: string;
+  baseline: Snapshot & { created_at: string; origin: string };
+  checks: CheckRecord[];
+  reviews: ReviewRecord[];
+  pause: { reason: string; at: string } | null;
+  // The full fingerprint the last review-mark --prepare handed to the reviewer; a review result is
+  // accepted only while the worktree still matches it. baseline_rebuilt marks a --prepare taken
+  // against a baseline that has since been rebuilt, which no result can use any more.
+  prepared: { fingerprint: string; at: string; baseline_rebuilt?: true } | null;
+  // One-shot messages for the next stop-check, e.g. that a HEAD move absorbed unpassed changes.
+  notices: string[];
+  // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
+  stop_blocks: { count: number; signature: string } | null;
+  updated_at: string;
+};
+export type ChangeStatus = "added" | "modified" | "deleted";
+export type Change = { path: string; class: FileClass; status: ChangeStatus; digest: string };
+
+// Digest sentinels for paths that have no file content to hash.
+export const DELETED = "deleted";
+const DIRECTORY = "directory";
+// Larger files keep a digest but no content copy, so a review sees them only as "changed".
+const COPY_LIMIT_BYTES = 8 * 1024 * 1024;
+export const DOC_ROOT = "docs";
+
+const DOC_EXTENSIONS = new Set([".md", ".mdx", ".txt", ".rst", ".adoc"]);
+const INSTRUCTION_NAMES = new Set(["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "skill.md"]);
+// Platform configuration directories: any markdown inside them (commands, prompts, rules) steers an
+// agent. `.agent` is where Antigravity keeps workspace rules and workflows (not checked against its
+// documentation; counting it as code only makes the check stricter).
+const AGENT_DIRECTORIES = new Set([".claude", ".codex", ".gemini", ".agents", ".agent"]);
+// Build and dependency manifests that happen to use the .txt extension, including pip's
+// requirements/<name>.txt layout.
+const MANIFEST_TXT = /^(cmakelists\.txt|requirements.*\.txt|constraints.*\.txt)$/;
+const MANIFEST_TXT_DIRECTORY = "requirements";
+const VCS_EDITOR_NAMES = new Set([".gitignore", ".gitattributes", ".editorconfig"]);
+const EDITOR_DIRECTORIES = new Set([".vscode", ".idea"]);
+const EDITOR_SUFFIXES = [".code-workspace", ".sublime-project", ".sublime-workspace"];
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".bmp", ".avif", ".tif", ".tiff"]);
+
+// Classifies by file type, not by project configuration: docs, VCS/editor settings and images are
+// not code; markdown that steers an agent (entry files, platform directories, skills and a skill's
+// reference files) is, and so is a build manifest named .txt. Names compare case-insensitively.
+// `knownSkills` (from skillDirectories) lets a SKILL.md that was just deleted still mark its
+// directory as a skill.
+export function classify(repo: string, path: string, knownSkills: Set<string> = new Set()): FileClass {
+  const name = posix.basename(path).toLowerCase();
+  const extension = posix.extname(name);
+  const directories = path.split("/").slice(0, -1).map((segment) => segment.toLowerCase());
+  if (INSTRUCTION_NAMES.has(name)) return "code";
+  if (extension === ".txt" && (MANIFEST_TXT.test(name) || directories.at(-1) === MANIFEST_TXT_DIRECTORY)) return "code";
+  if (extension === ".md" && directories.some((segment) => AGENT_DIRECTORIES.has(segment))) return "code";
+  if (DOC_EXTENSIONS.has(extension)) return extension === ".md" && insideSkill(repo, path, knownSkills) ? "code" : "doc";
+  if (VCS_EDITOR_NAMES.has(name) || IMAGE_EXTENSIONS.has(extension) || EDITOR_SUFFIXES.some((suffix) => name.endsWith(suffix))) return "other";
+  if (directories.some((segment) => EDITOR_DIRECTORIES.has(segment))) return "other";
+  return "code";
+}
+
+// Directories of the SKILL.md files among `paths`, computed once per evaluation.
+export function skillDirectories(paths: Iterable<string>): Set<string> {
+  return new Set([...paths].filter((item) => posix.basename(item).toLowerCase() === "skill.md").map((item) => posix.dirname(item)));
+}
+
+function insideSkill(repo: string, path: string, knownSkills: Set<string>): boolean {
+  for (let directory = posix.dirname(path); ; directory = posix.dirname(directory)) {
+    if (knownSkills.has(directory) || hasSkillFile(join(repo, directory))) return true;
+    if (directory === "." || directory === "/") return false;
+  }
+}
+// A skill file under any spelling of SKILL.md, also on a case-sensitive filesystem.
+function hasSkillFile(directory: string): boolean {
+  try { return readdirSync(directory, { withFileTypes: true }).some((item) => item.isFile() && item.name.toLowerCase() === "skill.md"); } catch { return false; }
+}
+
+export function worktreeRoot(cwd: string): string | undefined {
+  const result = git(cwd, ["rev-parse", "--show-toplevel"]);
+  return result.status === 0 && result.stdout.trim() ? resolve(result.stdout.trim()) : undefined;
+}
+
+export function headSha(repo: string): string {
+  const result = git(repo, ["rev-parse", "--verify", "-q", "HEAD"]);
+  return result.status === 0 ? result.stdout.trim() : "";
+}
+
+export function worktreeKey(repo: string): string { return stableId(normal(repo)); }
+export function statePath(root: string, repo: string): string { return join(root, "worktrees", `${worktreeKey(repo)}.json`); }
+export function blobDirectory(root: string, repo: string): string { return join(root, "worktrees", worktreeKey(repo), "blobs"); }
+
+// A gitlink (a registered submodule) is identified by its checked-out commit plus its own dirty
+// entries with their content digests. Status names alone would miss a second edit to a file that is
+// already dirty. The same formula with no dirty entry stands for a commit's recorded gitlink.
+export function gitlinkDigest(commit: string, dirty: string): string { return sha256(`gitlink:${commit}:${sha256(dirty)}`); }
+
+function submoduleDigest(absolute: string): string {
+  const probe = git(absolute, ["rev-parse", "--show-toplevel", "HEAD"]);
+  const [top, commit] = probe.stdout.split(/\r?\n/);
+  // A directory whose .git git does not accept as its own repository is not a submodule; git -C
+  // would otherwise answer for the enclosing repository.
+  if (probe.status !== 0 || normal(top || "") !== normal(absolute)) return DIRECTORY;
+  try {
+    const dirty = [...scanDirty(absolute)].map(([path, entry]) => `${path}\0${entry.digest}`).sort().join("\n");
+    return gitlinkDigest(commit.trim(), dirty);
+  } catch { return `unreadable:submodule:${commit.trim()}`; }
+}
+
+const missing = (error: unknown): boolean => ["ENOENT", "ENOTDIR"].includes(String((error as NodeJS.ErrnoException).code));
+
+// A file that cannot be read (EACCES, EPERM, too large for one buffer) still gets a stable digest
+// from its metadata, so one such file cannot make every evaluation throw and the stop fail open.
+function readContent(repo: string, path: string): { digest: string; content?: Buffer } {
+  const absolute = join(repo, path);
+  let stat;
+  try { stat = lstatSync(absolute); }
+  catch (error) { return { digest: missing(error) ? DELETED : `unreadable:${String((error as NodeJS.ErrnoException).code || "error")}` }; }
+  try {
+    if (stat.isSymbolicLink()) return { digest: sha256(`symlink:${readlinkSync(absolute)}`) };
+    if (stat.isDirectory()) return { digest: existsSync(join(absolute, ".git")) ? submoduleDigest(absolute) : DIRECTORY };
+    const content = readFileSync(absolute);
+    return { digest: sha256(content), content };
+  } catch (error) {
+    return { digest: missing(error) ? DELETED : `unreadable:${stat.size}:${stat.mtimeMs}` };
+  }
+}
+
+// Content copies are addressed by digest, so a file captured twice is stored once.
+function storeBlob(blobs: string, digest: string, content: Buffer | undefined): void {
+  if (!content || content.length > COPY_LIMIT_BYTES) return;
+  const target = join(blobs, digest);
+  if (!existsSync(target)) writeAtomic(target, content);
+}
+
+export function captureBlobs(root: string, repo: string, paths: string[]): void {
+  const blobs = blobDirectory(root, repo);
+  for (const path of paths) { const { digest, content } = readContent(repo, path); storeBlob(blobs, digest, content); }
+}
+
+export function blobPath(root: string, repo: string, digest: string): string | undefined {
+  const path = join(blobDirectory(root, repo), digest);
+  return existsSync(path) ? path : undefined;
+}
+
+// Paths that differ from HEAD (tracked edits and untracked files git does not ignore) with their
+// current digest. A path absent from the map has HEAD's content. Nested repositories are skipped.
+type Dirty = Map<string, { digest: string; inHead: boolean }>;
+function scanDirty(repo: string, blobs?: string): Dirty {
+  // --ignore-submodules=none: a submodule's ignore setting (.gitmodules or config) must not hide its edits.
+  const result = git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none"]);
+  if (result.status !== 0) throw new Error(`git status failed in ${repo}: ${result.stderr.trim()}`);
+  const dirty: Dirty = new Map();
+  for (const entry of result.stdout.split("\0")) {
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2); const path = entry.slice(3);
+    if (path.endsWith("/")) continue;
+    const { digest, content } = readContent(repo, path);
+    if (blobs) storeBlob(blobs, digest, content);
+    dirty.set(path, { digest, inHead: code[0] !== "?" && code[0] !== "A" });
+  }
+  return dirty;
+}
+
+function snapshot(root: string, repo: string): Snapshot {
+  const head_sha = headSha(repo);
+  const dirty = scanDirty(repo, blobDirectory(root, repo));
+  return { head_sha, file_digests: Object.fromEntries([...dirty].map(([path, entry]) => [path, entry.digest]).sort(([left], [right]) => left.localeCompare(right))) };
+}
+
+// Changes relative to a baseline taken at the same HEAD.
+function diffAgainst(repo: string, baseline: Digests, dirty: Dirty): Change[] {
+  const paths = new Set([...Object.keys(baseline), ...dirty.keys()]);
+  const skills = skillDirectories(paths);
+  const changes: Change[] = [];
+  for (const path of [...paths].sort()) {
+    const before = baseline[path];
+    const after = dirty.get(path);
+    let digest: string; let status: ChangeStatus;
+    if (after) {
+      if (before === after.digest) continue;
+      digest = after.digest;
+      status = digest === DELETED ? "deleted" : before === DELETED || (before === undefined && !after.inHead) ? "added" : "modified";
+    } else {
+      // Dirty at baseline, no longer dirty: the file now matches HEAD, or it was an untracked file that is gone.
+      digest = readContent(repo, path).digest;
+      if (digest === before) continue;
+      status = digest === DELETED ? "deleted" : before === DELETED ? "added" : "modified";
+    }
+    const fileClass = classify(repo, path, skills);
+    if (fileClass !== "other") changes.push({ path, class: fileClass, status, digest });
+  }
+  return changes;
+}
+
+function fingerprint(changes: Change[]): string {
+  return sha256(changes.map((change) => `${change.path}\0${change.digest}`).sort().join("\n"));
+}
+
+export type Missing = { item: "check" | "doc" | "review"; detail: string; remedy: string };
+export type Evaluation = {
+  changes: Change[];
+  code: Change[];
+  docs: Change[];
+  checkFingerprint: string;
+  reviewFingerprint: string;
+  docIssues: { path: string; issues: string[] }[];
+  missing: Missing[];
+  // True when nothing blocks the stop: no code change and clean docs, or condition A.
+  passed: boolean;
+};
+
+export function commandKey(record: { command: string[]; cwd: string }): string { return JSON.stringify([record.cwd, ...record.command]); }
+
+// Runs still in force: a withdrawal drops every earlier run of the same command from the same
+// directory, and a later run of that command counts again.
+export function activeRuns(checks: CheckRecord[]): RunRecord[] {
+  let active: RunRecord[] = [];
+  for (const record of checks) {
+    if (record.kind === "run") active.push(record);
+    else if (record.kind === "withdrawn") active = active.filter((run) => commandKey(run) !== commandKey(record));
+  }
+  return active;
+}
+
+// File names come from the repository, so control characters and line breaks are escaped before a
+// name is shown in hook output, where a raw newline could forge an instruction line.
+export function displayText(value: string): string {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (character) => {
+    const escaped = JSON.stringify(character).slice(1, -1);
+    return escaped.startsWith("\\") ? escaped : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  });
+}
+
+// JSON quoting leaves C1 controls and U+2028/U+2029 raw, so they are escaped too: a quoted argument
+// cannot break the line it is shown on.
+export function quoteArg(value: string): string {
+  return /^[A-Za-z0-9_\-./:=@%+,]+$/.test(value) ? value : JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+// A remedy line the agent can run as-is; --state-root is spelled out only when the hook runs against
+// a state root the CLI would not pick by default.
+export function remedyCommand(root: string, command: string, rest: string): string {
+  return `agent-workflow ${command}${resolve(root) === stateRoot() ? "" : ` --state-root ${quoteArg(root)}`} ${rest}`.trim();
+}
+
+function evaluateChanges(root: string, repo: string, state: WorktreeState, changes: Change[], withDocs: boolean): Evaluation {
+  const code = changes.filter((change) => change.class === "code");
+  const docs = changes.filter((change) => change.class === "doc");
+  const checkFingerprint = fingerprint(code);
+  const reviewFingerprint = fingerprint([...code, ...docs]);
+  const docIssues = withDocs ? documentIssues(repo, changes) : [];
+  const missing: Missing[] = [];
+  if (code.length) {
+    const runs = activeRuns(state.checks);
+    // --none stands in only while no run is in force, so it cannot hide a stale or failing run.
+    const currentPass = runs.length
+      ? runs.some((record) => record.passed && record.fingerprint === checkFingerprint)
+      : state.checks.some((record) => record.kind === "none" && record.fingerprint === checkFingerprint);
+    const stale = runs.some((record) => record.fingerprint !== checkFingerprint);
+    if (!currentPass) missing.push({
+      item: "check",
+      detail: !runs.length ? "目前的程式碼沒有任何 check-run 紀錄" : stale ? "目前的程式碼沒有通過的 check-run 紀錄（程式在上次檢查後又改過）" : "目前的程式碼沒有通過的 check-run 紀錄",
+      remedy: `${remedyCommand(root, "check-run", "-- <檢查指令>")}（專案沒有可執行的檢查時：${remedyCommand(root, "check-run", "--none --reason \"<理由>\"")}）`
+    });
+    // A failing run blocks until the same command passes, whichever fingerprint it ran at.
+    const latest = new Map<string, RunRecord>();
+    for (const record of runs) latest.set(commandKey(record), record);
+    for (const record of latest.values()) if (!record.passed) {
+      const target = `${record.cwd === "." ? "" : `--cwd ${quoteArg(join(repo, record.cwd))} `}-- ${record.command.map(quoteArg).join(" ")}`;
+      missing.push({
+        item: "check",
+        detail: `${record.command.map(quoteArg).join(" ")} 最近一次失敗（exit ${record.exit_code}）`,
+        remedy: `${remedyCommand(root, "check-run", target)}（指令本身打錯或不再適用時撤回：${remedyCommand(root, "check-run", `--withdraw --reason "<理由>" ${target}`)}）`
+      });
+    }
+  }
+  for (const entry of docIssues) missing.push({ item: "doc", detail: `${displayText(entry.path)}：${entry.issues.map(displayText).join("；")}`, remedy: `修正 ${displayText(entry.path)} 後再結束（規則：agent-workflow project-doc --action Check --doc ${quoteArg(entry.path)}）` });
+  // The latest record at the current fingerprint decides, so a failed re-review overrides an earlier pass.
+  const reviewed = code.length ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint).at(-1) : undefined;
+  if (code.length && !(reviewed && (reviewed.kind === "skip" || reviewed.result === "pass"))) missing.push({
+    item: "review",
+    detail: reviewed ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
+    remedy: `${remedyCommand(root, "review-mark", "--prepare")} 取得 review 範圍，review 完成後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\"")}（有要修的 finding 時用 --result fail 記錄；僅限純非邏輯變更：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
+  });
+  return { changes, code, docs, checkFingerprint, reviewFingerprint, docIssues, missing, passed: missing.length === 0 };
+}
+
+// project-doc Check for changed project documents: Markdown under the doc root that declares a
+// doc_type. Other Markdown has no format contract and is never checked.
+function documentIssues(repo: string, changes: Change[]): { path: string; issues: string[] }[] {
+  const result: { path: string; issues: string[] }[] = [];
+  for (const change of changes) {
+    if (change.status === "deleted" || !change.path.endsWith(".md") || !change.path.startsWith(`${DOC_ROOT}/`)) continue;
+    let content: string;
+    try { content = readFileSync(join(repo, change.path), "utf8"); } catch { continue; }
+    if (!docTypeOf(content)) continue;
+    const issues = checkDocument(repo, DOC_ROOT, join(repo, change.path));
+    if (issues.length) result.push({ path: change.path, issues });
+  }
+  return result;
+}
+
+export function evaluate(root: string, repo: string, state: WorktreeState): Evaluation {
+  return evaluateChanges(root, repo, state, diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)), true);
+}
+
+function freshState(root: string, repo: string, origin: string): WorktreeState {
+  return { version: 1, worktree: repo, baseline: { ...snapshot(root, repo), created_at: now(), origin }, checks: [], reviews: [], pause: null, prepared: null, notices: [], stop_blocks: null, updated_at: now() };
+}
+
+// Replaces the baseline with the current worktree and drops the records bound to the old one, and
+// the content copies only those records referenced.
+export function rebaseline(root: string, repo: string, state: WorktreeState, origin: string): void {
+  state.baseline = { ...snapshot(root, repo), created_at: now(), origin };
+  state.checks = [];
+  state.reviews = [];
+  state.prepared = state.prepared && { ...state.prepared, baseline_rebuilt: true };
+  state.stop_blocks = null;
+  pruneBlobs(root, repo, state);
+}
+
+function pruneBlobs(root: string, repo: string, state: WorktreeState): void {
+  const directory = blobDirectory(root, repo);
+  if (!existsSync(directory)) return;
+  const keep = new Set([...Object.values(state.baseline.file_digests), ...state.reviews.flatMap((record) => record.kind === "review" ? Object.values(record.file_digests) : [])]);
+  for (const name of readdirSync(directory)) if (!keep.has(name) && /^[a-f0-9]{64}$/.test(name)) rmSync(join(directory, name), { force: true });
+}
+
+// Content of a path at a commit, hashed the same way as a worktree file; batched through one
+// cat-file process so a pull that touched many files does not spawn one git per path.
+function digestsAtCommit(repo: string, commit: string, paths: string[]): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!commit || !paths.length) { for (const path of paths) result.set(path, DELETED); return result; }
+  const batch = spawnSync("git", ["-C", repo, "cat-file", "--batch"], { input: paths.map((path) => `${commit}:${path}\n`).join(""), maxBuffer: 1024 * 1024 * 1024 });
+  const output = batch.stdout || Buffer.alloc(0);
+  let offset = 0;
+  for (const path of paths) {
+    const newline = output.indexOf(0x0a, offset);
+    if (batch.status !== 0 || newline < 0) { result.set(path, DELETED); continue; }
+    const line = output.subarray(offset, newline).toString("utf8");
+    offset = newline + 1;
+    // A found object prints "<sha> <type> <size>" then its content; a missing one echoes the request.
+    // A gitlink's commit lives in the submodule, so it reads as missing here and is resolved below.
+    if (/ (missing|ambiguous)$/.test(line)) { result.set(path, DELETED); continue; }
+    const [, type, sizeText] = line.split(" ");
+    const size = Number(sizeText);
+    if (type !== "blob") { result.set(path, DIRECTORY); offset += size + 1; continue; }
+    result.set(path, sha256(output.subarray(offset, offset + size)));
+    offset += size + 1;
+  }
+  const unresolved = paths.filter((path) => result.get(path) === DELETED);
+  if (unresolved.length) {
+    const listed = git(repo, ["ls-tree", "-z", commit, "--", ...unresolved]);
+    for (const entry of listed.status === 0 ? listed.stdout.split("\0") : []) {
+      const match = /^160000 commit ([0-9a-f]+)\t(.*)$/s.exec(entry);
+      if (match) result.set(match[2], gitlinkDigest(match[1], ""));
+    }
+  }
+  return result;
+}
+
+// When HEAD moved (commit, branch switch, pull) the baseline is rebuilt at the new HEAD. Changes
+// that had not passed condition A by then are reported once, at the next stop. Only paths the
+// agent's round can own are judged: ones dirty now, dirty at the baseline, or named by a review.
+// Files a branch switch or pull brought in are none of these; an unreviewed agent edit the user
+// committed is not either, which is the price of not mistaking a pull for the agent's work.
+export function syncHead(root: string, repo: string, state: WorktreeState): boolean {
+  const head = headSha(repo);
+  const previous = state.baseline.head_sha;
+  if (head === previous) return false;
+  const dirty = scanDirty(repo);
+  const reviewed = state.reviews.flatMap((record) => record.kind === "review" ? Object.keys(record.file_digests) : []);
+  const candidates = [...new Set([...Object.keys(state.baseline.file_digests), ...dirty.keys(), ...reviewed])].sort();
+  const skills = skillDirectories(candidates);
+  const relevant = candidates.filter((path) => classify(repo, path, skills) !== "other");
+  const atPrevious = digestsAtCommit(repo, previous, relevant.filter((path) => state.baseline.file_digests[path] === undefined));
+  const changes: Change[] = [];
+  for (const path of relevant) {
+    const before = state.baseline.file_digests[path] ?? atPrevious.get(path) ?? DELETED;
+    const after = dirty.get(path)?.digest ?? readContent(repo, path).digest;
+    if (before !== after) changes.push({ path, class: classify(repo, path, skills), status: after === DELETED ? "deleted" : before === DELETED ? "added" : "modified", digest: after });
+  }
+  const pending = evaluateChanges(root, repo, state, changes, false);
+  if (pending.code.length && !pending.passed) {
+    const listed = pending.code.slice(0, 20).map((change) => displayText(change.path)).join("、");
+    state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 和目前的工作樹重建基準。重建前仍有未完成檢查或 review 的程式變更：${listed}${pending.code.length > 20 ? ` 等 ${pending.code.length} 個檔案` : ""}；這些變更不再由結束檢查追蹤，請在結束回報中告知使用者。`);
+  }
+  rebaseline(root, repo, state, "head-moved");
+  return true;
+}
+
+// An unreadable or foreign-version state file is replaced by a fresh baseline, so one bad write
+// cannot leave every later stop failing open on a parse error; the replacement is reported.
+function readState(path: string): { state?: WorktreeState; problem?: string } {
+  if (!existsSync(path)) return {};
+  let parsed: WorktreeState;
+  try { parsed = readJson(path) as unknown as WorktreeState; } catch (error) { return { problem: (error as Error).message }; }
+  if (parsed.version !== 1 || !parsed.baseline || typeof parsed.baseline.file_digests !== "object") return { problem: `unsupported state version ${JSON.stringify(parsed.version ?? null)}` };
+  return { state: { ...parsed, checks: parsed.checks || [], reviews: parsed.reviews || [], notices: parsed.notices || [], pause: parsed.pause || null, prepared: parsed.prepared || null, stop_blocks: parsed.stop_blocks || null } };
+}
+
+// Locked read-modify-write of a worktree's state. A missing state starts from a baseline of the
+// current worktree; a moved HEAD is reconciled before the callback sees the state. waitMs bounds
+// the wait for another process holding the state (LockBusyError past it).
+export function withWorktreeState<T>(root: string, repo: string, fn: (state: WorktreeState, created: boolean) => T, options: { waitMs?: number } = {}): T {
+  const path = statePath(root, repo);
+  return withFileLock(`${path}.lock`, () => {
+    const { state: existing, problem } = readState(path);
+    const state = existing || freshState(root, repo, "initial");
+    if (problem) state.notices.push(`agent-workflow 的工作樹狀態檔無法讀取（${displayText(problem)}），已以目前的工作樹重建基準；先前的檢查、review 與暫停紀錄都已失效，重建前尚未完成的變更不再追蹤，請在結束回報中告知使用者。`);
+    if (existing) syncHead(root, repo, state);
+    const result = fn(state, !existing);
+    state.updated_at = now();
+    writeJson(path, state as unknown as Parameters<typeof writeJson>[1]);
+    return result;
+  }, options.waitMs === undefined ? {} : { waitMs: options.waitMs });
+}
+
+// Consecutive stop-check blocks while the state lock stays held are counted beside the state file,
+// since the state itself cannot be read then.
+export function busyCounterPath(root: string, repo: string): string { return `${statePath(root, repo)}.busy`; }
+
+// Development records live outside the repository, one directory per project (shared by its worktrees).
+export function recordsDirectory(root: string, cwd: string): string {
+  return join(root, "projects", projectIdentity(cwd).projectId, "records");
+}
+
+export function riskChecklistPath(): string { return join(homedir(), ".agents", "skills", "workflow", "risk-checklist.md"); }
+
+// Read-only Lookup reminder: project documents that cover the changed paths, and changed paths no
+// document covers (tests, generated files and repository metadata excluded). Nothing is recorded.
+export function docLookup(repo: string, paths: string[]): { docs: { path: string; matched_by: string[] }[]; uncovered: string[] } {
+  const found = lookupDocs(repo, DOC_ROOT, paths) as unknown as { docs: { path: string; matched_by: string[] }[]; uncovered: string[] };
+  return {
+    docs: found.docs.map((doc) => ({ path: relative(repo, doc.path).replaceAll("\\", "/"), matched_by: doc.matched_by })),
+    uncovered: found.uncovered.filter((path) => !isDocExemptPath(path))
+  };
+}

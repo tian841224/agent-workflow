@@ -173,7 +173,7 @@
 
 - **技術陷阱修正**：`git stash create` 改為 `{ head_sha, file_digests }` JSON 快照並於放行時推進基準；條件 A 補上「至少 1 筆檢查通過」避免空集合漏洞；調整 9.2 實作階段順序避免過渡期新舊規則打架；釐清只刪除 `~/.agent-workflow` 內的記憶子系統而非整個 state root。
 - **架構與流程收斂**：收緊「小修改略過 review」為僅限「純非邏輯變更」；碰到資安邊界時改由主 agent 直接平行派出 `code-reviewer` 與 `security-reviewer`；同目錄局部重構允許與功能合併走一次 review；非小修改一律寫入輕量開發紀錄防止 context 壓縮遺失規格；記憶注入改為兩層（極短全文＋極簡索引，1,500 字內）；testing 核心鐵律常駐 `AGENTS.md`、省去獨立注入 hook。
-- **實證確認三項待確認事項**：Antigravity 的 `Stop` hook 確認可擋下（須檢查 `terminationReason === "NO_TOOL_CALL"`）；Gemini／Antigravity 原生記憶改讀既有原生位置且不再掃描 `brain/`；`scratch` 僅保留單次指令逾時與獨立 `TEMP` 的 `run` 模式 supervisor。
+- **實證確認三項待確認事項**：Antigravity 的 `Stop` hook 確認可擋下（須檢查 `terminationReason === "NO_TOOL_CALL"`）；Gemini／Antigravity 原生記憶改讀既有原生位置且不再掃描 `brain/`；`scratch` 僅保留提供獨立 `TEMP` 的 `run` 模式 supervisor。
 
 ### 4.9 第五輪檢視：對照程式碼的可行性修正
 
@@ -327,7 +327,7 @@
 
 - 編譯、型別檢查、lint、單元測試與不依賴外部服務的整合測試，直接用語言原生工具鏈執行，不需要 Docker。
 - TDD「先寫失敗測試」的順序無法保證，但要讓 agent 知道。核心規則要說明原因：測試在實作前就通過，代表它沒有驗證到這次的行為。
-- 測試的紀錄指令沿用 `scratch` 的 `run` 模式 supervisor 支援跨平台逾時終止（含 Windows 子行程樹）與獨立 `TEMP` 清理，避免卡住的測試拖住流程。
+- 測試的紀錄指令沿用 `scratch` 的 `run` 模式 supervisor 提供獨立 `TEMP` 與清理；卡住的測試由平台的指令逾時終止。
 - 專案有 lint、格式、型別檢查時，和測試一起執行與記錄。這也是目標 2 中「風格一致」的機械部分。
 
 ### 5.5 環境
@@ -558,7 +558,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | git pre-commit hook | 提交前 | 備援方案，待驗證 Codex 後決定是否需要 |
 | 編輯提醒（`edit-reminder`） | — | 刪除 |
 | 未結案 task 提醒（`task-reminder`） | — | 刪除 |
-| scratch 暫存系統 | 指令執行期 | 保留單次指令即清理（`kind: "run"`）的 supervisor 供檢查指令做跨平台逾時終止與獨立 `TEMP`；刪除 `task`／`session` 模式與 Stop 清理 |
+| scratch 暫存系統 | 指令執行期 | 保留單次指令即清理（`kind: "run"`）的 supervisor 供檢查指令使用獨立 `TEMP`；刪除 `task`／`session` 模式與 Stop 清理 |
 
 另外保留：安裝器把破壞性 Git 指令寫進 Claude 的 `permissions.ask`，由平台跳出確認。
 
@@ -566,7 +566,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 
 **移除**
 
-- `managed_change` 入口閘門與 `scratch-run` pointer。每個程式修改都由結束 hook 把關，規格寫多深由 agent 判斷；暫存與逾時由檢查紀錄指令內部自動處理。
+- `managed_change` 入口閘門與 `scratch-run` pointer。每個程式修改都由結束 hook 把關，規格寫多深由 agent 判斷；暫存由檢查紀錄指令內部自動處理。
 
 **保留**
 
@@ -617,7 +617,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 安裝器與 adapters，含外部整合安裝（ponytail、hallmark 等）與 skill 的必裝、選裝、舊 skill 退役清理（`retired_skills`） | lifecycle（狀態轉換、gate、evidence、ownership、worktree lease）與 `migrate-state`（含 `tests-node/migration.test.mjs`） |
 | 輕量 hook 入口（`src/hook-entry.ts` → `dist/agent-workflow-hook.mjs`）：`session-start`、`stop-check`、`locale-context`、`memory-context` | workflow policy、policy-matrix、分類與 `reclassify`／`waive` |
 | 主 CLI 入口（`src/cli.ts` → `dist/agent-workflow.mjs`）：`install`／`repair`／`verify`／`uninstall`、`check-run`、`review-mark`、`pause`、`project-doc`、`memory-context`、`contract-lint` | `task-init`、`task-write`、`approve-intent`、`evidence-run`、`pre-review`、`review-record`、`close-task`、`task-report`、`project-resolver`、`scratch-run` 等舊指令 |
-| `scratch` 單次執行（`run` 模式）內部 supervisor（供 `check-run` 做跨平台逾時終止與獨立 `TEMP`） | `scratch` 的 `task`／`session` 模式、Stop 清理與獨立 `build:scratch` bundle（`dist/agent-workflow-scratch.mjs`）；`task-reminder`、`edit-reminder` |
+| `scratch` 單次執行（`run` 模式）內部 supervisor（供 `check-run` 使用獨立 `TEMP`） | `scratch` 的 `task`／`session` 模式、Stop 清理與獨立 `build:scratch` bundle（`dist/agent-workflow-scratch.mjs`）；`task-reminder`、`edit-reminder` |
 | `project-doc` 的 `Lookup`、`Check` 與按需 `Stale`（剝除 `--task-path` 與 `Remember`） | `~/.agent-workflow` 內的共用記憶子系統（`knowledge`／`learning`／`memory`）、`scripts/weekly-memory-review.mjs` 與 `docs/weekly-memory-review.md` |
 | 原生記憶讀取、注入與主動查詢 | `schemas/` 與 `package.json` 的 `ajv`／`ajv-formats` 依賴（改為零 runtime 依賴）；`templates/task.md`（與 `managed-manifest.json` 的 `canonical: ["templates/"]`） |
 | Claude 的 `permissions.ask` | |
@@ -710,7 +710,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | agent 指令型 markdown 與設定檔排除 | `AGENTS.md`、`CLAUDE.md`、`SKILL.md` 及 skill 參考文件視同程式；`.gitignore`、`.editorconfig`、`.vscode/` 與靜態圖片排除在程式之外（見 5.10） |
 | 單一 session 規格保存 | 非小修改一律於規格確認後寫入輕量開發紀錄 markdown，防止 context 壓縮後遺失原始需求與具體例子（見 5.2、5.11） |
 | 平行 Security Review 與局部重構 | 碰到資安／權限／外部輸入邊界時直接平行派 `code-reviewer` 與 `security-reviewer`（見 5.7）；同目錄局部重構允許與功能合併走一次 review（見 5.3） |
-| testing 規則注入與 scratch 系統 | testing 核心鐵律改為 3～4 行常駐 `AGENTS.md`，不另設 SessionStart hook（見 5.4、5.13）；`scratch` 保留 `run` 模式 supervisor 供檢查指令逾時與獨立 `TEMP`，刪除 `task`／`session` 模式（見 5.13） |
+| testing 規則注入與 scratch 系統 | testing 核心鐵律改為 3～4 行常駐 `AGENTS.md`，不另設 SessionStart hook（見 5.4、5.13）；`scratch` 保留 `run` 模式 supervisor 供檢查指令使用獨立 `TEMP`，刪除 `task`／`session` 模式（見 5.13） |
 | 無文件 repo、框架慣例與整合測試 | 小修改不強制先建 `architecture.md`；跨模組框架慣例可放 `docs/conventions/` 並由 `architecture.md` 索引（見 5.8）；無 Docker 時直接原生編譯測試，`project-bootstrap` 補齊有外部服務專案的一次性整合測試環境（見 5.5） |
 | 原專案殘留與入口串聯 | `session-start` 直接印出本專案開發紀錄目錄路徑並刪除 `project-resolver`；刪除 `templates/task.md`、`migrate-state`、對外 `scratch-run` 與 `build:scratch`、`scripts/weekly-memory-review.mjs`、`schemas/` 與 `ajv` 依賴（零 runtime 依賴）；8 個舊 skill 加入 `retired_skills`；`project-doc` 剝除 `--task-path` 與 `Remember`；明確劃分 `hook-entry.ts` 與 `cli.ts` 指令介面（見 5.15、5.16） |
 | 風險必讀、文件保鮮與自動 delta | 涉及金流／migration／權限／對外契約／不可逆操作時，於 `AGENTS.md` pointer 與 `review.md` 明確要求實作前與 review 前必讀 `workflow/risk-checklist.md`；`review-mark --prepare` 自動輸出全量／第二輪 delta 變更清單、已跑檢查摘要、只讀文件 `Lookup` 提醒（命中文件與未涵蓋路徑）與風險清單路徑；`stop-check` 同步附帶只讀文件提醒（無填表 gate）；取消強制 Plan mode，改以「非小修改未確認規格不動手」強規則把關（見 5.2、5.6、5.7、5.8） |
@@ -735,6 +735,37 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | Codex 在 8.0 | 有 v8 規則、沒有程式強制點；安裝與 `verify` 時顯示（見 5.10） |
 | 階段切換 | 階段 2 只新增與改寫 skill，並維持 CI 通過；舊 skill 的刪除與本 repo `AGENTS.md` 的替換移到階段 3（見 9.2） |
 | 本 repo 的 `.gitignore` | 階段 4 移除 `docs/*` 規則（見 9.2） |
+
+**已決定（2026-12 實作）**
+
+實作時相對計畫的變更。與前面各輪不同時，以這一節為準。
+
+| 項目 | 決定 |
+|---|---|
+| Codex 的結束 hook | 查證 Codex 原始碼：Stop hook 輸出 `{"decision":"block","reason":"..."}` 可以擋下並要求繼續，輸出欄位以 `deny_unknown_fields` 解析，只能用 `continue`、`stopReason`、`suppressOutput`、`systemMessage`、`decision`、`reason`。三個平台都註冊 `stop-check`，取代 5.10、5.16 的「Codex 在 8.0 沒有程式強制點」；第 8 節第 1、3 項結案，不實作 pre-commit 備援。安裝與 `verify` 改為提醒 Codex 的 hooks 變更後要在 `/hooks` 重新核准 |
+| 連續擋下的上限 | 同一輪、同一組缺少項目連續擋下 8 次後，下一次結束放行並列出仍缺的項目，要求在結束回報告知使用者；基準不推進，下次結束照常檢查。Claude Code 本身在連續 8 次後不再呼叫 Stop hook，Codex 沒有上限，所以由 `stop-check` 自己計數、三平台一致。計數不納入指紋，避免邊改邊不完成時一直卡住 |
+| review 結果 | `review-mark --summary` 必須帶 `--result pass\|fail`。只有 `pass` 滿足條件 A；有要修的 finding 時記 `fail`，作為下一輪 delta 的比對點。同一指紋有多筆紀錄時以最後一筆為準 |
+| `review-mark --prepare` 的輸出 | 另外輸出 `records_directory`（開發紀錄目錄）與 `withdrawn_checks`，reviewer 與換 session 後的主 agent 不必另外找開發紀錄 |
+| 撤回檢查指令 | 新增 `check-run --withdraw --reason "<理由>" -- <原指令>`：指令打錯或已不適用時，把它移出條件 A（以相同的 `--cwd` 與 argv 比對）。撤回不算通過，同一指令之後再跑會重新計入；理由列給 reviewer 看。否則一個打錯的指令會讓結束永遠擋下 |
+| 跨平台記憶的實際讀取路徑 | 依各平台目前的檔案格式查證後，取代 2.4 的路徑：Claude 讀 `<CLAUDE_CONFIG_DIR 或 ~/.claude>/projects/<slug>/memory/*.md`（專案；有主題檔時 `MEMORY.md` 只是索引）與 `agent-memory/*/MEMORY.md`（通用），`CLAUDE.md` 與 `rules/` 是指示不是記憶；Codex 讀 `<CODEX_HOME 或 ~/.codex>` 的 `memories` 與 `memories_v2`，`memory_summary.md` 的各段算通用，`MEMORY.md` 依 `# Task Group:` 分塊，`applies_to: cwd=` 指向本 repo 的分塊算專案，其餘只取 `## User preferences` 算通用，抽取中間產物不讀；Gemini 讀 `~/.gemini/antigravity/knowledge` 與 `~/.gemini/GEMINI.md` 的 `## Gemini Added Memories`（每個項目一筆，通用） |
+| POSIX 上的 hook 路徑 | hook templates 以反斜線連接 runtime 目錄與 bundle 名稱。POSIX 的 shell 在雙引號內保留反斜線，Node 會把它當成檔名的一部分而找不到 bundle；安裝器在 POSIX 改用 `/`，Windows 維持 `\` |
+| 檢查指令的 `-h` | CLI 只在 `--` 之前解析 `--help`／`-h`；`--` 之後是 `check-run` 要執行的指令，其中的 `-h` 原樣傳下去，不再被攔截成顯示說明 |
+| 檢查結果的指紋時點 | `check-run` 在執行前後各算一次程式碼指紋，相同才記錄；不同時不算數並要求重跑。formatter 這類改檔指令重跑一次就會穩定 |
+| review 結果的範圍 | `review-mark --prepare` 記下當時的完整指紋（程式＋文件）；`--result` 在沒有 `--prepare` 或目前指紋與它不同時拒絕，要求重新 `--prepare`。`--skip-reason` 不受影響 |
+| 哪些檔案算程式（補充） | 取代 5.10 的判斷規則：指令檔名另加 `GEMINI.md`、`AGENTS.override.md`、`CLAUDE.local.md`（不分大小寫）；`.claude/`、`.codex/`、`.gemini/`、`.agents/` 底下的 `.md` 一律算程式；`.txt` 中 `CMakeLists.txt`、`requirements*.txt`、`constraints*.txt` 算程式。`.vscode/` 使用者已決定維持不算程式 |
+| 讀不到的檔案與 submodule | 讀不到的檔案以 `unreadable:<大小>:<mtimeMs>` 當 digest，不讓檢查失敗而放行；submodule 以它的 `HEAD` 與內部未提交變更（路徑加內容 digest）算 digest。只用 `git status` 的輸出看不出已 dirty 檔案的再次修改，所以納入內容 digest |
+| HEAD 移動的通知範圍 | 只判斷目前 dirty、基準當下 dirty 或 review 紀錄中出現過的路徑，切換分支或 pull 帶進來的檔案不再列為 agent 未完成的變更 |
+| 狀態檔鎖 | 擁有者 pid 已不存在立即回收，沒有 owner 紀錄超過 3 秒視為遺留；hook 最多等 5 秒，`stop-check` 等不到時擋下（連續 8 次上限同樣適用），CLI 最多等 30 秒後回報錯誤 |
+| Antigravity 放行時的訊息 | 已查證的 Stop 輸出沒有放行時帶訊息的欄位，放行時不消耗通知，暫停理由與連續擋下的說明保留到下一次 `session-start` 或擋下時顯示 |
+| 跨平台記憶的憑證過濾 | 跨平台記憶不過濾憑證，原樣讀取（使用者決定；寫入端由 learn skill 禁止寫入秘密）。注入時標題、內容與索引行路徑中的換行與控制字元換成空白 |
+| 狀態檔鎖的回收（補充） | 回收前以 `mkdir <鎖>.reclaim` 取得回收互斥，在互斥內重新判定是否遺留再移走，避免兩個等待者一方移走另一方剛取得的鎖；回收互斥超過 5 秒視為遺留。Linux 的 owner 紀錄另記程序啟動時間與 boot id，pid 存在但兩者之一不同時視為 pid 已被重用而回收；其他平台維持只看 pid |
+| submodule 的 ignore 設定 | `git status` 一律帶 `--ignore-submodules=none`，`.gitmodules` 的 `ignore=dirty\|all` 與 `diff.ignoreSubmodules` 不影響偵測 |
+| 哪些檔案算程式（第二次補充） | `.agent/` 底下的 `.md` 算程式（Antigravity 的 workspace rules／workflows，路徑未經官方查證，算成程式只會更嚴格）；直接位於 `requirements/` 目錄內的 `.txt` 算程式；skill 判斷不分大小寫，小寫 `skill.md` 所在目錄下的 `.md` 也算程式 |
+| 移除 `check-run --timeout` | 三個平台（Claude Code、Codex、Antigravity）執行指令時都有自己的逾時，到時會以 process group 終止工具呼叫；`check-run` 不另建 process group，指令和子孫會跟著結束。`--timeout` 是重做平台已有的功能，而跨平台列舉子孫程序（`/proc`、`ps`、可信度判定、PID 重用）的邊界情況修不完，因此移除。卡住的測試由平台逾時終止，`check-run` 不留下紀錄，`stop-check` 照常擋下要求重跑；在沒有逾時的終端機手動執行時要自行 Ctrl+C |
+| 每次執行都改寫的產出檔 | 「檢查結果的指紋時點」的例外：每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log）重跑也不會穩定。`check-run` 不記錄時列出前後 digest 不同的路徑（經過與 hook 輸出相同的跳脫），提示加進 `.gitignore` 或告知使用者 |
+| 狀態檔鎖的存活判斷（第三次補充） | Linux 上 owner pid 的 `/proc/<pid>/stat` 狀態為 `Z`／`X`（zombie）視為已結束；owner 紀錄加入 `/proc/self/ns/pid`，紀錄的 namespace 與目前不同（或目前讀不到）時 pid 無法對照，改依存在時間判定（超過 5 分鐘才回收）；回收互斥改為內含建立者 token，判定遺留後刪除前再核對 token；回收互斥的遺留門檻從 5 秒降到 2 秒，小於 hook 的等待上限 |
+| 輸出跳脫（補充） | 暫停理由（含 Antigravity 保留到下一次顯示的通知）與補救指令中加引號的參數，也跳脫換行、U+2028、U+2029 與 C1 控制字元 |
+| `review-mark --result` 的拒絕訊息 | `--prepare` 之後基準重建（HEAD 移動、條件 A 放行、新 session 重建）時，訊息說明基準已重建、要重新 `--prepare`，與從未執行 `--prepare` 區分 |
 
 ---
 

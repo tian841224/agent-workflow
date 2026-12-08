@@ -1,16 +1,16 @@
 # agent-workflow
 
-Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。整合任務規劃、Skills、驗收、獨立審查與記憶，讓 AI 依任務風險選擇流程，並以實際驗證結果完成交付。
+Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「可機械判定的交給程式、需要理解的交給 agent、需要決策的交給使用者」為分界線：規格由使用者確認，實作與判斷交給 agent，檢查與 review 是否完成由結束 hook 把關。
 
 安裝後，照常用自然語言提出需求，agent 會依情境載入指引並執行工作。
 
 ## 主要功能
 
-- **任務規劃**：開發前確認目標、範圍與驗收標準，依影響與風險安排流程。
-- **驗收與 Review**：實際執行驗收指令，依任務需要進行獨立審查。
-- **共用記憶**：保存使用者確認的決策與更正，後續任務可查詢相關脈絡。
-- **跨平台支援**：共用規則與 runtime，由 adapter 對接各平台設定。
-- **按需載入 Skills**：依情境讀取規劃、除錯、重構等指引。
+- **結束前把關**：改過程式時，要有通過的檢查紀錄與 review 紀錄，或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
+- **規格先確認**：非小修改先寫規格與具體例子，使用者確認後才動手，並寫進開發紀錄，換 session 也找得回原始需求。
+- **獨立 review**：凡涉及執行邏輯的修改都由唯讀 subagent review，碰到資安邊界時平行加派 security reviewer，第二輪起只審 delta 並沿 anchors 走完整流程。
+- **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
+- **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
 
 ## 安裝方式
 
@@ -25,39 +25,34 @@ npm run setup
 agent-workflow verify
 ```
 
-安裝時依提示選擇 Skills。若只使用 Codex，將最後兩步改成：
+安裝時依提示選擇選用的 Skills。若只使用 Codex，將最後兩步改成：
 
 ```powershell
 npm run setup -- --target-agent Codex
 agent-workflow verify --target-agent Codex
 ```
 
-安裝位置、更新與選用整合見 [安裝與維護](docs/installation.md)。
+Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准才會生效。安裝位置、更新與選用整合（ponytail、design-and-refine、hallmark）見 [安裝與維護](docs/installation.md)。
 
 ## Skills
 
-依用途分類；名稱可點開查看完整指引。必裝與選用項目以 [安裝清單](adapters/managed-manifest.json) 為準。
+名稱可點開查看完整指引。必裝與選用項目以 [安裝清單](adapters/managed-manifest.json) 為準。
 
 | Skill | 用途 |
 | --- | --- |
-| [architecture-review](.agents/skills/architecture-review/SKILL.md) | 檢查跨層耦合、模組責任失衡、契約不一致及遷移風險。 |
-| [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
-| [codebase-design](.agents/skills/codebase-design/SKILL.md) | 設計模組責任、介面與依賴邊界，避免功能散落或形成重複流程。 |
-| [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小問題範圍。 |
+| [workflow](.agents/skills/workflow/SKILL.md) | 修改程式、測試、設定或 agent 指令文件時的流程：規格確認、檢查紀錄、文件同步、review、結束回報與暫停。 |
+| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：原始需求、具體例子、假設與非目標，經使用者確認後寫進開發紀錄。 |
+| [architecture](.agents/skills/architecture/SKILL.md) | 實作前的設計檢查與 reviewer 的架構診斷：檔案放置、依賴方向、分層與避免多餘的包裝層。 |
+| [testing](.agents/skills/testing/SKILL.md) | 測試分層、要跑的檢查、一次性測試環境、mock 範圍與預期值來源，並依 TDD 先紅後綠。 |
+| [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小範圍，修好後補上能擋住它的測試。 |
 | [fix-convergence](.agents/skills/fix-convergence/SKILL.md) | 同一任務第二次修正前，判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁。 |
-| [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明，清楚描述問題、改變與驗證。 |
-| [implementation-spec](.agents/skills/implementation-spec/SKILL.md) | 為 managed 開發任務撰寫待確認規格，說清楚要做什麼、修改範圍與驗收方式。 |
-| [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，分類保存後續任務仍適用的結論。 |
+| [refactor-sweep](.agents/skills/refactor-sweep/SKILL.md) | 移除、合併、搬移或改名既有識別字時，追查引用與測試替身，確認文件和行為同步收斂。 |
+| [project-docs](.agents/skills/project-docs/SKILL.md) | 依路徑找出專案文件，依 6 種文件類型判斷何時建立與更新。 |
+| [project-bootstrap](.agents/skills/project-bootstrap/SKILL.md) | 分析專案架構與既有慣例，建立開發規範文件與一條指令可跑的測試。 |
+| [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，專案決策寫進 `docs/`，其餘寫進平台原生記憶。 |
+| [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |
+| [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
 | [localization-tw](.agents/skills/localization-tw/SKILL.md) | 處理翻譯或臺灣用語疑義，統一使用自然的臺灣繁體中文。 |
-| [operational-verification](.agents/skills/operational-verification/SKILL.md) | 安裝、同步、遷移或部署後，從目標環境讀回狀態並驗證實際入口。 |
-| [planning](.agents/skills/planning/SKILL.md) | 有多個可行方向、需求不足以定義完成條件，或計畫含不可逆操作時，釐清方向並質疑高風險假設。 |
-| [project-bootstrap](.agents/skills/project-bootstrap/SKILL.md) | 分析專案架構與既有慣例，並在沒有阻擋性決策時建立一致的開發規範。 |
-| [project-docs](.agents/skills/project-docs/SKILL.md) | 依模組責任與文件類型維護專案文件索引，讓文件反映目前程式與流程。 |
-| [refactor-sweep](.agents/skills/refactor-sweep/SKILL.md) | 移除、合併、搬移或改名既有識別字時，追查引用與測試替身，確認相關文件和行為同步收斂。 |
-| [root-cause](.agents/skills/root-cause/SKILL.md) | 修正 bug 或確認 review 問題後，追查成因並補上測試、文件或流程防線。 |
-| [tdd](.agents/skills/tdd/SKILL.md) | 依 red／green／refactor 循環推動行為修改，先用失敗案例明確定義需求。 |
-| [task-retrospective](.agents/skills/task-retrospective/SKILL.md) | review 失敗達兩輪或使用者要求時，回顧單次任務實際發生的流程、工具使用、耗時與重試。 |
-| [workflow](.agents/skills/workflow/SKILL.md) | 判斷任務是否需要 managed workflow，安排目標、範圍、驗收、執行與結案步驟。 |
 
 維護本 repo 時另有未納入安裝清單的 [writing-for-agents](.agents/skills/writing-for-agents/SKILL.md)，用於撰寫 agent 與 skill 指引。
 
@@ -65,19 +60,18 @@ agent-workflow verify --target-agent Codex
 
 ```mermaid
 flowchart TD
-    P["Claude Code · Codex · Antigravity"] --> A["平台 Adapters：hooks 與 agent 設定"]
-    A --> R["共用 Node.js runtime / CLI"]
-    S["Skills：依情境提供工作指引"] --> P
-    R --> T["任務計畫、驗收與結案"]
-    R --> K["文件、記憶與歷程"]
+    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context"]
+    H --> R["共用 Node.js runtime / CLI"]
+    S["AGENTS.md 與 Skills：依情境提供工作指引"] --> P
+    R --> W["工作樹狀態：基準、檢查、review、暫停紀錄"]
+    R --> M["專案文件 Lookup 與跨平台原生記憶"]
 ```
 
 | 目錄 | 職責 |
 | --- | --- |
-| `.agents/` | 共用規則、Skills 與 agent 指引 |
-| `adapters/` | 各平台的設定與安裝對接 |
-| `src/` | CLI、任務流程與安裝器 |
-| `schemas/`、`templates/` | 資料契約與任務樣板 |
+| `.agents/` | 共用規則與 Skills |
+| `adapters/` | 各平台的 hook templates 與安裝清單 |
+| `src/` | CLI、hooks、工作樹狀態與安裝器 |
 | `docs/` | 使用指南與架構文件 |
 
 詳細設計見 [架構說明](docs/architecture.md)。
@@ -93,6 +87,6 @@ flowchart TD
 | **v5：runtime 與組合式 Planner** | 把流程選擇與任務狀態從文字規則移向程式管理 | 建立 Python runtime／CLI，加入組合式 Planner、任務狀態、驗收證據和跨平台記憶；開始支援選擇性安裝 Skills，並逐步合併固定角色的職責。 |
 | **v6：以 Node.js／TypeScript 統一 runtime** | 讓 runtime 成為工作流程契約的執行者 | runtime 從 Python 移植到 Node.js／TypeScript；建立 task schema、policy、狀態轉換與安裝驗證。 |
 | **v7：以 runtime 證據完成驗收，降低流程成本** | 讓完成狀態可驗證，同時依任務風險安排必要流程 | 加入可執行驗收案例、證據與交付內容的關聯、下一步指引及結案 gate，並強化契約與狀態管理。後續將 Review、品質能力和文件讀取改為依情境選用，記憶依任務相關性提供；平行工作使用平台原生 subagent，主對話負責規劃、實作與驗證，只在適合時委派。 |
+| **v8：以分界線精簡流程** | 程式只把關能機械判定的事，判斷交給 agent 與獨立 reviewer，決策交給使用者 | 移除 task runtime、分類與 policy gate、證據機制與共用記憶庫；結束 hook 成為唯一的程式強制點，以工作樹基準檢查檢查紀錄、review 與文件格式，三個平台都註冊。Skills 從約 19 個整併為 13 個（規格、架構、測試各一），記憶改為各平台原生記憶並跨平台注入；runtime 不再有相依套件。 |
 
 [使用指南](docs/usage.md) · [架構說明](docs/architecture.md) · [完整版本歷史](docs/history.md)
-
