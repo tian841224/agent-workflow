@@ -11,7 +11,7 @@ const INTEGRATION_FLAGS = ["ponytail", "design-and-refine", "hallmark"];
 const INSTALL_OPTIONS = ["target-agent", "agent", "state-root", "skills", "integration", "ponytail", "design-and-refine", "hallmark", "non-interactive", "dry-run", "claude-target", "codex-target", "antigravity-target"];
 export const commandOptions: Record<string, string[]> = {
   install: INSTALL_OPTIONS, repair: INSTALL_OPTIONS, verify: INSTALL_OPTIONS, uninstall: INSTALL_OPTIONS,
-  "final-check": ["cwd", "command", "reason", "state-root"],
+  "final-check": ["cwd", "command", "state-root"],
   "review-mark": ["cwd", "prepare", "spec", "result", "role", "summary", "security-boundary", "skip-reason", "state-root"],
   pause: ["cwd", "reason", "state-root"],
   "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run", "state-root"],

@@ -2,15 +2,15 @@
 // from --cwd and computes fingerprints itself; no fingerprint is ever taken from input.
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { flag, now, option, output, readText, runShell, stateRoot } from "./core.js";
+import { flag, now, option, output, readText, runShell, stateRoot, type OptionValue } from "./core.js";
 import { BriefContext, RoleRun, ScopeFile, buildRoleRun, readChecklist } from "./review-brief.js";
-import { FinalSource, TestPlan, buildPlan, configNote, detectFinal, loadConfig } from "./test-plan.js";
+import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
   Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, reviewsOf, riskChecklistPath, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
-type Options = Map<string, string | boolean | string[]>;
+type Options = Map<string, OptionValue>;
 
 function context(values: Options): { root: string; cwd: string; repo: string | undefined } {
   // git reports the worktree root as a real path, so cwd has to be one too (symlinks, Windows 8.3 short names);
@@ -40,69 +40,40 @@ function rewritten(before: Change[], after: Change[]): string[] {
   return [...new Set([...then.keys(), ...current.keys()])].filter((path) => then.get(path) !== current.get(path)).sort();
 }
 
-const SOURCE_LABEL: Record<FinalSource, string> = {
-  config: "專案的 .agent-workflow.json 宣告的 final",
-  Makefile: "偵測到 Makefile 的 check 目標",
-  "package.json": "偵測到 package.json 的 test 腳本",
-  "go.mod": "偵測到 go.mod",
-  agent: "agent 提出的指令"
-};
-
-// The last check before the work is handed back, decided by the system rather than the agent: the project's declared final,
-// or the command detected from the project's own files, or, when there is none, the one the agent proposes with a reason
-// (see test-plan.ts), runs through the platform shell from the repository root, once the review has passed. The config
-// and the plan are settled first, so a project without a usable command is told so before any review is asked for. The
-// whole plan is printed before the first command: the commands come from a file in the repository (or from the agent), and
-// the person watching sees what is about to run with their rights. One short lock reads the evaluation, confirms the review
-// has passed and builds the plan; the code and document fingerprints are taken again after the run: a result is recorded only
-// when both agree, because a run that rewrote the code (a formatter, a generator) or a reviewed document checked something
-// other than what is left behind. A refused result names the rewritten paths, since a file every run rewrites keeps it from
-// ever counting.
+// The last check before the work is handed back. The agent names the commands, the project's full check with its integration
+// tests (choosing them takes reading the project, see test-plan.ts); the system runs them itself, through the platform shell
+// from the repository root, once the review has passed, and records the result against the code, so a pass is evidence it
+// produced rather than the agent's word. The commands are settled first, so a call without one is told so before any review
+// is asked for. The whole plan is printed before the first command, so the person watching sees what is about to run with
+// their rights. One short lock reads the evaluation, confirms the review has passed and takes the change list; the code and
+// document fingerprints are taken again after the run: a result is recorded only when both agree, because a run that
+// rewrote the code (a formatter, a generator) or a reviewed document checked something other than what is left behind. A
+// refused result names the rewritten paths, since a file every run rewrites keeps it from ever counting.
 export function finalCheck(values: Options): number {
   const { root, cwd, repo } = context(values);
   if (!repo) return refuse(`final-check: ${cwd} is not inside a git work tree`);
-  const loaded = loadConfig(repo);
-  if ("error" in loaded) return refuse(`final-check: ${loaded.error}`);
-  const { config } = loaded;
-  const detected = detectFinal(repo, config);
-  const proposed = values.has("command") || values.has("reason");
-  let source: FinalSource;
-  let declared: string[];
-  let reason: string | undefined;
-  if (proposed) {
-    const command = option(values, "command").trim();
-    reason = option(values, "reason").trim();
-    if (!command || !reason) return refuseUsage("final-check: --command 和 --reason 要一起給，而且都不能是空的（指令與提出這個指令的理由）", USAGE_FINAL);
-    if (detected) return refuseUsage(`final-check: 已經找到要執行的指令（${SOURCE_LABEL[detected.source]}：${detected.commands.map(displayText).join("、")}），不接受 --command；要換成別的指令，在 .agent-workflow.json 宣告 final`, "agent-workflow final-check");
-    source = "agent";
-    declared = [command];
-  } else if (detected) {
-    source = detected.source;
-    declared = detected.commands;
-  } else return refuseUsage(`final-check: ${configNote(repo) ?? "找不到要執行的指令"}`, USAGE_FINAL);
+  const given = values.get("command");
+  const declared = (Array.isArray(given) ? given : [given]).map((command) => (typeof command === "string" ? command.trim() : ""));
+  if (given === undefined || declared.some((command) => !command)) return refuseUsage("final-check: 用 --command 給要執行的指令，每個都不能是空的；給專案完整的檢查（CI 或專案文件寫的那一組），包含整合測試，多個指令就重複 --command，依序執行", USAGE_FINAL);
   const reviewMissing = (missing: string[]): string => `final-check: review 還沒有全部通過，缺少：${missing.join("、")}。final-check 只在 review 通過後執行；${remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>")} 取得 brief 並完成 review 後再執行（修正後要先做 delta review）`;
   // The baseline has to exist before the commands run, or their own effects would become the baseline.
-  const start = withWorktreeState(root, repo, (state): { refused: string } | { plan: TestPlan; before: Change[] } => {
+  const start = withWorktreeState(root, repo, (state): { refused: string } | { ciFiles: string[]; before: Change[] } => {
     const evaluation = evaluate(root, repo, state);
     if (evaluation.missingReviewRoles.length) return { refused: reviewMissing(evaluation.missingReviewRoles) };
-    return { plan: buildPlan(evaluation.code.map((change) => ({ path: change.path, status: change.status })), declared), before: [...evaluation.code, ...evaluation.docs] };
+    return { ciFiles: ciOnlyFiles(evaluation.code.map((change) => change.path)), before: [...evaluation.code, ...evaluation.docs] };
   });
   if ("refused" in start) return refuse(start.refused);
-  const { plan, before } = start;
+  const { ciFiles, before } = start;
   const commands: { command: string; exit_code: number }[] = [];
   const errors: string[] = [];
-  const envNames = Object.keys(config.env ?? {});
   process.stderr.write([
-    `final-check 計畫：在 ${displayText(repo)} 依序執行 ${plan.commands.length} 個指令（來源：${SOURCE_LABEL[source]}）`,
-    ...(reason === undefined ? [] : [`  這是 agent 提出的指令，理由：${displayText(reason)}`]),
-    ...plan.commands.map((command, index) => `  [${index + 1}/${plan.commands.length}] ${displayText(command)}`),
-    ...plan.skipped.map((entry) => `  略過：${displayText(entry.command)}（${displayText(entry.reason)}）`),
-    ...(envNames.length ? [`  附加環境變數：${envNames.map(displayText).join("、")}`] : []),
+    `final-check 計畫：在 ${displayText(repo)} 依序執行 ${declared.length} 個指令`,
+    ...declared.map((command, index) => `  [${index + 1}/${declared.length}] ${displayText(command)}`),
     ""
   ].join("\n"));
-  for (const [index, command] of plan.commands.entries()) {
-    process.stderr.write(`final-check [${index + 1}/${plan.commands.length}] ${displayText(command)}\n`);
-    const result = runShell(command, repo, { root, inherit: true, ...(config.env ? { env: config.env } : {}) });
+  for (const [index, command] of declared.entries()) {
+    process.stderr.write(`final-check [${index + 1}/${declared.length}] ${displayText(command)}\n`);
+    const result = runShell(command, repo, { root, inherit: true });
     const exitCode = result.status ?? 1;
     commands.push({ command, exit_code: exitCode });
     if (result.error) errors.push(result.error.message);
@@ -114,17 +85,12 @@ export function finalCheck(values: Options): number {
     const fingerprint = evaluation.checkFingerprint;
     const changed = rewritten(before, [...evaluation.code, ...evaluation.docs]);
     if (changed.length) return { fingerprint, stable: false, changed };
-    state.final_check = { fingerprint, passed, source, ...(reason === undefined ? {} : { reason }), commands, ci_only_files: plan.ci_only_files, at: now() };
+    state.final_check = { fingerprint, passed, commands, ci_only_files: ciFiles, at: now() };
     return { fingerprint, stable: true, changed };
   });
   const listed = `${recorded.changed.slice(0, LIST_LIMIT).map(displayText).join(", ")}${recorded.changed.length > LIST_LIMIT ? ` and ${recorded.changed.length - LIST_LIMIT} more` : ""}`;
   if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（改寫文件會讓已通過的 review 失效）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
-  output({
-    valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, source, commands, ci_only_files: plan.ci_only_files,
-    ...(plan.skipped.length ? { skipped: plan.skipped } : {}),
-    ...(reason === undefined ? {} : { proposed_by: "agent", reason, report: "這是 agent 提出的指令與理由，結束回報要寫明" }),
-    ...(plan.note ? { note: plan.note } : {}), ...(errors.length ? { errors } : {})
-  });
+  output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}) });
   if (passed && recorded.stable) return 0;
   return commands.find((entry) => entry.exit_code !== 0)?.exit_code || 1;
 }
@@ -225,13 +191,11 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     state.prepared.roles = { ...old, [role]: run };
     return run;
   });
-  const finalCheckNote = configNote(repo);
   output({
     valid: true,
     round: first.round,
     scope: first.scope,
     base_commit: first.base_commit,
-    ...(finalCheckNote ? { final_check_note: finalCheckNote } : {}),
     briefs: [{ role, text: kept.text }]
   });
   return 0;

@@ -22,7 +22,7 @@
  |                 code reviewer 判斷涉及資安邊界：結束前再一次 security review
  |
  +-- 最後的檢查 -- review 全部通過後 agent-workflow final-check，只跑一次
- |                 指令依 .agent-workflow.json 的 final，或 Makefile／package.json／go.mod 偵測
+ |                 agent 用 --command 給專案完整的檢查（含整合測試），系統執行並記錄
  |                 失敗：修正後先審這次修正（delta review），再重跑 final-check
  |
  +-- 結束回報 ---- 改了什麼、檢查與結果、review 結果、驗證缺口、暫停原因
@@ -34,13 +34,13 @@
 
 ## 最後的檢查怎麼決定
 
-最後要跑什麼不由 agent 挑，由系統決定，第一個命中的就用：repo 根目錄 `.agent-workflow.json` 的 `final`（選填，提交進 repo，例如 `{"final": ["npm run lint", "npm test"]}`）、`Makefile` 的 `check` 目標（`make check`）、`package.json` 的 `test` 腳本（`npm test`）、`go.mod`（`go test ./...`）。都沒有時，agent 用 `final-check --command "<指令>" --reason "<理由>"` 提出，結束回報會標明這是 agent 提出的指令。偵測到的指令可能比只跑受影響的部分慢，只有 `go.mod` 的專案不會跑 build tag 的整合測試，需要時用設定檔的 `final` 覆蓋，`final` 可以用 `{changed_files}`、`{changed_dirs}` 只指向這次改到的程式檔或目錄。細節見 [testing](../.agents/skills/testing/SKILL.md)。CI 設定會列在結束回報裡，說明沒有在 CI 實跑。
+要跑哪些指令由 agent 判斷：它讀專案的 CI 設定、README、`Makefile` 或 `package.json`，用 `final-check --command "<指令>"` 給出專案完整的檢查，包含整合測試，多個指令就重複 `--command`。系統負責實際執行、判定結果並連同程式碼指紋記錄，所以「檢查通過」是系統產生的證據，不是 agent 的自我回報；結束回報會列出跑了哪些指令。專案不需要任何框架專屬的設定檔。細節見 [testing](../.agents/skills/testing/SKILL.md)。CI 設定會列在結束回報裡，說明沒有在 CI 實跑。
 
 ## 結束 hook 會檢查什麼
 
 agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改了文件或沒有改東西時直接放行；改過程式（含 `AGENTS.md`、`SKILL.md` 這類 agent 指令文件）時，要符合下列其一：
 
-- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 會執行 repo 內 `.agent-workflow.json` 宣告或從 `Makefile`、`package.json` 偵測到的指令，clone 他人的 repo 時要先看過這些再執行）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
+- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
 - **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。暫停只對下一次結束有效，理由會寫在結束回報裡。
 
 都不符合時，hook 擋下 agent 並列出缺少的項目與補救指令，agent 會接著補完。同一組缺少項目連續擋下 8 次後放行一次，結束回報會說明還缺什麼。

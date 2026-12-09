@@ -13,9 +13,9 @@ import { isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
 export type Snapshot = { head_sha: string; file_digests: Digests };
-// The latest final-check: the code fingerprint it ran against, where the commands came from (see test-plan.ts) and the
-// commands it ran, in order, up to the first failure. reason is the agent's own, kept when the commands are its proposal.
-export type FinalCheckRecord = { fingerprint: string; passed: boolean; source: string; reason?: string; commands: { command: string; exit_code: number }[]; ci_only_files: string[]; at: string };
+// The latest final-check: the code fingerprint it ran against, the commands it ran (the agent's, in the order given) up to
+// the first failure, and the changed CI files it could not exercise.
+export type FinalCheckRecord = { fingerprint: string; passed: boolean; commands: { command: string; exit_code: number }[]; ci_only_files: string[]; at: string };
 // Only a "pass" review satisfies condition A; a "fail" review is kept as the next round's delta base.
 export type ReviewResult = "pass" | "fail";
 export type ReviewRole = "code" | "security";
@@ -351,8 +351,8 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
         item: "check",
         detail: failed ? `final-check 失敗（exit ${last?.exit_code ?? 1}）：${displayText(last?.command ?? "")}` : !record ? "目前的程式碼沒有 final-check 紀錄" : "目前的程式碼沒有通過的 final-check 紀錄（程式在上次檢查後又改過）",
         remedy: failed
-          ? `程式沒改（例如失敗來自環境或網路）：直接重跑 ${remedyCommand(root, "final-check", "")}；改了程式：先做只審修正的 delta review（${remedyCommand(root, "review-mark", "--prepare")}，派 reviewer 後記錄結果），review 全部通過後再重跑 ${remedyCommand(root, "final-check", "")}`
-          : `review 通過後執行 ${remedyCommand(root, "final-check", "")}`
+          ? `程式沒改（例如失敗來自環境或網路）：直接重跑 ${remedyCommand(root, "final-check", '--command "<同一組指令>"')}；改了程式：先做只審修正的 delta review（${remedyCommand(root, "review-mark", "--prepare")}，派 reviewer 後記錄結果），review 全部通過後再重跑 ${remedyCommand(root, "final-check", '--command "<同一組指令>"')}`
+          : `review 通過後執行 ${remedyCommand(root, "final-check", '--command "<專案完整檢查的指令>"')}`
       });
     }
   }

@@ -8,7 +8,7 @@ reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修�
 
 ## 每一輪
 
-1. 準備：`agent-workflow review-mark --prepare --spec "<需求與規格>"`。`--spec` 的內容是使用者的原始需求原文與確認過的規格（從對話複製，不轉述）；內容長時存成檔案、`--spec` 給檔案路徑（不是存在的檔案時，整個值就是規格文字）。同一個基準下第一次 `--prepare` 必須帶 `--spec`，之後沿用，需求或規格有變動時帶新的；系統不驗證它是不是使用者的原文，抄錄要完整。`--prepare` 不寫 review 紀錄，輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`base_commit`、`briefs`（每份的 `role` 與全文），專案找不到最後檢查的指令時另有 `final_check_note`。
+1. 準備：`agent-workflow review-mark --prepare --spec "<需求與規格>"`。`--spec` 的內容是使用者的原始需求原文與確認過的規格（從對話複製，不轉述）；內容長時存成檔案、`--spec` 給檔案路徑（不是存在的檔案時，整個值就是規格文字）。同一個基準下第一次 `--prepare` 必須帶 `--spec`，之後沿用，需求或規格有變動時帶新的；系統不驗證它是不是使用者的原文，抄錄要完整。`--prepare` 不寫 review 紀錄，輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`base_commit`、`briefs`（每份的 `role` 與全文）。
 2. 派 reviewer：
    - **Claude Code**：以 `code-reviewer` agent 類型派 subagent，`prompt` 隨便寫（hook 會換成 brief）。hook 強制前景執行，主 agent 在原地等結果；等待期間不結束回合，結束回合會觸發結束檢查，而 review 紀錄要等 reviewer 回報後才寫得出來。
    - **Codex、Antigravity**：把 `briefs` 的 `text` 原封不動貼給 reviewer（Codex 用 `code-reviewer` 類型，Antigravity 用一般 subagent 並要求只讀）。

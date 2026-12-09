@@ -102,20 +102,16 @@ test("--spec takes the text itself when it is not an existing file, and a file's
   assert.match(blank.json.errors[0], /--spec/);
 });
 
-test("prepare prints only valid, round, scope, base_commit and the briefs, plus final_check_note when no final can be found", (t) => {
+test("prepare prints only valid, round, scope, base_commit and the briefs", (t) => {
   const box = fixture(t);
   editForReview(box);
   const prepared = box.prepare();
   assert.equal(prepared.status, 0, prepared.stderr);
-  assert.deepEqual(Object.keys(prepared.json).sort(), ["base_commit", "briefs", "final_check_note", "round", "scope", "valid"]);
+  assert.deepEqual(Object.keys(prepared.json).sort(), ["base_commit", "briefs", "round", "scope", "valid"]);
   assert.equal(prepared.json.round, 1);
   assert.equal(prepared.json.scope, "full");
   assert.match(prepared.json.base_commit, /^[0-9a-f]{40}$/);
   assert.deepEqual(prepared.json.briefs.map((brief) => Object.keys(brief).sort()), [["role", "text"]]);
-  assert.match(prepared.json.final_check_note, /--command/);
-  box.write("package.json", JSON.stringify({ scripts: { test: "node --test" } }));
-  const detected = box.prepare();
-  assert.deepEqual(Object.keys(detected.json).sort(), ["base_commit", "briefs", "round", "scope", "valid"]);
 });
 
 test("a code brief holds the spec verbatim, the changed files with their copies, the read instruction, the checklist, the levels and a findings-only report format", (t) => {

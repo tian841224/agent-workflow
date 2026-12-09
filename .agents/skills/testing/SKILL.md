@@ -40,33 +40,20 @@ description: "新增或修改程式行為、撰寫或執行測試時使用；決
 
 ## 最後的檢查（final-check）
 
-最後要跑哪些檢查由系統決定，agent 不自己挑指令：
+review 全部通過後跑一次。要跑哪些指令由你決定，系統負責執行並記錄結果：
 
 ```bash
-agent-workflow final-check [--cwd <目錄>]
+agent-workflow final-check --command "<指令>" [--command "<指令>" ...] [--cwd <目錄>]
 ```
 
-- 找不到指令、或 `.agent-workflow.json` 格式錯誤時直接拒絕；review 還沒通過時拒絕並列出缺少的角色。
-- **信任邊界**：`final-check` 以你的權限執行 repo 內 `.agent-workflow.json` 宣告的指令，或偵測到的 `make check`、`npm test`、`go test ./...`。clone 他人的 repo 時，先看過這份設定與 `Makefile`、`package.json` 的對應指令再執行。執行前會先印出完整計畫；`env` 不接受會改變載入程式或設定的變數（`PATH`、`NODE_OPTIONS`、`GIT_*` 等，CLI 拒絕時會列出），這讓計畫看得見，不是沙箱。
-- 從 repo 根目錄依序執行計畫的指令，任一失敗即停止；結果連同程式碼指紋記錄下來，結束時要求它在目前的程式碼下通過。
+- **選指令**：用專案自己的完整檢查，也就是 CI 或專案文件（README、`AGENTS.md`、`Makefile`、`package.json` 的 scripts）寫的那一組，包含整合測試與 lint。優先跑整套：Go 的測試快取這類語言工具只會重跑受影響的套件。只跑一部分時，在結束回報寫明範圍與理由；選範圍要包含呼叫改動程式碼的上游套件，有整合測試的 build tag 或標記就要帶上。
+- 沒有 `--command`、或任何一個是空的時直接拒絕；review 還沒通過時拒絕並列出缺少的角色。
+- 從 repo 根目錄依序執行，任一失敗即停止；結果連同程式碼指紋記錄下來，結束時要求它在目前的程式碼下通過。結束回報列出實際跑的指令。
 - 執行前後的程式與文件指紋不同（例如 formatter 改寫了檔案）時這次結果不算數，輸出會列出被改寫的檔案，再跑一次。每次執行都會改寫的產出檔（coverage、junit 報告、log）要加進 `.gitignore`，或告知使用者。
 - 卡住的測試由平台的指令逾時終止，`final-check` 不會留下紀錄，結束時仍會要求重跑。
+- 指令以你的權限執行，執行前會先印出完整計畫；clone 他人的 repo 時，先看過要跑的 `Makefile` 目標或腳本內容。
 
-### 指令從哪裡來
-
-第一個命中的就用：
-
-1. repo 根目錄 `.agent-workflow.json` 的 `final`（選填，提交進 repo），覆蓋偵測。
-2. `Makefile` 有 `check` 目標：`make check`。
-3. `package.json` 有 `test` 腳本：`npm test`（`npm init` 產生的佔位腳本不算）。
-4. 有 `go.mod`：`go test ./...`。
-5. 都沒有：agent 提出，`agent-workflow final-check --command "<指令>" --reason "<理由>"`。輸出與紀錄標明這是 agent 提出的指令與理由，結束回報要寫明。前四項任何一項命中時不接受 `--command`；要換指令，在 `.agent-workflow.json` 宣告 `final`。
-
-設定檔只有兩個欄位：`final`（字串或字串陣列，依序執行；可寫 `{changed_files}`、`{changed_dirs}`，系統代入本次新增或修改的程式檔或其目錄，代入後為空時略過該指令並在輸出的 `skipped` 註明）與 `env`（執行時加上的環境變數）。
-
-「只跑受影響的部分」交給語言工具（Go 的測試快取、`vitest related`、`eslint {changed_files}` 這類），`final-check` 不自己推算。偵測到的指令可能比只跑受影響的部分慢；只有 `go.mod` 的專案不會跑 build tag 的整合測試。需要時在 `final` 寫專案提交前的完整檢查，例如 `{"final": ["npm run lint", "go test -tags integration ./..."]}`。
-
-輸出的 `ci_only_files` 列出只在 CI 執行的設定（例如 `.github/workflows/`、`.gitlab-ci.yml`），結束回報寫「沒有在 CI 實跑」。計畫是空的（指令都被略過）時，記錄為通過並註明沒有需要執行的測試。
+輸出的 `ci_only_files` 列出只在 CI 執行的設定（例如 `.github/workflows/`、`.gitlab-ci.yml`），結束回報寫「沒有在 CI 實跑」。
 
 ## 測試環境
 

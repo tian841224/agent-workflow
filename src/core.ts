@@ -253,16 +253,18 @@ export function frontmatterBody(content: string): string {
   return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 }
 
+export type OptionValue = string | boolean | (string | boolean)[];
+
 // A repeated flag is collected into an array instead of overwriting, so `option` can refuse the
-// repetition rather than silently keep only the last value.
-export function parseArgs(argv: string[]): { positionals: string[]; values: Map<string, string | boolean | string[]> } {
+// repetition rather than silently keep only the last value. A bare flag stays `true` inside the array, so a repeated
+// option that takes text can tell a missing value from the text "true".
+export function parseArgs(argv: string[]): { positionals: string[]; values: Map<string, OptionValue> } {
   const positionals: string[] = [];
-  const values = new Map<string, string | boolean | string[]>();
+  const values = new Map<string, OptionValue>();
   const add = (key: string, value: string | boolean): void => {
     const existing = values.get(key);
     if (existing === undefined) values.set(key, value);
-    else if (Array.isArray(existing)) values.set(key, [...existing, String(value)]);
-    else values.set(key, [String(existing), String(value)]);
+    else values.set(key, [...(Array.isArray(existing) ? existing : [existing]), value]);
   };
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index];
@@ -270,13 +272,17 @@ export function parseArgs(argv: string[]): { positionals: string[]; values: Map<
       positionals.push(item);
       continue;
     }
-    const [key, inline] = item.slice(2).split("=", 2);
-    if (inline !== undefined) {
-      add(key, inline);
+    // Only the first "=" separates the name: a value such as `--command=go test -run=X ./...` keeps the rest whole.
+    const body = item.slice(2);
+    const equals = body.indexOf("=");
+    if (equals !== -1) {
+      add(body.slice(0, equals), body.slice(equals + 1));
       continue;
     }
+    const key = body;
+    // An empty argument ("") is a value, so `--summary ""` is an empty summary rather than a bare flag.
     const next = argv[index + 1];
-    if (!next || next.startsWith("--")) {
+    if (next === undefined || next.startsWith("--")) {
       add(key, true);
     } else {
       add(key, next);
@@ -287,13 +293,13 @@ export function parseArgs(argv: string[]): { positionals: string[]; values: Map<
 }
 
 // A single-value option refuses to guess which repetition was meant, rather than picking one.
-export function option(values: Map<string, string | boolean | string[]>, name: string, fallback = ""): string {
+export function option(values: Map<string, OptionValue>, name: string, fallback = ""): string {
   const value = values.get(name);
   if (Array.isArray(value)) throw new Error(`duplicate option --${name} (given ${value.length} times); --${name} takes a single value`);
   return typeof value === "string" ? value : fallback;
 }
 
-export function flag(values: Map<string, string | boolean | string[]>, name: string): boolean {
+export function flag(values: Map<string, OptionValue>, name: string): boolean {
   return values.get(name) === true;
 }
 

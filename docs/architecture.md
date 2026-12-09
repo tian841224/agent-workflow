@@ -22,7 +22,7 @@ covers:
 | hook 指令 | `src/hook-entry.ts` 的 `HOOK_COMMANDS` |
 | 工作樹狀態、檔案分類、指紋與放行條件 | `src/worktree-state.ts` |
 | 專案文件的類型、必要區塊與 Lookup | `src/doc-index.ts` |
-| 專案設定檔 `.agent-workflow.json`、最後檢查指令的偵測與計畫 | `src/test-plan.ts` |
+| 最後檢查的 CI 設定檔清單 | `src/test-plan.ts` |
 | 技能 catalog、必裝與退役清單 | `adapters/managed-manifest.json` |
 | 各平台 hook 註冊 | `adapters/<platform>/` 的 templates |
 | 給 agent 讀的流程 | `.agents/skills/` 與 `AGENTS.md` |
@@ -37,8 +37,8 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 以「可機械判定的交給程式、需要理解的交給 agent、需要決策的交給使用者」為分界線：
 
-- **程式**只做能機械判定的事：決定最後檢查的指令與時機（專案設定，或偵測專案自己的 `make check`、`npm test`、`go test ./...`；review 通過後才執行）並記錄結果與程式碼指紋、review 與暫停紀錄，並在結束時以這些紀錄決定放行。結束 hook（`stop-check`）是唯一的程式強制點。
-- **agent** 判斷規格要寫多深、開發中跑哪些測試、改哪些文件、碰到哪些風險；判斷類規則寫成原則，由獨立 reviewer 檢查結果。
+- **程式**只做能機械判定的事：決定最後檢查的時機（review 通過後才執行），親自執行 agent 給的檢查指令並記錄結果與程式碼指紋、review 與暫停紀錄，並在結束時以這些紀錄決定放行。結束 hook（`stop-check`）是唯一的程式強制點。
+- **agent** 判斷規格要寫多深、開發中與最後要跑哪些測試、改哪些文件、碰到哪些風險；判斷類規則寫成原則，由獨立 reviewer 檢查結果。
 - **使用者**確認規格與具體例子、授權 Git 操作、在結束回報中看到驗證缺口與暫停理由。
 
 在不降低輸出品質、正確性、必要安全邊界與可驗證性的前提下，選擇 token 與執行時間最少的完整路徑；沒有改變決策或增加證據的步驟不執行。
@@ -75,7 +75,7 @@ Node.js 20 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 ## Hook trust boundary
 
-`final-check` 會執行 repo 內 `.agent-workflow.json` 宣告的指令，沒有宣告時執行偵測到的 `make check`、`npm test` 或 `go test ./...`，都沒有時執行 agent 以 `--command` 提出的指令（輸出與紀錄標明這是 agent 提出的指令與理由），以使用者的權限執行；clone 他人的 repo 時要先看過這份設定與 `Makefile`、`package.json` 再執行 `final-check`。runtime 在執行前先印出完整計畫（每個指令與附加的環境變數名稱），並拒絕 `env` 設定 `PATH`、`PATHEXT`、`COMSPEC`、`NODE_OPTIONS`、`NODE_PATH`、`BASH_ENV`、`ENV`、`GOFLAGS`、`GOROOT`、`GOTOOLCHAIN`、`PYTHONPATH`、`RUBYOPT`、`PERL5OPT`、`JAVA_TOOL_OPTIONS`、`LD_*`、`DYLD_*`、`GIT_*`；這讓計畫看得見，不是沙箱。
+`final-check` 執行 agent 以 `--command` 給的指令，以使用者的權限執行；要跑哪些指令需要讀懂專案（CI 設定、README、`Makefile`），所以交給 agent 判斷，不由 runtime 依建置工具偵測，也不讀框架專屬的設定檔。runtime 負責實際執行、判定結果並綁定程式碼指紋；犧牲的是範圍由 agent 決定，選得太窄時要靠結束回報列出的指令與 PR 的 CI 發現。執行前先印出完整計畫，這讓計畫看得見，不是沙箱。
 
 `stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊。相對基準改過程式時，要符合「開發完畢」（`pass` 的 review 紀錄，且 code reviewer 判斷涉及資安邊界時另有 `security` 的 `pass`，或純非邏輯變更的略過理由；review 通過後以目前程式通過的 `final-check`）或「暫停」才放行；擋下時列出缺少的項目與可直接執行的補救指令。同一組缺少項目連續擋下 8 次後放行一次並列出仍缺的項目，避免 agent 卡死；Antigravity 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查；hook 自身出錯時放行並說明原因。
 

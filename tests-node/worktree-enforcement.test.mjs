@@ -46,8 +46,7 @@ for (const [name, content] of Object.entries(writes)) {
 process.exit(Number(process.env.CHECK_EXIT || 0));
 `;
 
-// config: the .agent-workflow.json committed with the fixture; null commits none.
-function sandbox(t, { config = { final: ["node check.js"] } } = {}) {
+function sandbox(t) {
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-v8-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
@@ -70,7 +69,6 @@ function sandbox(t, { config = { final: ["node check.js"] } } = {}) {
   write(".agents/skills/demo/SKILL.md", "---\nname: demo\n---\n# Demo\n");
   write(".agents/skills/demo/references/guide.md", "# Guide\n");
   write("check.js", CHECK_SCRIPT);
-  if (config) write(".agent-workflow.json", JSON.stringify(config));
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
   const hook = (command, payload = {}, platform = "Claude") => {
@@ -91,8 +89,8 @@ function sandbox(t, { config = { final: ["node check.js"] } } = {}) {
     start: (payload = {}) => hook("session-start", { hook_event_name: "SessionStart", source: "startup", ...payload }),
     stop: (payload = {}, platform = "Claude") => hook("stop-check", { hook_event_name: "Stop", ...payload }, platform),
     // The final check is refused until the review passes, so a test reviews before it calls these.
-    pass: (args = []) => cli(["final-check", ...args]),
-    fail: () => cli(["final-check"], { env: { CHECK_EXIT: "3" } }),
+    pass: (args = []) => cli(["final-check", "--command", "node check.js", ...args]),
+    fail: () => cli(["final-check", "--command", "node check.js"], { env: { CHECK_EXIT: "3" } }),
     specFile,
     // The files the brief lists: path (as shown, with control characters escaped), class, status, and the copy paths.
     filesOf: (prepared) => prepared.json.briefs[0].text.split("\n").flatMap((line) => { const found = /^- (.+?)（(\w+)，(\w+)）base: (.*?)(?:；since: (.*))?$/.exec(line); return found ? [{ path: found[1], class: found[2], status: found[3], base: found[4], since: found[5] }] : []; }),
@@ -195,36 +193,46 @@ test("a failed final-check blocks the stop and asks for a delta review of the fi
   assert.equal(blocked(box.stop()), false);
 });
 
-test("final-check stops at the first failing command and records the commands that ran", (t) => {
-  const box = sandbox(t, { config: { final: ["node check.js", "node -e \"process.exit(4)\"", "node check.js"] } });
+test("final-check runs every --command in the order given, stops at the first failing one and records the commands that ran", (t) => {
+  const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.review();
-  const result = box.pass();
+  const result = box.cli(["final-check", "--command", "node check.js", "--command", "node -e \"process.exit(4)\"", "--command", "node check.js"]);
   assert.equal(result.status, 4);
   assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }, { command: "node -e \"process.exit(4)\"", exit_code: 4 }]);
+  assert.deepEqual(JSON.parse(readFileSync(box.stateFile(), "utf8")).final_check.commands, result.json.commands);
 });
-
-test("final-check applies the configured env and runs from the repository root whatever --cwd is", (t) => {
-  const box = sandbox(t, { config: { final: ["node check.js"], env: { CHECK_EXIT: "5" } } });
+test("--command=<指令> keeps every = after the first, so the command that runs and is recorded is the one given", (t) => {
+  const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.review();
-  assert.equal(box.pass().status, 5, "the configured env reaches the command");
+  const result = box.cli(["final-check", "--command=node check.js --flag=1 --mode=a=b"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.json.commands, [{ command: "node check.js --flag=1 --mode=a=b", exit_code: 0 }]);
+});
+
+test("final-check runs the commands from the repository root whatever --cwd is, with the caller's environment", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.review();
+  const exit5 = { env: { CHECK_EXIT: "5" } };
+  assert.equal(box.cli(["final-check", "--command", "node check.js"], exit5).status, 5, "the caller's environment reaches the command");
   const link = join(box.base, "repo-link");
   symlinkSync(box.repo, link, process.platform === "win32" ? "junction" : "dir");
-  assert.equal(box.cli(["final-check", "--cwd", link]).status, 5, "a symlinked --cwd still finds the repository");
-  const nested = box.cli(["final-check"], { cwd: join(box.repo, "src") });
+  assert.equal(box.cli(["final-check", "--cwd", link, "--command", "node check.js"], exit5).status, 5, "a symlinked --cwd still finds the repository");
+  const nested = box.cli(["final-check", "--command", "node check.js"], { cwd: join(box.repo, "src"), ...exit5 });
   assert.equal(nested.status, 5, "check.js sits in the root, so the command ran there");
   assert.deepEqual(nested.json.commands.map((entry) => entry.exit_code), [5]);
 });
-
 test("final-check prints each command in the plan and again as it runs with the same escaping", (t) => {
-  const box = sandbox(t, { config: { final: ["node check.js # \u001b[31mred\u001b[0m"] } });
+  const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   assert.equal(box.review().status, 0);
-  const result = box.pass();
+  const result = box.cli(["final-check", "--command", "node check.js # \u001b[31mred\u001b[0m"]);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(!result.stderr.includes("\u001b"), "no raw escape character reaches the terminal");
   const shown = result.stderr.split("\n").filter((line) => line.includes("red"));
@@ -232,17 +240,19 @@ test("final-check prints each command in the plan and again as it runs with the 
   assert.equal(shown[0].replace(/^\s*\[1\/1\] /, ""), shown[1].replace(/^final-check \[1\/1\] /, ""));
 });
 
-test("final-check -h shows its usage and --timeout is not accepted", (t) => {
+test("final-check -h shows its usage, and --timeout and the retired --reason are not accepted", (t) => {
   const box = sandbox(t);
   box.start();
   const help = box.cli(["final-check", "-h"]);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /^Usage: agent-workflow final-check/);
-  const refused = box.cli(["final-check", "--timeout", "5"]);
-  assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /Unknown option\(s\) for final-check: --timeout/);
-  assert.doesNotMatch(refused.stderr, /allowed:.*--timeout/);
-  assert.equal(refused.stdout, "", "the commands must not run");
+  for (const retired of ["--timeout", "--reason"]) {
+    const refused = box.cli(["final-check", "--command", "node check.js", retired, "5"]);
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, new RegExp(`Unknown option\\(s\\) for final-check: ${retired}`));
+    assert.doesNotMatch(refused.stderr, new RegExp(`allowed:.*${retired}`));
+    assert.equal(refused.stdout, "", "the commands must not run");
+  }
 });
 
 test("final-check is refused until the review has passed, and names the roles that are missing", (t) => {
@@ -250,15 +260,15 @@ test("final-check is refused until the review has passed, and names the roles th
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   const witness = { CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) };
-  const none = box.cli(["final-check"], { env: witness });
+  const none = box.cli(["final-check", "--command", "node check.js"], { env: witness });
   assert.notEqual(none.status, 0);
   assert.equal(none.json.valid, false);
   assert.match(none.json.errors[0], /缺少：code。/);
   assert.equal(existsSync(join(box.repo, "ran.txt")), false, "no command runs before the review passes");
   assert.equal(box.review("P1 found", "fail").status, 0);
-  assert.match(box.cli(["final-check"], { env: witness }).json.errors[0], /缺少：code。/, "a failed review does not count");
+  assert.match(box.cli(["final-check", "--command", "node check.js"], { env: witness }).json.errors[0], /缺少：code。/, "a failed review does not count");
   assert.equal(box.review("reviewed", "pass", "yes").status, 0);
-  const codeOnly = box.cli(["final-check"], { env: witness });
+  const codeOnly = box.cli(["final-check", "--command", "node check.js"], { env: witness });
   assert.notEqual(codeOnly.status, 0);
   assert.match(codeOnly.json.errors[0], /缺少：security。/, "the code reviewer judged the change to touch the security boundary");
   assert.doesNotMatch(codeOnly.json.errors[0], /code、/);
@@ -277,94 +287,50 @@ test("a skip record satisfies the review condition for final-check", (t) => {
   assert.equal(blocked(box.stop()), false);
 });
 
-test("final-check refuses a malformed .agent-workflow.json and names the field", (t) => {
-  const cases = [
-    [{ final: 3 }, /final/],
-    [{ final: [] }, /final/],
-    [{ final: ["npm test", ""] }, /final/],
-    [{ finl: ["npm test"] }, /finl/],
-    [{ final: ["npm test"], unit: "go test {packages}" }, /unit/],
-    [{ final: ["npm test"], integration_marker: "//go:build integration" }, /integration_marker/],
-    [{ final: ["npm test"], env: { A: 1 } }, /env/],
-    [{ final: ["npm test"], env: { PATH: "/tmp" } }, /PATH/],
-    [[], /JSON 物件/]
-  ];
-  for (const [config, field] of cases) {
-    const box = sandbox(t, { config });
-    box.start();
-    box.write("src/app.js", "export const value = 2;\n");
-    box.review();
-    const refused = box.pass();
-    assert.notEqual(refused.status, 0, JSON.stringify(config));
-    assert.equal(refused.json.valid, false);
-    assert.match(refused.json.errors[0], /\.agent-workflow\.json/);
-    assert.match(refused.json.errors[0], field, JSON.stringify(config));
-  }
+test("without --command final-check is refused with its usage, before the review is asked for and before anything runs", (t) => {
   const box = sandbox(t);
-  box.write(".agent-workflow.json", "{ not json");
-  box.git("commit", "-q", "-am", "broken config");
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  const witness = { env: { CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) } };
+  const early = box.cli(["final-check"], witness);
+  assert.notEqual(early.status, 0);
+  assert.match(early.json.errors[0], /--command/);
+  assert.doesNotMatch(early.json.errors[0], /review 還沒有全部通過/, "the missing command is named before the review is asked for");
   box.review();
-  assert.match(box.pass().json.errors[0], /不是合法的 JSON/);
-});
-
-test("with nothing to detect and no config, final-check is refused and shows how to propose a command", (t) => {
-  const box = sandbox(t, { config: null });
-  box.start();
-  box.write("src/app.js", "export const value = 2;\n");
-  box.review();
-  const refused = box.pass();
-  assert.notEqual(refused.status, 0);
-  assert.equal(refused.json.valid, false);
-  assert.match(refused.json.errors[0], /\.agent-workflow\.json/);
-  assert.match(refused.json.errors[0], /--command "<指令>" --reason "<理由>"/);
+  for (const args of [[], ["--command"], ["--command", ""], ["--command", "   "], ["--command", "node check.js", "--command", ""], ["--command", "node check.js", "--command"], ["--command", "--command", "node check.js"]]) {
+    const refused = box.cli(["final-check", ...args], witness);
+    assert.notEqual(refused.status, 0, JSON.stringify(args));
+    assert.equal(refused.json.valid, false);
+    assert.match(refused.json.errors[0], /--command/);
+    assert.match(refused.json.errors[0], /用法範例：agent-workflow final-check --command "<指令>"/);
+  }
+  assert.equal(existsSync(join(box.repo, "ran.txt")), false, "nothing ran");
   assert.match(box.stop().reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/);
 });
-
-test("an agent-proposed command runs when nothing can be detected, and the output, the plan and the record name it as the agent's own", (t) => {
-  const box = sandbox(t, { config: null });
+test("only the given commands run: a Makefile, a package.json test script, a go.mod or a leftover .agent-workflow.json is not run on its own and is no error", (t) => {
+  const box = sandbox(t);
+  box.write("Makefile", "check:\n\tnode -e \"require('fs').writeFileSync('make.txt','x')\"\n");
+  box.write("package.json", JSON.stringify({ scripts: { test: "node -e \"require('fs').writeFileSync('npm.txt','x')\"" } }));
+  box.write("go.mod", "module example.com/fixture\n\ngo 1.21\n");
+  box.write(".agent-workflow.json", "{ not json");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "project files");
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.write(".github/workflows/ci.yml", "name: ci\n");
   box.review();
-  const result = box.cli(["final-check", "--command", "node check.js", "--reason", "沒有 Makefile 或 package.json，只有這支檢查腳本"]);
+  const result = box.pass();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.json.passed, true);
-  assert.equal(result.json.source, "agent");
-  assert.equal(result.json.proposed_by, "agent");
-  assert.equal(result.json.reason, "沒有 Makefile 或 package.json，只有這支檢查腳本");
-  assert.match(result.json.report, /agent 提出/);
   assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }]);
   assert.deepEqual(result.json.ci_only_files, [".github/workflows/ci.yml"]);
-  assert.match(result.stderr, /來源：agent 提出的指令/);
-  assert.match(result.stderr, /理由：沒有 Makefile 或 package.json/);
-  assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).final_check.reason, "沒有 Makefile 或 package.json，只有這支檢查腳本");
+  assert.match(result.stderr, /final-check 計畫：在 .* 依序執行 1 個指令\n  \[1\/1\] node check\.js/);
+  for (const [field, retired] of [["source", "a detected source"], ["reason", "the agent's reason"], ["proposed_by", "who proposed it"], ["skipped", "skipped templates"]]) assert.equal(result.json[field], undefined, retired);
+  assert.equal(existsSync(join(box.repo, "make.txt")), false, "the Makefile's check did not run");
+  assert.equal(existsSync(join(box.repo, "npm.txt")), false, "the package.json test script did not run");
   assert.equal(blocked(box.stop()), false);
 });
-
-test("--command needs --reason, and is refused when a command was found", (t) => {
-  const nothing = sandbox(t, { config: null });
-  nothing.start();
-  nothing.write("src/app.js", "export const value = 2;\n");
-  nothing.review();
-  const alone = nothing.cli(["final-check", "--command", "node check.js"]);
-  assert.notEqual(alone.status, 0);
-  assert.match(alone.json.errors[0], /--command 和 --reason/);
-  assert.match(alone.json.errors[0], /用法範例：agent-workflow final-check --command/);
-  assert.match(nothing.cli(["final-check", "--reason", "x"]).json.errors[0], /--command 和 --reason/);
-  assert.match(nothing.cli(["final-check", "--command", "", "--reason", "x"]).json.errors[0], /--command 和 --reason/);
-  const found = sandbox(t);
-  found.start();
-  found.write("src/app.js", "export const value = 2;\n");
-  found.review();
-  const refused = found.cli(["final-check", "--command", "node -e 0", "--reason", "x"], { env: { CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) } });
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.json.errors[0], /不接受 --command/);
-  assert.equal(existsSync(join(found.repo, "ran.txt")), false, "nothing ran");
-});
-
-test("a declared final also runs for a CI file change, which stays listed as not run in CI", (t) => {
+test("final-check also runs for a CI file change, which stays listed as not run in CI", (t) => {
   const box = sandbox(t);
   box.start();
   box.write(".github/workflows/ci.yml", "name: ci\n");
@@ -373,104 +339,6 @@ test("a declared final also runs for a CI file change, which stays listed as not
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }]);
   assert.deepEqual(result.json.ci_only_files, [".github/workflows/ci.yml"]);
-});
-
-const DUMP_SCRIPT = `require("node:fs").appendFileSync(process.env.DUMP_OUT, JSON.stringify(process.argv.slice(2)) + "\\n");\n`;
-
-// The commands the plan names, by the first line of the plan on stderr.
-const sourceLine = (result) => result.stderr.split("\n").find((line) => line.startsWith("final-check 計畫"));
-
-test("without a config final-check runs the package.json test script, and says that is where the command came from", (t) => {
-  const box = sandbox(t, { config: null });
-  box.write("package.json", JSON.stringify({ scripts: { test: "node check.js" } }));
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "manifest");
-  box.start();
-  box.write("src/app.js", "export const value = 2;\n");
-  box.review();
-  const result = box.pass();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.json.source, "package.json");
-  assert.deepEqual(result.json.commands, [{ command: "npm test", exit_code: 0 }]);
-  assert.match(sourceLine(result), /來源：偵測到 package\.json 的 test 腳本/);
-  assert.equal(blocked(box.stop()), false);
-});
-
-test("the Makefile's check target comes before package.json's test script, and a go.mod alone gives go test; both are named in the plan", (t) => {
-  const make = sandbox(t, { config: null });
-  make.write("Makefile", "check:\n\tnode check.js\n");
-  make.write("package.json", JSON.stringify({ scripts: { test: "node check.js" } }));
-  make.git("add", "-A");
-  make.git("commit", "-q", "-m", "make");
-  make.start();
-  make.write("src/app.js", "export const value = 2;\n");
-  make.review();
-  const planned = make.pass();
-  assert.match(sourceLine(planned), /來源：偵測到 Makefile 的 check 目標/);
-  assert.match(planned.stderr, /\[1\/1\] make check/);
-  const go = sandbox(t, { config: null });
-  go.write("go.mod", "module example.com/fixture\n\ngo 1.21\n");
-  go.git("add", "-A");
-  go.git("commit", "-q", "-m", "go");
-  go.start();
-  go.write("src/app.js", "export const value = 2;\n");
-  go.review();
-  const goPlan = go.pass();
-  assert.match(sourceLine(goPlan), /來源：偵測到 go\.mod/);
-  assert.match(goPlan.stderr, /\[1\/1\] go test \.\/\.\.\./);
-});
-
-test("a declared final comes before every detected command", (t) => {
-  const box = sandbox(t);
-  box.write("Makefile", "check:\n\ttrue\n");
-  box.write("package.json", JSON.stringify({ scripts: { test: "false" } }));
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "more");
-  box.start();
-  box.write("src/app.js", "export const value = 2;\n");
-  box.review();
-  const result = box.pass();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.json.source, "config");
-  assert.match(sourceLine(result), /來源：專案的 \.agent-workflow\.json 宣告的 final/);
-});
-
-test("{changed_files} and {changed_dirs} in a declared final become the files this change added or modified, quoted, and a deleted file is not among them", (t) => {
-  const box = sandbox(t, { config: { final: ["node dump.js {changed_files}", "node dump.js --dirs {changed_dirs}"] } });
-  box.write("dump.js", DUMP_SCRIPT);
-  box.write("src/old.js", "export const old = 1;\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "dump");
-  box.start();
-  box.write("src/app.js", "export const value = 2;\n");
-  box.write("src/my file.js", "export const spaced = 1;\n");
-  rmSync(join(box.repo, "src/old.js"));
-  box.review();
-  const out = join(box.base, "argv.txt");
-  const result = box.cli(["final-check"], { env: { DUMP_OUT: out } });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(readFileSync(out, "utf8").trim().split("\n").map((line) => JSON.parse(line)), [["src/app.js", "src/my file.js"], ["--dirs", "src"]]);
-  assert.match(result.stderr, /\[1\/2\] node dump\.js /);
-  assert.deepEqual(result.json.commands.map((entry) => entry.exit_code), [0, 0]);
-});
-
-test("a declared command that names the changed files is skipped, and listed, when this change leaves none; the others still run", (t) => {
-  const box = sandbox(t, { config: { final: ["node dump.js {changed_files}", "node check.js"] } });
-  box.write("dump.js", DUMP_SCRIPT);
-  box.write("src/old.js", "export const old = 1;\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "dump");
-  box.start();
-  rmSync(join(box.repo, "src/old.js"));
-  box.review();
-  const out = join(box.base, "argv.txt");
-  const result = box.cli(["final-check"], { env: { DUMP_OUT: out } });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }]);
-  assert.deepEqual(result.json.skipped.map((entry) => entry.command), ["node dump.js {changed_files}"]);
-  assert.match(result.json.skipped[0].reason, /沒有新增或修改的程式檔/);
-  assert.match(result.stderr, /略過：node dump\.js \{changed_files\}/);
-  assert.equal(existsSync(out), false, "the skipped command did not run");
 });
 
 test("the Claude flow end to end: the hook reads the code reviewer's reply, a yes asks for a security review, and a no does not", (t) => {
@@ -508,7 +376,7 @@ test("a final-check run that rewrote the code is not recorded; running it again 
   box.write("src/app.js", "export const value = 2;\n");
   box.review();
   const formatter = { CHECK_WRITE: JSON.stringify({ "src/app.js": "export const value = 5;\n" }) };
-  const first = box.cli(["final-check"], { env: formatter });
+  const first = box.cli(["final-check", "--command", "node check.js"], { env: formatter });
   assert.notEqual(first.status, 0, "a run that changed the code it checked is not a pass");
   assert.equal(first.json.valid, false);
   assert.equal(first.json.recorded, false);
@@ -516,7 +384,7 @@ test("a final-check run that rewrote the code is not recorded; running it again 
   assert.match(first.json.errors[0], /src\/app\.js/);
   assert.match(box.stop().reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/, "the unstable run left no record");
   box.review("review of the rewritten code");
-  const second = box.cli(["final-check"], { env: formatter });
+  const second = box.cli(["final-check", "--command", "node check.js"], { env: formatter });
   assert.equal(second.status, 0, second.stdout + second.stderr);
   assert.equal(second.json.recorded, true);
   assert.equal(blocked(box.stop()), false);
@@ -530,7 +398,7 @@ test("a final-check whose every run rewrites an unignored file names that file a
   const writer = { CHECK_WRITE: JSON.stringify(Object.fromEntries(names.map((name) => [name, "{hr}"]))) };
   for (const attempt of [1, 2]) {
     box.review(`review ${attempt}`);
-    const result = box.cli(["final-check"], { env: writer });
+    const result = box.cli(["final-check", "--command", "node check.js"], { env: writer });
     assert.equal(result.json.recorded, false, `attempt ${attempt}`);
     const message = result.json.errors.join("\n");
     assert.match(message, /reports\/junit\.xml/, `attempt ${attempt}`);
@@ -1262,7 +1130,7 @@ test("a security finding is fixed and recorded with --result pass on the fixed c
   assert.equal(unrecorded.decision, "block", "the fix is not recorded yet");
   const recorded = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "修了 value 的驗證"]);
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
-  assert.equal(box.cli(["final-check"]).status, 0, "no new code review is asked for the fix");
+  assert.equal(box.cli(["final-check", "--command", "node check.js"]).status, 0, "no new code review is asked for the fix");
   assert.equal(blocked(box.stop()), false);
 });
 
@@ -1744,7 +1612,7 @@ test("a final-check run through a symlinked --cwd uses the real repository root 
   box.review();
   const link = join(box.base, "repo-link");
   symlinkSync(box.repo, link, process.platform === "win32" ? "junction" : "dir");
-  const failed = box.cli(["final-check", "--cwd", link], { env: { CHECK_EXIT: "3" } });
+  const failed = box.cli(["final-check", "--cwd", link, "--command", "node check.js"], { env: { CHECK_EXIT: "3" } });
   assert.equal(failed.status, 3, failed.stdout + failed.stderr);
   assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile, "--cwd", link]).status, 0);
   assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).worktree, fs.realpathSync.native(box.repo), "the state is the real repository's, whatever the --cwd spelling");
@@ -1763,13 +1631,13 @@ test("final-check, review-mark and pause report valid, their own fields, and err
   assert.equal(refused.valid, false);
   assert.ok(refused.errors.length);
   const prepared = box.prepare().json;
-  assert.deepEqual(Object.keys(prepared).sort(), ["base_commit", "briefs", "round", "scope", "valid"], "a project with a declared final has no final_check_note");
+  assert.deepEqual(Object.keys(prepared).sort(), ["base_commit", "briefs", "round", "scope", "valid"]);
   const recorded = box.review().json;
   assert.deepEqual([recorded.valid, recorded.recorded, recorded.result, recorded.round], [true, "review", "pass", 1]);
   const passed = box.pass().json;
   assert.deepEqual([passed.valid, passed.passed, typeof passed.fingerprint], [true, true, "string"]);
-  for (const key of ["commands", "ci_only_files", "source"]) assert.ok(key in passed, key);
-  for (const key of ["unverified_build_files", "untested_files"]) assert.ok(!(key in passed), key);
+  for (const key of ["commands", "ci_only_files"]) assert.ok(key in passed, key);
+  for (const key of ["unverified_build_files", "untested_files", "source", "skipped", "note"]) assert.ok(!(key in passed), key);
   box.write("src/app.js", "export const value = 3;\n");
   box.review();
   const failed = box.fail().json;
@@ -1779,61 +1647,24 @@ test("final-check, review-mark and pause report valid, their own fields, and err
   assert.equal(box.cli(["pause"]).json.valid, false);
 });
 
-test("final-check reads the config and builds the plan before it asks for the review", (t) => {
-  const witness = { CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) };
-  const missing = sandbox(t, { config: null });
-  missing.start();
-  missing.write("src/app.js", "export const value = 2;\n");
-  const noConfig = missing.cli(["final-check"], { env: witness });
-  assert.notEqual(noConfig.status, 0);
-  assert.match(noConfig.json.errors[0], /\.agent-workflow\.json/);
-  assert.doesNotMatch(noConfig.json.errors[0], /review 還沒有全部通過/, "the missing command is named before the review is asked for");
-  const broken = sandbox(t, { config: { final: 3 } });
-  broken.start();
-  broken.write("src/app.js", "export const value = 2;\n");
-  const badConfig = broken.cli(["final-check"], { env: witness });
-  assert.match(badConfig.json.errors[0], /final/);
-  assert.doesNotMatch(badConfig.json.errors[0], /review 還沒有全部通過/);
-  const fine = sandbox(t);
-  fine.start();
-  fine.write("src/app.js", "export const value = 2;\n");
-  assert.match(fine.cli(["final-check"]).json.errors[0], /review/, "with a usable config the review is what is missing");
-  assert.equal(existsSync(join(missing.repo, "ran.txt")), false);
-});
-
-test("review-mark --prepare says final-check needs .agent-workflow.json when a non-Go project has none", (t) => {
-  const bare = sandbox(t, { config: null });
-  bare.start();
-  bare.write("src/app.js", "export const value = 2;\n");
-  assert.match(bare.prepare().json.final_check_note, /\.agent-workflow\.json/);
-  const configured = sandbox(t);
-  configured.start();
-  configured.write("src/app.js", "export const value = 2;\n");
-  assert.equal(configured.prepare().json.final_check_note, undefined);
-});
-
-test("final-check prints the whole plan, commands and env names, before it runs anything", (t) => {
-  const box = sandbox(t, { config: { final: ["node check.js", "node -e \"process.exit(0)\""], env: { CHECK_EXIT: "0", SECRET_TOKEN_VALUE: "hunter2" } } });
+test("final-check prints the whole plan before it runs anything", (t) => {
+  const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.review();
-  const result = box.pass();
+  const result = box.cli(["final-check", "--command", "node check.js", "--command", "node -e \"process.exit(0)\""]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const plan = result.stderr.slice(0, result.stderr.indexOf("final-check [1/2]"));
-  assert.match(plan, /node check\.js/);
-  assert.match(plan, /process\.exit\(0\)/);
-  assert.match(plan, /CHECK_EXIT/);
-  assert.match(plan, /SECRET_TOKEN_VALUE/);
-  assert.doesNotMatch(result.stderr, /hunter2/, "only the names of the variables are shown");
+  assert.match(plan, /\[1\/2\] node check\.js/);
+  assert.match(plan, /\[2\/2\] node -e "process\.exit\(0\)"/);
 });
-
 test("a final-check run that rewrote a document is not recorded either, and names the document", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.review();
   const rewriter = { CHECK_WRITE: JSON.stringify({ "README.md": "# Fixture\n\nrewritten by the check\n" }) };
-  const result = box.cli(["final-check"], { env: rewriter });
+  const result = box.cli(["final-check", "--command", "node check.js"], { env: rewriter });
   assert.notEqual(result.status, 0);
   assert.equal(result.json.recorded, false);
   assert.match(result.json.errors.join("\n"), /README\.md/);

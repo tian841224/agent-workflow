@@ -3,12 +3,12 @@
 // block of the architecture document. Nothing here records state.
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { git, isWithin, option, output, realPathOf, stateRoot, writeAtomic } from "./core.js";
+import { git, isWithin, option, output, realPathOf, stateRoot, writeAtomic, type OptionValue } from "./core.js";
 import { applyIndex, architectureDocs, cardWarnings, checkDocument, docs, indexLines, lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { linkedWithin } from "./path-guard.js";
 import { recordLookupDirs, worktreeRoot } from "./worktree-state.js";
 
-type Options = Map<string, string | boolean | string[]>;
+type Options = Map<string, OptionValue>;
 const paths = (o: Options) => option(o, "paths").split(",").map((v) => v.trim()).filter(Boolean);
 
 export function projectDoc(options: Options): number {

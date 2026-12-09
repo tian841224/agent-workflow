@@ -18,7 +18,7 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 2. **實作與測試**：依 [testing](../testing/SKILL.md) 的測試流程；新增檔案、模組或依賴，修改已經很大的檔案，或要改的地方有規範條目時，先依 [architecture](../architecture/SKILL.md) 做設計檢查。
 3. **文件同步**：review 前依 [project-docs](../project-docs/SKILL.md) 更新涵蓋改動路徑的文件，reviewer 會核對。
 4. **Review**：依 [review.md](review.md)。
-5. **最後的檢查**：review 全部通過後依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check`；失敗時修正、對修正做 delta review 後重跑。
+5. **最後的檢查**：review 全部通過後依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check --command "<專案完整的檢查>"`；失敗時修正、對修正做 delta review 後重跑。
 6. **結束回報**：固定包含下列 5 項，沒有內容的項目寫「無」：
    1. 改了什麼
    2. 跑了哪些檢查指令與結果
