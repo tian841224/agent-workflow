@@ -81,6 +81,7 @@ Codex 入口以 `platform-entrypoint` 只保存受管區塊雜湊，Verify 檢�
 - 每個入口檔在 managed 區塊以外保有自己的內容，Install 與 Repair 只替換區塊本身。區塊的起訖標記帶有版本號（目前是 `v8 managed:start`／`v8 managed:end`）；v4～v7 寫入的區塊也會被辨識並整段替換，升級後只剩一個 v8 區塊。內容不會在入口檔之間複製，也不會寫進 `~/.agents/AGENTS.md`，所以寫在某個平台入口檔的專屬規則只留在該平台。`~/.agents/AGENTS.md` 區塊以外的內容只會經由引入到達 Claude 與 Antigravity，或經由指標到達 Codex。之後才安裝的平台，入口檔一開始只有 managed 區塊。`tests-node/entrypoint-content.test.mjs` 檢查這些行為。
 - Codex 入口的 Uninstall 僅移除與紀錄雜湊一致的受管區塊，保留使用者文字與入口檔；被使用者修改的區塊整段保留。其他平台入口沿用既有生命週期。
 - 變更 Codex target 時，Repair 只移除舊入口中雜湊未變的受管區塊；區塊外文字保留，被修改的舊區塊保留為使用者內容並解除納管。移除失敗時安裝失敗，不更新 target 與 managed state，供下次 Repair 重試。
+- 全域 CLI（`<npm prefix -g>/bin/agent-workflow`，測試以 `AGENT_WORKFLOW_CLI_DIR` 指定）是 runtime bundle 的複本，`cli-shim` 紀錄的雜湊取自內容。非 Windows 寫入後把檔案模式設為 0755，否則 shell 直接執行會 `Permission denied`；Windows 另寫呼叫 node 的 `agent-workflow.cmd`，不依賴執行權限。`tests-node/installer.test.mjs` 檢查 install 與 repair 後的執行位元。
 - dry-run 會執行前置檢查，不更新 runtime、canonical、備份、連結或 managed state。
 - 路徑邊界以實際根目錄身分檢查，Windows 忽略大小寫。變更平台 target 時清理舊 target 仍屬 managed 的連結與檔案，保留其他平台紀錄；使用者修改仍保留。
 - `~/.agent-workflow/runtime/` 只保留兩個 bundle、`adapters/` 最上層的 manifest 與 localization-tw 的 policy，其餘檔案（例如舊版的 `schemas/`）在 Install 與 Repair 時刪除。舊版記錄的 `~/.agents/templates/` 任務樣板在雜湊未變時刪除，變空的目錄一併移除。
