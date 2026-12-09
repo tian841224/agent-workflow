@@ -7,7 +7,10 @@
 // agent did not start as one of these two agent types is never matched. The text is never parsed as
 // shell: a command may contain only characters that the shell treats literally, so quoting, expansion,
 // redirection and chaining cannot occur, and what is left is split on spaces and checked word by word.
-import { JsonObject, output } from "./core.js";
+import { realpathSync } from "node:fs";
+import { posix, relative, resolve } from "node:path";
+import { JsonObject, hookCwd, isWithin, output, readJson, stateRoot } from "./core.js";
+import { WorktreeState, classify, isDirCoveredByLookup, quoteArg, remedyCommand, statePath, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 const CLAUDE_TOOLS = new Set(["Read", "Grep", "Glob"]);
@@ -82,9 +85,56 @@ function foregroundReviewerInput(payload: JsonObject): JsonObject | undefined {
   return { ...input, run_in_background: false };
 }
 
-export function runReviewGuard(payload: JsonObject, platform = "Claude"): void {
+function editedTargetPaths(payload: JsonObject, platform: string): string[] {
+  const tool = payload.tool_name;
+  const input = payload.tool_input;
+  if (typeof tool !== "string" || !input || typeof input !== "object" || Array.isArray(input)) return [];
+  const lower = platform.toLowerCase();
+  if (lower === "claude") {
+    if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool)) return [];
+    const target = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
+    return target ? [target] : [];
+  }
+  if (lower === "codex" && tool === "apply_patch") {
+    if (typeof input.file_path === "string") return [input.file_path];
+    if (typeof input.path === "string") return [input.path];
+    const patch = typeof input.patch === "string" ? input.patch : typeof input.input === "string" ? input.input : "";
+    return [...patch.matchAll(/^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s+(.+)$/gm)].map((match) => match[1].trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function lookupGuardReason(payload: JsonObject, platform: string, root: string): string | undefined {
+  const targets = editedTargetPaths(payload, platform);
+  if (!targets.length) return undefined;
+  let cwd = resolve(hookCwd(payload));
+  try { cwd = realpathSync.native(cwd); } catch { /* keep resolved cwd when path does not exist */ }
+  const repo = worktreeRoot(cwd);
+  if (!repo) return undefined;
+  let state: WorktreeState | undefined;
+  try { state = readJson(statePath(root, repo)) as WorktreeState; } catch { state = undefined; }
+  const missingDirs: string[] = [];
+  for (const rawTarget of targets) {
+    const abs = resolve(cwd, rawTarget);
+    if (!isWithin(abs, repo)) continue;
+    const rel = relative(repo, abs).replaceAll("\\", "/");
+    if (!rel || classify(repo, rel) !== "code") continue;
+    const dir = posix.dirname(rel);
+    const normalizedDir = dir === "." ? "." : dir;
+    if (!isDirCoveredByLookup(normalizedDir, state?.lookup_dirs) && !missingDirs.includes(normalizedDir)) missingDirs.push(normalizedDir);
+  }
+  if (!missingDirs.length) return undefined;
+  const pathsArg = missingDirs.map((dir) => dir === "." ? "." : `${dir}/`).join(",");
+  return `編輯程式檔案前須先執行 project-doc Lookup 確認相關規範與設計文件：${remedyCommand(root, "project-doc", `--action Lookup --repo-root ${quoteArg(repo)} --paths ${quoteArg(pathsArg)}`)}`;
+}
+
+export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
   const reason = reviewGuardReason(payload, platform);
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   const updatedInput = platform.toLowerCase() === "claude" ? foregroundReviewerInput(payload) : undefined;
-  if (updatedInput) output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } });
+  if (updatedInput) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput } });
+  if (typeof payload.agent_type !== "string" || !REVIEWER_TYPES.has(payload.agent_type)) {
+    const lookupReason = lookupGuardReason(payload, platform, root);
+    if (lookupReason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: lookupReason } });
+  }
 }

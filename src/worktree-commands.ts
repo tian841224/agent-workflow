@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { flag, now, option, output, runCommand, stateRoot } from "./core.js";
 import {
-  Change, DELETED, ReviewResult, RunRecord, activeRuns, baselineCopies, blobPath, captureBlobs, classify, commandKey, displayText, docLookup, evaluate, quoteArg, recordsDirectory, removedMentionsOf, riskChecklistPath, withWorktreeState, worktreeRoot
+  Change, DELETED, ReviewResult, ReviewRole, RunRecord, activeRuns, baselineCopies, blobPath, captureBlobs, classify, commandKey, displayText, docLookup, evaluate, quoteArg, recordsDirectory, removedMentionsOf, riskChecklistPath, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, string | boolean | string[]>;
@@ -111,10 +111,14 @@ export function reviewMark(values: Options): number {
   const skipReason = option(values, "skip-reason").trim();
   const prepare = flag(values, "prepare");
   const rawResult = values.has("result") ? option(values, "result") : undefined;
+  const rawRole = values.has("role") ? option(values, "role") : undefined;
   if ([prepare, !!summary, !!skipReason].filter(Boolean).length !== 1) return refuse("review-mark takes exactly one of --prepare, --result pass|fail --summary \"<review result>\" or --skip-reason \"<why this is a purely non-logic change>\"");
   if (summary && rawResult !== "pass" && rawResult !== "fail") return refuse("review-mark --summary requires --result pass (no finding left to fix) or --result fail (findings to fix; recorded as the next round's delta base)");
   if (!summary && rawResult !== undefined) return refuse("review-mark: --result is only used with --summary");
+  if (rawRole !== undefined && !summary && !prepare) return refuse("review-mark: --role is only used with --prepare or --result and --summary");
+  if (rawRole !== undefined && rawRole !== "code" && rawRole !== "security") return refuse("review-mark: --role must be code or security");
   const result = rawResult as ReviewResult | undefined;
+  const role: ReviewRole = (rawRole as ReviewRole | undefined) ?? "code";
   if (prepare) {
     // The Lookup and the removed-mention search walk the repository, so they run after the state lock is released.
     const prepared = withWorktreeState(root, repo, (state) => {
@@ -124,7 +128,7 @@ export function reviewMark(values: Options): number {
       // Forward slashes: Windows accepts them, and a Codex reviewer's command allow list has no backslash.
       const portable = (path: string): string => path.replaceAll("\\", "/");
       const copy = (digest: string): string => digest === DELETED ? "absent" : portable(blobPath(root, repo, digest) ?? "unavailable");
-      const reviews = state.reviews.filter((record): record is Extract<typeof record, { kind: "review" }> => record.kind === "review");
+      const reviews = state.reviews.filter((record): record is Extract<typeof record, { kind: "review" }> => record.kind === "review" && (record.role ?? "code") === role);
       const last = reviews.at(-1);
       // Files clean at baseline have no recorded copy; their baseline content comes from the commit, one git call for all of them.
       const cleanPaths = [...new Set([...reviewed.map((change) => change.path), ...Object.keys(last?.file_digests ?? {})])].filter((path) => state.baseline.file_digests[path] === undefined);
@@ -168,6 +172,7 @@ export function reviewMark(values: Options): number {
         withdrawn_checks: state.checks.flatMap((record) => record.kind === "withdrawn" ? [{ command: record.command.map(quoteArg).join(" "), cwd: record.cwd, reason: record.reason, at: record.at }] : []),
         lookup_paths: evaluation.code.map((change) => change.path),
         removal_files: reviewed.map((change) => ({ path: change.path, status: change.status, base: baseOf(change.path, change.status) })),
+        security_review_required: evaluation.securityReviewRequired,
         risk_checklist: riskChecklistPath(),
         diff_hint: "base/since 是內容副本路徑時：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，請主 agent 在派工指示提供內容"
       };
@@ -185,12 +190,12 @@ export function reviewMark(values: Options): number {
     if (summary) {
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
-      state.reviews.push({ kind: "review", result: result as ReviewResult, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), at: now() });
+      state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), at: now() });
     } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, at: now() });
     return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length };
   });
   if ("refused" in recorded) return refuse(recorded.refused);
-  output({ valid: true, recorded: summary ? "review" : "skip", ...(result ? { result } : {}), ...recorded, ...(recorded.file_count ? {} : { warnings: ["no code or document change against the baseline"] }) });
+  output({ valid: true, recorded: summary ? "review" : "skip", ...(result ? { result, role } : {}), ...recorded, ...(recorded.file_count ? {} : { warnings: ["no code or document change against the baseline"] }) });
   return 0;
 }
 

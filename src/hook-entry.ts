@@ -25,7 +25,7 @@ if (!HOOK_COMMANDS.has(command)) {
     // A hook that cannot read its payload still has to answer, so an unreadable stdin becomes an
     // empty event rather than an exception the platform would read as "no opinion".
     let payload = {}; try { payload = stdinJson(); } catch { payload = {}; }
-    if (command === "review-guard") runReviewGuard(payload, platform);
+    if (command === "review-guard") runReviewGuard(payload, platform, root);
     else if (command === "locale-context") runLocaleContext(payload, root, platform);
     else if (command === "session-start") runSessionStart(payload, root, platform);
     else runStopCheck(payload, root, platform);

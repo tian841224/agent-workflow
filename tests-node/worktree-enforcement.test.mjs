@@ -76,8 +76,11 @@ function sandbox(t) {
     pass: (args = []) => cli(["check-run", ...args, "--", process.execPath, "-e", ""]),
     fail: () => cli(["check-run", "--", process.execPath, "-e", "process.exit(3)"]),
     prepare: () => cli(["review-mark", "--prepare"]),
+    lookup: (dir = "src/") => cli(["project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", dir]),
+    record: (name = "feature.md") => { const recDir = cli(["review-mark", "--prepare"]).json.records_directory; mkdirSync(recDir, { recursive: true }); writeFileSync(join(recDir, name), "---\ntitle: test\nstatus: in_progress\n---\n"); },
     // A review is recorded against the scope --prepare handed out, so the helper prepares first.
     review: (summary = "reviewed", result = "pass") => { cli(["review-mark", "--prepare"]); return cli(["review-mark", "--result", result, "--summary", summary]); },
+    securityReview: (summary = "security ok", result = "pass") => { cli(["review-mark", "--prepare"]); return cli(["review-mark", "--result", result, "--role", "security", "--summary", summary]); },
     stateFile: () => join(state, "worktrees", readdirSync(join(state, "worktrees")).find((name) => name.endsWith(".json")))
   };
 }
@@ -115,6 +118,7 @@ test("condition A needs at least one passing check; --none counts only when no c
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   assert.equal(box.review().status, 0);
   let result = box.stop();
   assert.equal(result.decision, "block", "a review without any check must not pass");
@@ -146,6 +150,7 @@ test("a command that passed at an older fingerprint does not need a rerun once a
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   assert.equal(box.pass().status, 0);
   box.write("src/app.js", "export const value = 3;\n");
   assert.equal(box.cli(["check-run", "--", process.execPath, "-e", "0"]).status, 0);
@@ -207,6 +212,7 @@ test("withdrawing a mistyped check lets another passing check satisfy condition 
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   box.fail();
   box.pass();
   box.review();
@@ -289,6 +295,7 @@ test("editing a document after review keeps the check but invalidates the review
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   box.pass();
   box.review();
   box.write("README.md", "# Fixture\n\nUpdated after review.\n");
@@ -330,6 +337,7 @@ test("passing condition A advances the baseline so later rounds in the same sess
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   box.pass();
   box.review();
   assert.equal(blocked(box.stop()), false);
@@ -347,6 +355,7 @@ test("a new session keeps a baseline whose changes have not passed, and rebuilds
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   const resumed = box.start({ session_id: "s2", source: "startup" });
   assert.match(resumed.hookSpecificOutput.additionalContext, /沿用先前的基準：src\/app\.js/);
   assert.equal(blocked(box.stop({ session_id: "s2" })), true, "the earlier session's unchecked change must still be enforced");
@@ -400,6 +409,7 @@ test("a HEAD move over changes that already passed produces no notice", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   box.pass();
   box.review();
   box.git("commit", "-q", "-am", "commit reviewed work");
@@ -555,6 +565,7 @@ test("review-mark --summary needs --result, and only a pass satisfies condition 
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   box.pass();
   const missing = box.cli(["review-mark", "--summary", "looked fine"]);
   assert.notEqual(missing.status, 0);
@@ -659,6 +670,7 @@ test("a check whose run rewrote the code is not recorded; running it again once 
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   const formatter = [process.execPath, "-e", "require('node:fs').writeFileSync('src/app.js', 'export const value = 5;\\n')"];
   const first = box.cli(["check-run", "--", ...formatter]);
   assert.notEqual(first.status, 0, "a run that changed the code it checked is not a pass");
@@ -712,6 +724,7 @@ test("review-mark --result needs a --prepare taken at the current code and docum
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   box.pass();
   const unprepared = box.cli(["review-mark", "--result", "pass", "--summary", "ok"]);
   assert.notEqual(unprepared.status, 0);
@@ -733,6 +746,8 @@ test("an unreadable file is still a change: the stop is blocked and check-run an
   const box = sandbox(t);
   box.start();
   box.write("src/secret.js", "export const secret = 1;\n");
+  box.lookup();
+  box.record();
   chmodSync(join(box.repo, "src/secret.js"), 0o000);
   const held = box.stop();
   assert.equal(held.decision, "block", JSON.stringify(held));
@@ -742,6 +757,7 @@ test("an unreadable file is still a change: the stop is blocked and check-run an
   assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
   assert.deepEqual(prepared.json.changed_paths, ["src/secret.js"]);
   box.review();
+  box.securityReview();
   assert.equal(blocked(box.stop()), false);
 });
 
@@ -786,6 +802,7 @@ test("a later edit inside a submodule is a change even when the submodule was al
   box.start();
   box.write("vendor/lib/lib.js", "export const lib = 2;\n");
   assert.equal(blocked(box.stop()), true);
+  box.lookup("vendor/");
   box.pass();
   box.review();
   assert.equal(blocked(box.stop()), false);
@@ -1137,6 +1154,8 @@ test("content copies no longer referenced are removed when condition A advances 
   box.start();
   box.write("src/app.js", "export const value = 2;\nexport const user = true;\n");
   box.write("src/new.js", "export const added = 1;\n");
+  box.lookup();
+  box.record();
   box.pass();
   box.review();
   const blobs = join(box.state, "worktrees", box.stateFile().replace(/^.*[\\/]/, "").replace(/\.json$/, ""), "blobs");
@@ -1831,6 +1850,7 @@ test("a failed check stays required after a smaller command passes, until the sa
   box.start();
   const larger = ["check-run", "--", process.execPath, "-e", "process.exit(require('fs').readFileSync('src/app.js','utf8').includes('3') ? 0 : 3)"];
   box.write("src/app.js", "export const value = 2;\n");
+  box.lookup();
   assert.equal(box.cli(larger).status, 3);
   box.write("src/app.js", "export const value = 3;\n");
   assert.equal(box.pass().status, 0);
@@ -1840,4 +1860,99 @@ test("a failed check stays required after a smaller command passes, until the sa
   assert.match(held.reason, /readFileSync.*最近一次失敗（exit 3）/);
   assert.equal(box.cli(larger).status, 0);
   assert.equal(blocked(box.stop()), false);
+});
+
+test("security boundary changes require both code and security review passes", (t) => {
+  const box = sandbox(t);
+  box.write("src/auth.js", "export const login = () => true;\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "auth");
+  box.start();
+
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.lookup().status, 0);
+  assert.equal(box.pass().status, 0);
+  const prepared = box.prepare();
+  assert.equal(prepared.status, 0);
+  assert.equal(prepared.json.security_review_required, true);
+
+  const invalidRole = box.cli(["review-mark", "--result", "pass", "--role", "other", "--summary", "ok"]);
+  assert.notEqual(invalidRole.status, 0);
+
+  const codeOnly = box.cli(["review-mark", "--result", "pass", "--role", "code", "--summary", "code ok"]);
+  assert.equal(codeOnly.status, 0, codeOnly.stdout + codeOnly.stderr);
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /--role security/);
+
+  const secPrepare = box.cli(["review-mark", "--prepare", "--role", "security"]);
+  assert.equal(secPrepare.status, 0);
+  assert.equal(secPrepare.json.scope, "full", "security review must get full scope even after code review passed");
+  assert.deepEqual(secPrepare.json.files.map((f) => f.path), ["src/auth.js"]);
+  const secOnly = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "security ok"]);
+  assert.equal(secOnly.status, 0, secOnly.stdout + secOnly.stderr);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("non-security single file change reports security_review_required false", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const prepared = box.prepare();
+  assert.equal(prepared.status, 0);
+  assert.equal(prepared.json.security_review_required, false);
+});
+
+test("stop-check blocks code changes when edited directory has no Lookup record (including Antigravity)", (t) => {
+  for (const platform of ["Claude", "Antigravity"]) {
+    const box = sandbox(t);
+    box.start();
+    box.write("src/app.js", "export const value = 2;\n");
+    assert.equal(box.pass().status, 0);
+    assert.equal(box.review().status, 0);
+
+    const held = box.stop(platform === "Antigravity" ? { terminationReason: "NO_TOOL_CALL" } : {}, platform);
+    assert.equal(platform === "Antigravity" ? held.decision : held.decision, platform === "Antigravity" ? "continue" : "block");
+    assert.match(held.reason, /project-doc --action Lookup/);
+
+    const lookup = box.cli(["project-doc", "--action", "Lookup", "--repo-root", box.repo, "--paths", "src/"]);
+    assert.equal(lookup.status, 0, lookup.stdout + lookup.stderr);
+    const released = box.stop(platform === "Antigravity" ? { terminationReason: "NO_TOOL_CALL" } : {}, platform);
+    assert.equal(platform === "Antigravity" ? released.decision === "stop" : blocked(released) === false, true);
+  }
+});
+
+test("stop-check requires a development record when adding a code file or editing multiple code files", (t) => {
+  const box = sandbox(t);
+  box.start();
+  assert.equal(box.cli(["project-doc", "--action", "Lookup", "--repo-root", box.repo, "--paths", "src/"]).status, 0);
+  box.write("src/new.js", "export const added = true;\n");
+  assert.equal(box.pass().status, 0);
+  assert.equal(box.review().status, 0);
+
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /開發紀錄/);
+
+  const prepared = box.prepare();
+  const recDir = prepared.json.records_directory;
+  mkdirSync(recDir, { recursive: true });
+  writeFileSync(join(recDir, "feature.md"), "---\ntitle: 新增檔案\nstatus: in_progress\n---\n\n規格內容\n");
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("root-level Lookup does not unlock subdirectories, and --skip-reason cannot bypass security review", (t) => {
+  const box = sandbox(t);
+  box.start();
+  // Lookup on README.md or empty --paths must not unlock src/.
+  assert.equal(box.cli(["project-doc", "--action", "Lookup", "--repo-root", box.repo]).status, 0);
+  assert.equal(box.cli(["project-doc", "--action", "Lookup", "--repo-root", box.repo, "--paths", "README.md"]).status, 0);
+  box.write("src/authHandler.ts", "export const verify = () => true;\n");
+  assert.equal(box.pass().status, 0);
+  assert.equal(box.cli(["review-mark", "--skip-reason", "non-logic"]).status, 0);
+  box.record();
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /project-doc --action Lookup/);
+  assert.match(held.reason, /--role security/);
 });

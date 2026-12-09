@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
+const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const hook = join(process.cwd(), "dist", "agent-workflow-hook.mjs");
 function guard(platform, input) {
   const result = spawnSync(process.execPath, [hook, "review-guard", "--platform", platform], { cwd: process.cwd(), encoding: "utf8", input: typeof input === "string" ? input : JSON.stringify(input) });
@@ -92,4 +95,48 @@ test("Claude main agent dispatching a reviewer is forced to run in the foregroun
   assert.equal(claude("general-purpose", "Agent", { subagent_type: "code-reviewer" })?.hookSpecificOutput.permissionDecision, "allow");
   assertDenied(claude("code-reviewer", "Agent", { subagent_type: "code-reviewer", run_in_background: true }));
   assert.equal(guard("Codex", { tool_name: "spawn_agent", tool_input: { subagent_type: "code-reviewer" } }), undefined);
+});
+
+test("Claude and Codex main agent must run project-doc Lookup before editing a code file directory", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "agent-workflow-lookup-guard-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, "repo");
+  const state = join(base, "state");
+  const env = { ...process.env, AGENT_WORKFLOW_STATE_ROOT: state, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+  mkdirSync(join(repo, "src"), { recursive: true });
+  writeFileSync(join(repo, "src", "app.js"), "export const a = 1;\n");
+  writeFileSync(join(repo, "README.md"), "# Doc\n");
+  assert.equal(spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"], { env }).status, 0);
+  assert.equal(spawnSync("git", ["-C", repo, "add", "-A"], { env }).status, 0);
+  assert.equal(spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"], { env }).status, 0);
+
+  const runGuard = (platform, input) => {
+    const result = spawnSync(process.execPath, [hook, "review-guard", "--platform", platform, "--state-root", state], { cwd: repo, env, encoding: "utf8", input: JSON.stringify({ cwd: repo, hook_event_name: "PreToolUse", ...input }) });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
+  };
+
+  // Pure doc edit is allowed without Lookup.
+  assert.equal(runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "README.md") } }), undefined);
+
+  // Code file edit before Lookup is denied on both Claude and Codex.
+  const claudeDenied = runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "app.js") } });
+  assert.equal(claudeDenied.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(claudeDenied.hookSpecificOutput.permissionDecisionReason, /project-doc --action Lookup/);
+
+  const codexDenied = runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } });
+  assert.equal(codexDenied.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(codexDenied.hookSpecificOutput.permissionDecisionReason, /project-doc --action Lookup/);
+
+  // Running Lookup for src/ unlocks any code file in src/.
+  const lookup = spawnSync(process.execPath, [cli, "project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", "src/", "--state-root", state], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(lookup.status, 0, lookup.stderr);
+
+  assert.equal(runGuard("Claude", { tool_name: "Write", tool_input: { file_path: join(repo, "src", "other.js") } }), undefined);
+  assert.equal(runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } }), undefined);
+
+  // Moving into an unlooked-up directory via apply_patch Move to: must also be denied.
+  const moveDenied = runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n*** Move to: lib/moved.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } });
+  assert.equal(moveDenied.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(moveDenied.hookSpecificOutput.permissionDecisionReason, /lib\//);
 });

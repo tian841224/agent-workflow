@@ -28,7 +28,7 @@ export function inProgressRecords(directory: string): { title: string; path: str
 }
 
 function missingLines(evaluation: Evaluation): string[] {
-  const label = { check: "檢查", doc: "文件格式", review: "review" } as const;
+  const label = { check: "檢查", doc: "文件格式", review: "review", lookup: "Lookup", record: "開發紀錄" } as const;
   return evaluation.missing.flatMap((item) => [`- ${label[item.item]}：${item.detail}`, `  補救：${item.remedy}`]);
 }
 
@@ -36,7 +36,7 @@ function missingLines(evaluation: Evaluation): string[] {
 // an unfinished check and review.
 function missingSummary(evaluation: Evaluation): string {
   const kinds = new Set(evaluation.missing.map((item) => item.item));
-  return [kinds.has("check") ? "檢查尚未通過" : "", kinds.has("doc") ? "改過的專案文件沒有通過格式檢查" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+  return [kinds.has("record") ? "缺少開發紀錄" : "", kinds.has("lookup") ? "尚未執行 Lookup" : "", kinds.has("check") ? "檢查尚未通過" : "", kinds.has("doc") ? "改過的專案文件沒有通過格式檢查" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
 }
 
 function lockBusyMessage(error: LockBusyError): string {

@@ -3,9 +3,10 @@
 // block of the architecture document. Nothing here records state.
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { git, isWithin, option, output, writeAtomic } from "./core.js";
+import { git, isWithin, option, output, stateRoot, writeAtomic } from "./core.js";
 import { applyIndex, architectureDocs, cardWarnings, checkDocument, docs, indexLines, lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { linkedWithin } from "./path-guard.js";
+import { recordLookupDirs, worktreeRoot } from "./worktree-state.js";
 
 type Options = Map<string, string | boolean | string[]>;
 const paths = (o: Options) => option(o, "paths").split(",").map((v) => v.trim()).filter(Boolean);
@@ -26,7 +27,16 @@ export function projectDoc(options: Options): number {
   const result = docs(root, docRoot);
   if (action === "List") { output(result); return 0; }
   if (action === "Stale") { output(result.filter((item) => { const rel = relative(root, String(item.path)); const covered = Array.isArray(item.covers) ? item.covers.map(String) : []; const docTime = Number(git(root, ["log", "-1", "--format=%ct", "--", rel]).stdout || 0); const codeTime = covered.length ? Number(git(root, ["log", "-1", "--format=%ct", "--", ...covered]).stdout || 0) : 0; return codeTime > docTime; })); return 0; }
-  const requested = paths(options); output({ ...lookupDocs(root, docRoot, requested, result), ...relatedUnindexed(root, docRoot, requested) }); return 0;
+  const requested = paths(options);
+  const repo = worktreeRoot(root);
+  if (repo && requested.length) {
+    const resolvedPaths = requested.map((p) => {
+      const abs = resolve(root, p);
+      return /[\\/]$/.test(p) ? `${abs}/` : abs;
+    });
+    recordLookupDirs(resolve(option(options, "state-root", stateRoot())), repo, resolvedPaths);
+  }
+  output({ ...lookupDocs(root, docRoot, requested, result), ...relatedUnindexed(root, docRoot, requested) }); return 0;
 }
 
 // Writes the generated index into the architecture document. Without one the index is only printed,

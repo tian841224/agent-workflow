@@ -6,7 +6,7 @@
 
 ## 每一輪
 
-1. 執行 `agent-workflow review-mark --prepare`。它不寫 review 紀錄，只記下這次交給 reviewer 的範圍。輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`files`（含比對點 `base`／`since`，比對方式見 `diff_hint`）、`checks`、`doc_lookup`（命中的文件、沒有文件涵蓋的路徑與 `related_unindexed` 提到這些路徑但還沒有卡片的專案原有文件）、`removed_mentions`（範圍內被刪除的行提到的路徑、指令或行內程式碼，仍出現在其他文件的位置）、`risk_checklist` 與 `records_directory`（開發紀錄目錄）。
+1. 執行 `agent-workflow review-mark --prepare`。它不寫 review 紀錄，只記下這次交給 reviewer 的範圍。輸出 `round`、`scope`（第一輪 `full`，之後是上一輪紀錄後的 `delta`）、`files`（含比對點 `base`／`since`，比對方式見 `diff_hint`）、`checks`、`doc_lookup`（命中的文件、沒有文件涵蓋的路徑與 `related_unindexed` 提到這些路徑但還沒有卡片的專案原有文件）、`removed_mentions`（範圍內被刪除的行提到的路徑、指令或行內程式碼，仍出現在其他文件的位置）、`security_review_required`、`risk_checklist` 與 `records_directory`（開發紀錄目錄）。
 2. 以 `code-reviewer` 這個 agent 類型派 subagent。本次變更碰到資安邊界（外部輸入邊界如 API／CLI／Webhook、認證授權、SQL／檔案路徑／指令執行、金流、敏感資料）時，同一則回應中一併派出 `security-reviewer` 類型；`code-reviewer` 回報潛在資安邊界時再補派。兩個 reviewer 在同一則回應中派出，會同時執行。Claude Code 由 hook 強制前景執行，主代理在原地等結果；Codex 派出後等結果回來再繼續。等待期間不結束回合：結束回合會觸發結束檢查，而 review 紀錄要等 reviewer 回報後才寫得出來，只會被擋下。這兩種類型由安裝器提供，hook 限制它們唯讀（Claude 只能 Read、Grep、Glob，比對 `--prepare` 的 `base`／`since` 副本時用 Read 讀副本與目前檔案；Codex 只能執行唯讀白名單指令（不含引號、`$`、括號、管線等 shell 語法），用 `cat` 讀副本，或 `git --no-pager diff --no-index -- <副本> <檔案>`，git 指令一律帶 `--no-pager`。`base` 是 `unavailable`（超過 8 MiB）或 `HEAD`（例如 submodule）時取不到基準內容，在派工指示附上該檔案修改前的內容）。改用其他類型派 reviewer 時沒有這個限制，派工指示要寫明只讀。派工指示附上：
    - 使用者原始需求原文與確認過的規格（非小修改從開發紀錄複製原文，不轉述）
    - `--prepare` 的完整輸出
@@ -15,7 +15,7 @@
    - 第二輪起：上一輪的 findings 與 anchors
 3. 每個 finding 固定包含等級、位置（repo 相對路徑、symbol 或 diff hunk）、依據、影響與最小修正方向；沒有 finding 時回傳單行 `PASS`。第一輪另外回報這次修改經過的入口、呼叫端與共用狀態，作為 anchors。
 4. 主 agent 逐項核對 finding 是否成立，依 `AGENTS.md` 的等級規則決定哪些要修。最後再核對一次 reviewer 缺乏脈絡而判斷不了的部分：與既有慣例是否一致、是否和既有功能重複或互相覆蓋。
-5. 記錄這一輪：`agent-workflow review-mark --result pass|fail --summary "<結論>"`。沒有要修的 finding 時記 `pass`，有要修的 finding 時記 `fail`；只有 `pass` 能讓結束 hook 放行。結論寫要修的 findings、不修的 finding 與理由；非小修改另把摘要與 anchors 寫進開發紀錄。下一輪的 delta 以最後一筆紀錄為比對點，所以 `fail` 也要記錄。從第 1 步到記錄之間不可再改程式或文件：記錄時的內容與最近一次 `--prepare` 不同就會被拒絕，這時回到第 1 步重新 `--prepare`，讓 reviewer 看過新的範圍。
+5. 記錄這一輪：`agent-workflow review-mark --result pass|fail --summary "<結論>"`。沒有要修的 finding 時記 `pass`，有要修的 finding 時記 `fail`；只有 `pass` 能讓結束 hook 放行。若 `security_review_required` 為 `true`，必須分別記錄 `--role code`（預設）與 `--role security` 兩份 `pass` 紀錄。結論寫要修的 findings、不修的 finding 與理由；非小修改另把摘要與 anchors 寫進開發紀錄。下一輪的 delta 以最後一筆紀錄為比對點，所以 `fail` 也要記錄。從第 1 步到記錄之間不可再改程式或文件：記錄時的內容與最近一次 `--prepare` 不同就會被拒絕，這時回到第 1 步重新 `--prepare`，讓 reviewer 看過新的範圍。
 6. 有要修的 finding：第二輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正是否同一個起因 → 修正，修正後的測試依 [testing](../testing/SKILL.md) 的測試流程 → 回到第 1 步。修正改變了指紋，結束 hook 會要求下一輪 review。
 
 ## code-reviewer 檢查表

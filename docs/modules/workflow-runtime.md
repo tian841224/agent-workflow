@@ -38,9 +38,9 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 |---|---|---|
 | `agent-workflow-hook.mjs` | `session-start`、`stop-check`、`locale-context` | 平台 hook；只接受 `--platform` 與 `--state-root`，payload 從 stdin 讀取，讀不到時當成空物件 |
 | `agent-workflow.mjs` | `check-run` | 透過 scratch supervisor 執行 `--` 之後的檢查指令並記錄結果；`--none --reason` 記錄專案沒有可執行的檢查；`--withdraw --reason -- <指令>` 撤回打錯或不再適用的指令 |
-| | `review-mark` | `--prepare` 輸出 review 範圍並記下當時的完整指紋；`--result pass\|fail --summary` 記錄一輪 review，只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更的略過理由 |
+| | `review-mark` | `--prepare` 輸出 review 範圍並記下當時的完整指紋（含 `security_review_required`）；`--result pass\|fail --summary` 記錄一輪 review（`--role code\|security`，預設 `code`），只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更的略過理由 |
 | | `pause` | `--reason` 記錄一次性暫停 |
-| | `project-doc` | `--action Lookup\|Check\|List\|Stale\|Index`（`Index` 可加 `--dry-run`） |
+| | `project-doc` | `--action Lookup\|Check\|List\|Stale\|Index`（`Index` 可加 `--dry-run`；`Lookup` 支援 `--state-root` 並記錄已查詢目錄） |
 | | `memory-context` | `--event` 由 hook 注入記憶；`--query` 主動查詢 |
 | | `contract-lint` | 檢查 `.agents/`、`adapters/`、`docs/`、`README.md`、`AGENTS.md` 引用的指令、選項、本機連結與已移除名稱 |
 | | `install`／`repair`／`verify`／`uninstall` | 見 [managed skill installation](managed-skill-installation.md) |
@@ -61,10 +61,12 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 條件 A（開發完畢）需要同時成立：
 
+- 本次改動的程式檔案所在目錄皆已執行過 `project-doc --action Lookup`（記於狀態檔 `lookup_dirs`）。
+- 若改動超過 1 個程式檔案或包含新增程式檔案，`<state-root>/projects/<project_id>/records/` 至少須有 1 筆進行中（或於本次基準後更新）的開發紀錄。
 - 以目前的程式碼指紋，至少 1 筆有效的 `check-run` 通過；沒有任何有效的執行紀錄時，以 `--none` 紀錄代替。每個指令只看最近一次的結果，之前跑過的指令不要求在目前程式碼下重跑；缺少或過期時的補救文字提醒這一點，已有執行紀錄時另說明「檢查失敗時，修正後用同一個指令重跑」；完整檢查的時機由 testing skill 規定。
 - 每個有效指令最近一次的結果都是通過；失敗的指令要重跑到通過，或以 `--withdraw` 撤回。
 - 本次改過、位於 `docs/` 且有卡片（frontmatter 有 `covers` 或 `doc_type` 任一；只有 `description` 的 frontmatter 是文件網站的慣例，不算卡片，該文件視為未關聯，不檢查）的文件格式不退步：卡片的 `covers` 必須非空且格式正確（`architecture`／`glossary` 除外），基準時沒有 `doc_type` 的卡片一律照此判斷，空白就擋下；帶 `doc_type` 的文件另外要通過區塊格式：基準時不存在或沒有 `doc_type` 的文件必須通過 `project-doc Check`；基準時存在且通過的必須仍通過；基準時已不通過的文件是專案自己的格式，不擋，但 `covers` 的問題（空清單、非清單、無效路徑）單獨判斷：基準時 `covers` 沒問題而現在有就擋，基準時就有 `covers` 問題的才放行。沒有 `doc_type` 的卡片不檢查區塊。重複的 `doc_type`（`architecture`／`glossary` 只能有一份）只擋這次新建或改了 `doc_type` 的文件，`doc_type` 沒變的既有文件不因重複擋下。不擋的文件附資訊行：缺章節、frontmatter 這類格式問題是「沿用專案既有格式，未檢查必要章節」，既有的重複是「同一個 doc_type 本來就有多份，未檢查重複」；改過的卡片缺 `description` 是「缺少 description（…）」；這次有卡片新增、刪除或改了 `description`／`covers`／標題，且 `architecture` 文件的索引區塊與目前的卡片不一致時，附「文件卡片有異動，… 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新」。資訊行以「資訊：」開頭、獨立成段（擋下訊息中在缺少項目之後空一行；放行與 pause 放行的訊息中另起一段），同一基準下，格式與重複的資訊行每份文件只顯示一次，缺 description 的資訊行每份文件只顯示一次，索引的資訊行對每個「預期索引內容」只顯示一次（key 帶預期索引的 digest，所以跑過 Index 後再有卡片變動會再提醒）（狀態的 `legacy_noted`，重建基準時清除；Antigravity 放行時沒有訊息欄位，留到下次 `session-start` 或擋下時）。基準內容：對這次改過的 `docs/` Markdown 一次讀齊基準內容（基準時已髒的檔案取狀態中的內容副本，乾淨的以 `git cat-file --batch-check` 加一次 `--batch` 從基準 commit 讀），格式不通過的文件用它判斷不退步，所有改過的文件用它比對卡片有沒有變動；讀不到時按必須通過處理。索引只在卡片有變動時才比對：比對要走訪整個 `docs/`，所以沒有卡片變動的結束不做；沒有 `architecture` 文件或有多份時不提醒。擋下的補救文字依 issue 種類說明（缺章節、缺 `covers`、frontmatter、重複的 `doc_type`），指示直接修正該文件並指向安裝位置 `~/.agents/skills/project-docs/references/doc-types.md`；不用 `pause` 跳過，因為它只放行一次。
-- 以目前的 review 指紋，最後一筆紀錄是 `pass` 的 review 或略過理由。
+- 以目前的 review 指紋，最後一筆紀錄是 `pass` 的 review 或略過理由；若 `security_review_required` 為 `true` 且非 `skip`，須同時具備 `--role code` 與 `--role security` 的最新 `pass` 紀錄。
 
 暫停（條件 B）只讓下一次結束放行一次，用過即清除。
 

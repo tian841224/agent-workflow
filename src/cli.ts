@@ -11,9 +11,9 @@ const INSTALL_OPTIONS = ["target-agent", "agent", "state-root", "skills", "integ
 export const commandOptions: Record<string, string[]> = {
   install: INSTALL_OPTIONS, repair: INSTALL_OPTIONS, verify: INSTALL_OPTIONS, uninstall: INSTALL_OPTIONS,
   "check-run": ["cwd", "none", "withdraw", "reason", "state-root"],
-  "review-mark": ["cwd", "prepare", "result", "summary", "skip-reason", "state-root"],
+  "review-mark": ["cwd", "prepare", "result", "role", "summary", "skip-reason", "state-root"],
   pause: ["cwd", "reason", "state-root"],
-  "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run"],
+  "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run", "state-root"],
   "memory-context": ["platform", "event", "query", "cwd"],
   "contract-lint": ["root"]
 };

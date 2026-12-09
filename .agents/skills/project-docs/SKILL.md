@@ -9,7 +9,7 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 
 ## 1. 動手前：Lookup 與評估
 
-對本次要動的路徑執行 Lookup：
+對本次要動的路徑執行 Lookup（編輯程式檔案前須至少對目標目錄執行一次；Claude／Codex 會在編輯工具前檢查，Antigravity 由結束檢查把關）：
 
 ```text
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'

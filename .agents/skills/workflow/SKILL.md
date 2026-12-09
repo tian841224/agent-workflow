@@ -7,7 +7,7 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 結束 hook（`stop-check`）比對工作樹的基準快照：session 開始時建立，有未完成的變更時沿用舊基準，開發完畢放行後推進到目前狀態。相對基準改過程式時，只有符合下列其一才能結束：
 
-- **開發完畢**：以目前的程式，至少 1 筆 `check-run` 通過，且跑過的每個檢查最近一次都通過；本次改過的專案文件格式正確；有結果為 `pass` 的 review 紀錄，或（僅限純非邏輯變更）略過理由。
+- **開發完畢**：以目前的程式，改動到的程式目錄已執行過 `project-doc --action Lookup`；多檔案或新增程式檔案時已建立開發紀錄；至少 1 筆 `check-run` 通過，且跑過的每個檢查最近一次都通過；本次改過的專案文件格式正確；有結果為 `pass` 的 review 紀錄（命中資安邊界時須同時具備 `--role code` 與 `--role security`），或（僅限純非邏輯變更）略過理由。
 - **暫停**：已執行 `agent-workflow pause --reason "<理由>"`。
 
 「程式」指純文件（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`）、版控與編輯器設定檔、靜態圖片以外的所有檔案。下列也算程式：`AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`CLAUDE.local.md`、`GEMINI.md`、`SKILL.md`（不分大小寫）、skill 目錄（含有任何大小寫的 `SKILL.md`）內的 `.md`、`.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`，以及 `CMakeLists.txt`、`requirements*.txt`、`constraints*.txt` 與 `requirements/` 目錄內的 `.txt`。被擋下時，輸出會列出缺少的項目與補救指令。同一組缺少項目連續擋下 8 次後，hook 放行這一次並列出仍缺的項目，結束回報要告知使用者哪些未完成；基準不推進，下次結束照常檢查。

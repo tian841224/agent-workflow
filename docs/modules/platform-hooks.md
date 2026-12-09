@@ -16,9 +16,9 @@ covers:
 
 ## Responsibility
 
-平台 hook templates 把 runtime 接到三個平台：session 開始時建立或沿用工作樹基準（`session-start`），agent 結束時檢查是否可以結束（`stop-check`），以及在 agent 寫回覆前注入臺灣用詞清單（`locale-context`）與其他平台的原生記憶（`memory-context`）。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）只擋 reviewer subagent 的工具呼叫；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
+平台 hook templates 把 runtime 接到三個平台：session 開始時建立或沿用工作樹基準（`session-start`），agent 結束時檢查是否可以結束（`stop-check`），以及在 agent 寫回覆前注入臺灣用詞清單（`locale-context`）與其他平台的原生記憶（`memory-context`）。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）擋下 reviewer subagent 的非唯讀呼叫，並在主 agent 編輯程式檔案前檢查該目錄是否已執行 `project-doc --action Lookup`；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
 
-`review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。判斷只看 payload，不讀狀態檔、不取鎖、不跑 git：`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不輸出並放行。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
+`review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。reviewer 的唯讀判斷只看 payload，不讀狀態檔、不取鎖、不跑 git：`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不對 reviewer 做限制；主 agent 的編輯工具（Claude `Edit`／`Write`／`MultiEdit`／`NotebookEdit`、Codex `apply_patch`）則會透過 `worktreeRoot` 與工作樹狀態檔中的 `lookup_dirs` 檢查該程式目錄是否已執行 `project-doc --action Lookup`。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
 
 Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，不註冊 Git guard hook。Claude 另由安裝器把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，由平台跳出確認。
 
