@@ -77,8 +77,8 @@ if (!files.length) {
 }
 
 console.error(`run-tests: profile=${profile} files=${files.length}`);
-// scratch 拒絕路徑中的 symlink；macOS 的 tmpdir() 位於 /var（指向 /private/var），所以先取 realpath。
-const scratchRoot = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(realpathSync(tmpdir()), "agent-workflow-test-state");
+// scratch 拒絕路徑中的 symlink；macOS 的 tmpdir() 位於 /var（指向 /private/var），所以先取 realpath。用 native 版本，Windows 的 8.3 短檔名（RUNNER~1）才會展開，與 project-doc 的 realpathSync.native 比較時才一致。
+const scratchRoot = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(realpathSync.native(tmpdir()), "agent-workflow-test-state");
 sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
 const scratch = createScratch({ root: scratchRoot, kind: "run", owner: `test-run:${process.pid}` });
 let status = 1;

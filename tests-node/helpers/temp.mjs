@@ -17,8 +17,8 @@ after(() => {
 
 export function fixtureTemp(prefix) {
   const scope = createScratch({
-    // 與 scripts/run-tests.mjs 相同：scratch 拒絕含 symlink 的路徑，macOS 的 tmpdir() 需先取 realpath。
-    root: process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(realpathSync(tmpdir()), "agent-workflow-test-state"),
+    // 與 scripts/run-tests.mjs 相同：scratch 拒絕含 symlink 的路徑，macOS 的 tmpdir() 需先取 realpath；用 native 版本才會展開 Windows 的 8.3 短檔名。
+    root: process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(realpathSync.native(tmpdir()), "agent-workflow-test-state"),
     kind: "run",
     owner: prefix
   });
