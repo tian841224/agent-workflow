@@ -21,11 +21,19 @@ async function dead(pid) {
 // Stands in for claude.exe or codex: it owns one long-lived child and runs the hook as its own
 // child, which is the ancestry a real platform gives the hook. The hook must kill the child and
 // spare itself and the agent.
-const FAKE_AGENT = `import { spawn, spawnSync } from "node:child_process";
+// The hook runs asynchronously, as a real agent runs it: a blocked event loop never reaps the child the hook
+// kills, so on Linux and macOS it stays a zombie that process.kill(pid, 0) still reports as alive.
+const FAKE_AGENT = `import { spawn } from "node:child_process";
 const [bundle, state, platform, payload] = process.argv.slice(2);
 const victim = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 await new Promise((resolve) => setTimeout(resolve, 300));
-const run = spawnSync(process.execPath, [bundle, "session-cleanup", "--platform", platform, "--state-root", state], { input: payload, encoding: "utf8" });
+const run = await new Promise((resolve) => {
+  const hook = spawn(process.execPath, [bundle, "session-cleanup", "--platform", platform, "--state-root", state], { stdio: ["pipe", "pipe", "inherit"] });
+  let stdout = "";
+  hook.stdout.on("data", (chunk) => { stdout += chunk; });
+  hook.on("close", (status) => resolve({ status, stdout }));
+  hook.stdin.end(payload);
+});
 console.log(JSON.stringify({ victim: victim.pid, status: run.status, stdout: run.stdout }));
 // Stay alive: on Windows a child dies with its parent, which would hide whether the hook killed it.
 setInterval(() => {}, 1000);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -699,6 +699,27 @@ test("a global CLI shim resolves its recorded source from the managed state root
   });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /"valid":true/);
+});
+
+test("the installed global CLI file is executable on POSIX and keeps its recorded content hash", { skip: process.platform === "win32" ? "Windows has no execute bit; its agent-workflow.cmd shim calls node explicitly" : false }, () => {
+  const root = fixtureTemp("agent-workflow-cli-mode-");
+  const state = join(root, "state");
+  const bin = join(root, "npm");
+  mkdirSync(bin, { recursive: true });
+  const env = { ...process.env, AGENT_WORKFLOW_STATE_ROOT: state, AGENT_WORKFLOW_CLI_DIR: bin, USERPROFILE: root, HOME: root };
+  const install = (command) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", command, "--non-interactive", "--skills", "workflow", "--state-root", state, "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")], { cwd: process.cwd(), env, encoding: "utf8" });
+  const cli = join(bin, "agent-workflow");
+  const recorded = () => JSON.parse(readFileSync(join(state, "managed-runtime.json"))).files.find((record) => record.kind === "cli-shim" && record.path === cli);
+
+  const setup = install("install");
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.equal(statSync(cli).mode & 0o111, 0o111, "npm bin entries must be runnable by the shell, not only through `node <file>`");
+  assert.equal(recorded().sha256, createHash("sha256").update(readFileSync(cli)).digest("hex"), "the recorded hash is of the content, so the mode change leaves it intact");
+
+  // A later repair replaces the file through a fresh temp file, which must not drop the mode again.
+  const repair = install("repair");
+  assert.equal(repair.status, 0, repair.stderr);
+  assert.equal(statSync(cli).mode & 0o111, 0o111);
 });
 
 test("repair removes legacy runtime files after replacing the bundle", () => {

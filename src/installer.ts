@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -174,7 +174,11 @@ function installCliShims(runtimeBundle: string, options: InstallOptions, records
   if (!binDirectory || !existsSync(binDirectory)) return undefined;
   const staged: FileRecord[] = [];
   try {
-    copyFile(runtimeBundle, join(binDirectory, "agent-workflow"), staged, "cli-shim", options.dryRun);
+    const cli = join(binDirectory, "agent-workflow");
+    copyFile(runtimeBundle, cli, staged, "cli-shim", options.dryRun);
+    // writeAtomic leaves the file 0644; without the execute bit a POSIX shell cannot run the command by name.
+    // The recorded sha256 is of the content, so the mode change does not affect it.
+    if (process.platform !== "win32" && !options.dryRun) chmodSync(cli, 0o755);
     if (process.platform === "win32") {
       const shim = `@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n"${process.execPath}" "%~dp0agent-workflow" %*\r\nexit /b %ERRORLEVEL%\r\n`;
       if (!options.dryRun) writeAtomic(join(binDirectory, "agent-workflow.cmd"), Buffer.from(shim));
