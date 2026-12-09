@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
@@ -16,7 +17,8 @@ after(() => {
 
 export function fixtureTemp(prefix) {
   const scope = createScratch({
-    root: process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(tmpdir(), "agent-workflow-test-state"),
+    // 與 scripts/run-tests.mjs 相同：scratch 拒絕含 symlink 的路徑，macOS 的 tmpdir() 需先取 realpath。
+    root: process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(realpathSync(tmpdir()), "agent-workflow-test-state"),
     kind: "run",
     owner: prefix
   });

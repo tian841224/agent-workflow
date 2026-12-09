@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -77,7 +77,8 @@ if (!files.length) {
 }
 
 console.error(`run-tests: profile=${profile} files=${files.length}`);
-const scratchRoot = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(tmpdir(), "agent-workflow-test-state");
+// scratch 拒絕路徑中的 symlink；macOS 的 tmpdir() 位於 /var（指向 /private/var），所以先取 realpath。
+const scratchRoot = process.env.AGENT_WORKFLOW_TEST_STATE_ROOT || join(realpathSync(tmpdir()), "agent-workflow-test-state");
 sweepScratch(scratchRoot, { deadline: Date.now() + 1000 });
 const scratch = createScratch({ root: scratchRoot, kind: "run", owner: `test-run:${process.pid}` });
 let status = 1;

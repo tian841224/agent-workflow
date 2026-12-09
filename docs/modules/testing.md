@@ -36,6 +36,8 @@ covers:
 測試不得寫入真實 state root 與全域 CLI 目錄：`scripts/run-tests.mjs` 為測試子行程設定暫存的 `AGENT_WORKFLOW_STATE_ROOT` 與 `AGENT_WORKFLOW_CLI_DIR`，結束後移除；測試自己設定的值照常覆蓋。直接執行 `node --test` 不受這項保護，所以把 `AGENT_WORKFLOW_STATE_ROOT` 設成安裝用 state root 的測試要一併設定 `AGENT_WORKFLOW_CLI_DIR`。
 文件檢查器自身的解析、錯誤偵測與輸出契約仍是程式行為，使用 fixture 驗證；不把現有 repo 的文件品質當成測試通過條件。
 
+scratch 拒絕路徑中任何一層是 symlink，所以測試預設的 scratch 根目錄取 `tmpdir()` 的 realpath（macOS 的 `/var` 指向 `/private/var`）；runner 與 `tests-node/helpers/temp.mjs` 兩處都要維持這個處理。
+
 清理失敗會讓測試失敗，不能把殘留當成成功。測試 runner 以獨立 `AGENT_WORKFLOW_TEST_STATE_ROOT` 管理批次與 fixture，保留命令失敗的 exit code；異常中止的 scope 由後續啟動補清。細節見 [暫存清理](scratch-cleanup.md)。
 
 ## Unverified

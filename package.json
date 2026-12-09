@@ -17,6 +17,7 @@
     "templates/",
     "scripts/weekly-memory-review.mjs",
     "README.md",
+    "AGENTS.md",
     "docs/"
   ],
   "scripts": {
