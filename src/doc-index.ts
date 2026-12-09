@@ -1,10 +1,10 @@
-// Project-document cards, index and format rules shared by `project-doc` and the stop hook, which
-// runs a document Check from the lightweight hook bundle. A card is the frontmatter that makes a
+// Project-document cards, index and format rules behind `project-doc` and the Lookup the hooks and
+// the review brief show. A card is the frontmatter that makes a
 // Markdown file findable (`covers`, with a `description`); `doc_type` is optional and only opts the document
 // in to the workflow's section format.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
-import { JsonObject, isWithin, normalizeRepoPath, sha256 } from "./core.js";
+import { JsonObject, isWithin, normalizeRepoPath } from "./core.js";
 
 // Repo-wide overviews are candidates, not implicit reads: Lookup lists them without matching covers.
 export const OVERVIEW_TYPES = ["architecture", "glossary"];
@@ -57,14 +57,8 @@ export function cardOf(content: string): Card | undefined {
 }
 
 // The frontmatter doc_type that opts a file in to the workflow's section format; undefined otherwise.
-export function docTypeOf(content: string): string | undefined {
+function docTypeOf(content: string): string | undefined {
   return cardOf(content)?.docType;
-}
-
-// Equal keys mean a card change that moves nothing in the index; an absent or non-card file has the empty key.
-export function cardKey(content: string | undefined): string {
-  const card = content === undefined ? undefined : cardOf(content);
-  return card ? JSON.stringify(card) : "";
 }
 
 export function cardWarnings(body: string): string[] {
@@ -111,9 +105,8 @@ export function checkDocument(root: string, docRoot: string, path: string, entri
 }
 
 // The format rules a document's own content decides: frontmatter, covers, and, for a document that
-// declares a doc_type, the type and its sections. The stop hook runs it on a document's baseline content
-// to tell a document that once met the format from one that never did.
-export function formatIssues(body: string): string[] {
+// declares a doc_type, the type and its sections.
+function formatIssues(body: string): string[] {
   const headerMatch = body.match(FRONTMATTER);
   if (!headerMatch) return ["missing or invalid frontmatter"];
   const header = headerMatch[1];
@@ -131,7 +124,7 @@ export function formatIssues(body: string): string[] {
   return issues;
 }
 
-// Shared by `project-doc --action Lookup` and the review/stop reminders, so all of them route an
+// Shared by `project-doc --action Lookup`, the Lookup note shown at an edit and the review brief, so all of them route an
 // agent to the same documents for the same paths.
 export function lookupDocs(root: string, docRoot: string, requestedPaths: string[], known?: JsonObject[]): JsonObject {
   const result = known || docs(root, docRoot);
@@ -175,7 +168,7 @@ export function isDocExemptPath(path: string): boolean {
 // Project documents that predate the workflow have no card, so `covers` never routes an agent to
 // them. Lookup lists the Markdown under docs/ and every README whose text names a changed path, its
 // directory or the directory's name, and leaves it to the agent whether any of them matters.
-const UNINDEXED_LIMIT = 20;
+const UNINDEXED_LIMIT = 5;
 const UNINDEXED_FILE_LIMIT_BYTES = 256 * 1024;
 const UNINDEXED_MATCH_LENGTH = 200;
 const UNINDEXED_TITLE_LENGTH = 120;
@@ -280,111 +273,6 @@ export function relatedUnindexed(root: string, docRoot: string, requested: strin
   return { related_unindexed: related, ...(hits.length > UNINDEXED_LIMIT ? { related_unindexed_truncated: hits.length - UNINDEXED_LIMIT } : {}), ...(scan.incomplete || requested.length > UNINDEXED_PATH_LIMIT ? { related_unindexed_incomplete: true } : {}) } as unknown as JsonObject;
 }
 
-// Lines of `before` (trimmed, without blanks, in order) that do not appear in `after`: what a change took away.
-export function removedLines(before: string, after: string): string[] {
-  const kept = new Set(after.split(/\r?\n/).map((line) => line.trim()));
-  return [...new Set(before.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !kept.has(line)))];
-}
-
-// What a removed line may have been naming: inline code, a path (has a slash, or a file extension) or a
-// command such as `make <target>`. Words shorter than 4 characters, ubiquitous file names and commands,
-// and generic directory names say nothing about the change and are skipped.
-const MENTION_LIMIT = 50;
-const MENTION_TOKEN_LIMIT = 300;
-const MENTION_MIN_LENGTH = 4;
-const MENTION_MAX_LENGTH = 80;
-const GENERIC_TOKENS = new Set(["package.json", "package-lock.json", "tsconfig.json", "readme.md", "agents.md", "claude.md", "gemini.md", "skill.md", "go.mod", "go.sum", ".gitignore", "node_modules", "make test", "make build", "make lint", "npm test", "npm run test", "npm run build", "npm run lint"]);
-const NON_FILE_EXTENSIONS = new Set(["com", "org", "net", "io", "dev", "co"]);
-const COMMAND_TOKEN = /(?<![\w-])(?:make|npm run|pnpm run|yarn|just)[ \t]+[A-Za-z0-9][\w:./-]*/g;
-const INSTRUCTION_FILE_NAMES = new Set(["readme.md", "agents.md", "claude.md", "gemini.md", "skill.md"]);
-const AGENT_DIRECTORY_NAMES = new Set([".claude", ".codex", ".gemini", ".agents", ".agent"]);
-
-function usableToken(raw: string, fromCode: boolean): string | undefined {
-  const token = raw.trim().replace(/^\.\//, "").replace(/[.,;:)]+$/, "");
-  if (token.length < MENTION_MIN_LENGTH || token.length > MENTION_MAX_LENGTH || !/[A-Za-z]/.test(token)) return undefined;
-  if (GENERIC_TOKENS.has(token.toLowerCase()) || GENERIC_NAMES.has(token.replace(/\/+$/, "").toLowerCase())) return undefined;
-  // A plain word in backticks (`value`, `true`) is a name for anything; one with structure is specific.
-  if (fromCode && !/[/.\-_:\s]|[a-z][A-Z]/.test(token)) return undefined;
-  return token;
-}
-
-// `strong` marks what is named on purpose: inline code and a deleted file's own path. Bare words are weak.
-export type MentionToken = { token: string; strong: boolean };
-
-function mentionTokens(line: string): MentionToken[] {
-  const found: MentionToken[] = [];
-  const add = (raw: string, strong: boolean, fromCode = false): void => { const token = usableToken(raw, fromCode); if (token) found.push({ token, strong }); };
-  for (const span of line.matchAll(/`([^`\n]+)`/g)) add(span[1], true, true);
-  const plain = line.replace(/`[^`\n]*`/g, " ").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ");
-  for (const command of plain.matchAll(COMMAND_TOKEN)) add(command[0].replace(/\s+/g, " "), false);
-  for (const word of plain.matchAll(/[\w@~./-]+/g)) {
-    const text = word[0].replace(/[.,;:)]+$/, "");
-    const extension = /^[\w-][\w.-]*[\w-]\.([A-Za-z][A-Za-z0-9]{0,5})$/.exec(text)?.[1];
-    const slashes = text.split("/").length - 1;
-    const pathLike = slashes > 0 && !text.startsWith("//") && (slashes > 1 || text.endsWith("/") || extension !== undefined || text.length >= 8);
-    if (pathLike || (extension !== undefined && !NON_FILE_EXTENSIONS.has(extension.toLowerCase()))) add(text, false);
-  }
-  return found;
-}
-
-// A deleted file's path is a token whatever its shape (Makefile, a/b.sh); only length and the generic list apply.
-export function pathMention(path: string): MentionToken | undefined {
-  const token = usableToken(path, false);
-  return token ? { token, strong: true } : undefined;
-}
-
-// Tokens named by the lines `before` has and `after` lacks, minus those `after` still names anywhere: a
-// reworded line that keeps its token removed nothing. Only prose (documents) is read for tokens; the lines
-// of a code file are identifiers and string literals, whose names say nothing about what a document mentions.
-export function removedTokens(before: string, after: string, prose: boolean): MentionToken[] {
-  if (!prose) return [];
-  const kept = new Set(after.split(/\r?\n/).flatMap((line) => mentionTokens(line).map((item) => item.token)));
-  const result = new Map<string, MentionToken>();
-  for (const line of removedLines(before, after)) for (const item of mentionTokens(line)) {
-    if (kept.has(item.token)) continue;
-    const known = result.get(item.token);
-    if (!known) result.set(item.token, item); else if (item.strong) known.strong = true;
-  }
-  return [...result.values()];
-}
-
-// Documents that still mention something a change removed from a file: every Markdown under the doc root,
-// plus README/AGENTS/CLAUDE/GEMINI/SKILL files anywhere and any Markdown inside an agent configuration
-// directory. The file a token was removed from is not listed for that token (its own remaining text is
-// part of the change under review).
-export function removedMentions(root: string, docRoot: string, removed: { path: string; tokens: MentionToken[] }[], visitLimit = UNINDEXED_VISIT_LIMIT): JsonObject {
-  const origins = new Map<string, Set<string>>();
-  const strong = new Set<string>();
-  for (const { path, tokens } of removed) for (const { token, strong: named } of tokens) {
-    (origins.get(token) ?? origins.set(token, new Set()).get(token)!).add(path);
-    if (named) strong.add(token);
-  }
-  // One alternation over every token costs time in proportion to tokens x document lines, so a change that
-  // removes thousands of lines searches the strong tokens first and a bounded number in all.
-  const ordered = [...origins.keys()].sort((left, right) => Number(strong.has(right)) - Number(strong.has(left)));
-  const tokenCut = ordered.length > MENTION_TOKEN_LIMIT;
-  const pattern = tierPattern(ordered.slice(0, MENTION_TOKEN_LIMIT), "A-Za-z0-9_-", "g");
-  if (!pattern) return { removed_mentions: [] };
-  const accept = (name: string, next: string, base: string): boolean => name.endsWith(".md") && (isWithin(next, base) || INSTRUCTION_FILE_NAMES.has(name.toLowerCase()) || relative(root, next).split(/[\\/]/).some((segment) => AGENT_DIRECTORY_NAMES.has(segment)));
-  const scan = unindexedCandidates(root, docRoot, visitLimit, accept);
-  const hits: { token: string; path: string; line: number; text: string }[] = [];
-  for (const file of scan.files) {
-    let body: string;
-    try { if (statSync(file).size > UNINDEXED_FILE_LIMIT_BYTES) continue; body = readFileSync(file, "utf8"); } catch { continue; }
-    const path = relative(root, file).replaceAll("\\", "/");
-    body.split(/\r?\n/).forEach((text, index) => {
-      for (const token of new Set([...text.matchAll(pattern)].map((match) => match[0]))) {
-        if (origins.get(token)?.has(path)) continue;
-        const trimmed = text.trim();
-        hits.push({ token, path, line: index + 1, text: trimmed.length > UNINDEXED_MATCH_LENGTH ? `${trimmed.slice(0, UNINDEXED_MATCH_LENGTH)}…` : trimmed });
-      }
-    });
-  }
-  const order = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
-  hits.sort((left, right) => order(left.path, right.path) || left.line - right.line || order(left.token, right.token));
-  return { removed_mentions: hits.slice(0, MENTION_LIMIT), ...(hits.length > MENTION_LIMIT ? { removed_mentions_truncated: hits.length - MENTION_LIMIT } : {}), ...(scan.incomplete || tokenCut ? { removed_mentions_incomplete: true } : {}) } as unknown as JsonObject;
-}
-
 // The index block in the architecture document is generated from the cards, so it is never edited by
 // hand and is replaced as a whole.
 export const INDEX_START = "<!-- agent-workflow:doc-index:start -->";
@@ -443,19 +331,4 @@ export function applyIndex(body: string, lines: string[]): string {
   if (section === undefined) return `${body.replace(/\s+$/, "")}${eol}${eol}## Documents${eol}${eol}${block}${eol}`;
   const tail = body.slice(section);
   return `${body.slice(0, section).replace(/\s+$/, "")}${eol}${eol}${block}${eol}${tail ? eol + tail : ""}`;
-}
-
-// The architecture document (repo-relative) whose index block no longer matches the cards, with a digest
-// of the index it should hold, or undefined when it matches or there is no single architecture document.
-// The digest tells two stale states apart, so a reminder is not silenced by an earlier one. Scans the whole doc root, so callers run
-// it only after a card changed.
-export function indexOutdated(root: string, docRoot: string): { path: string; digest: string } | undefined {
-  const entries = docs(root, docRoot);
-  const architecture = architectureDocs(entries);
-  if (architecture.length !== 1) return undefined;
-  const body = readFileSync(architecture[0], "utf8");
-  const lines = indexLines(root, entries, architecture[0]);
-  let current: boolean;
-  try { current = applyIndex(body, lines) === body; } catch { current = false; }
-  return current ? undefined : { path: relative(root, architecture[0]).replaceAll("\\", "/"), digest: sha256(lines.join("\n")) };
 }

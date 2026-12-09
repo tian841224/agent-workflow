@@ -27,7 +27,9 @@ const RETIRED: { pattern: RegExp; replacement: string }[] = [
   { pattern: /\b(?:session-cleanup|task-reminder|edit-reminder)\b/, replacement: "nothing: v8 hooks are session-start, stop-check, locale-context and memory-context" },
   { pattern: /\bmanaged_change\b/, replacement: "the workflow skill's rule: every code change ends with checks and review" },
   { pattern: /\b(?:implementation-spec|codebase-design|architecture-review|root-cause|operational-verification|task-retrospective)\b/, replacement: "the v8 skills: spec, architecture, diagnosing-bugs, testing or workflow" },
-  { pattern: /skills\/(?:planning|tdd)\b|skill:(?:planning|tdd)\b/, replacement: "the spec or testing skill" }
+  { pattern: /skills\/(?:planning|tdd)\b|skill:(?:planning|tdd)\b/, replacement: "the spec or testing skill" },
+  { pattern: /\breview-capture\b/, replacement: "the security-boundary hook, which only reads the code reviewer's closing 資安邊界 line" },
+  { pattern: /\b(?:removed_mentions|unverified_build_files|untested_files|integration_marker|report_sources)\b/, replacement: "nothing: the coverage, removed-mention, Go-inference and build-file mechanisms were removed (see docs/discussions/2026-12-workflow-redesign.md)" }
 ];
 const SCANNED = [".agents", "adapters", "docs", "README.md", "AGENTS.md"];
 // Dated history, discussion, plan and review records describe the contract as it was when written.

@@ -11,20 +11,20 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 
 一律使用下列用語，不替換成其他說法：
 
-- **Module**：任何有 interface 與 implementation 的東西，刻意不限尺度：函式、類別、套件或跨層的一段功能都算。不用 unit、component、service。
-- **Interface**：呼叫端正確使用 module 需要知道的一切：型別簽章，加上不變式、順序限制、錯誤模式、必要設定與效能特性。不用 API 或 signature（只涵蓋型別層面）。
-- **Implementation**：module 背後的程式碼。與 **Adapter** 不同：一個東西可以是大 implementation 上的小 adapter（Postgres repo），也可以是小 implementation 上的大 adapter（in-memory fake）。討論 seam 時說 adapter，其餘說 implementation。
-- **Depth**：interface 提供的槓桿。呼叫端（或測試）每多學一單位 interface，能驅動多少行為。小 interface 藏大量行為是 **deep**；interface 和 implementation 一樣複雜是 **shallow**。
-- **Seam**（Michael Feathers）：不必改它本身就能替換行為的位置，也就是 module interface 所在的地方。seam 放哪裡是獨立於內容的設計決定。不用 boundary（與 DDD 的 bounded context 混淆）。
-- **Adapter**：在某個 seam 上滿足 interface 的具體實作。描述的是**角色**（填哪個位置），不是內容。
+- **Module**：任何有 interface 與 implementation 的東西，不限尺度（函式、類別、套件、跨層的一段功能）。不用 unit、component、service。
+- **Interface**：呼叫端正確使用 module 需要知道的一切，含型別簽章、不變式、順序限制、錯誤模式、必要設定與效能特性。不用 API 或 signature。
+- **Implementation**：module 背後的程式碼。
+- **Depth**：interface 提供的槓桿。小 interface 藏大量行為是 **deep**；interface 和 implementation 一樣複雜是 **shallow**。
+- **Seam**：不必改它本身就能替換行為的位置，也就是 module interface 所在的地方。不用 boundary。
+- **Adapter**：在某個 seam 上滿足 interface 的具體實作；描述的是**角色**，不是內容。
 
 ## 判準
 
-- **Depth 是 interface 的性質，不是 implementation 的性質。** module 可以同時有外部 seam（interface 所在）與內部 seam（只供自身實作與測試），只有外部的需要 deep。
+- **Depth 是 interface 的性質。** module 可以同時有外部 seam 與內部 seam（只供自身實作與測試），只有外部的需要 deep。
 - **Delete test**：想像整個刪掉這個 module。複雜度跟著消失，代表它只是 pass-through，刪掉；複雜度在 N 個呼叫端重新長出來，代表它值得存在。
 - **一個 adapter 只是假設的 seam，兩個才是真的。** 有東西實際在那裡變化之前，不引入 seam。
-- **檔案大小只是線索，不是缺陷。** 真正的問題是責任混雜、局部性差、缺少 seam 或難以驗證。
-- **最小正確變更以修改後的結構衡量，不以 diff 行數衡量**：逐次的小 diff 會累積成難以收斂的技術債。
+- **檔案大小只是線索**；真正的問題是責任混雜、局部性差、缺少 seam 或難以驗證。
+- **最小正確變更以修改後的結構衡量，不以 diff 行數衡量。**
 
 ## 設計：實作者的設計檢查
 
@@ -61,13 +61,7 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 
 ### Reviewer 的架構檢查
 
-每次 review 都做，包含邏輯類小修改。只對本次的變更提出 finding，等級依 [review-checklists](../workflow/review-checklists.md) 的 P1～P3 定義。
-
-- 依賴方向與分層規則（`docs/architecture.md`）是否被違反。
-- 有沒有新增只轉呼叫的包裝。
-- 修改碰到共用 helper 時，一起讀同目錄的同類 helper，檢查是否疊加出多餘的包裝層，或出現設計檢查列出的 helper 情況卻沒有直接修改 helper。
-- 新增與修改的程式是否符合規範條目的目標寫法。
-- 實作者做過設計檢查時（結論在規格的 Scope），判斷結論是否成立。
+每次 review 都做，包含邏輯類小修改，項目見 [review-checklists](../workflow/review-checklists.md) 的「架構」列；只對本次的變更提出 finding。
 
 ### 架構評估
 
@@ -83,7 +77,7 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 
 解釋程式為什麼長成現在這樣時也適用：有 `git log -L`、`git blame` 或 decision 文件佐證的歷史是 `static fact`，並引用該 commit 或文件；否則標為 `hypothesis`。推測出來的修改經過讀起來像事實，會讓後續決定建立在錯誤前提上。
 
-以 repo 自己的用語與既有架構為基準。不因外部架構範本這樣做，就建議換框架、重寫目錄、拆微服務或新增抽象。優先漸進遷移，不建議整體重寫。
+以 repo 自己的用語與既有架構為基準，優先漸進遷移，不建議整體重寫。
 
 每個重要發現包含：
 
@@ -93,10 +87,8 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 4. 最小的建議邊界調整
 5. 需要的驗證，以及是否實際執行過
 
-聚焦在被問的架構問題。有幫助時明列非目標，例如框架遷移、大範圍改名、效能 benchmark、滲透測試或完整的執行驗收。
-
 ## 規範條目
 
-規範條目是 module 文件裡「該怎麼寫」的規定，記目標寫法、舊寫法與「舊寫法不沿用」，用來漸進遷移：新增與修改的程式照目標寫法，其餘位置的舊寫法留在條目中，不在本次順手遷移；全部遷移完成後刪除條目。條目的格式與建立時機依 [project-docs](../project-docs/SKILL.md)。
+規範條目是 module 文件裡「該怎麼寫」的規定（格式與建立時機依 [project-docs](../project-docs/SKILL.md)），用來漸進遷移：新增與修改的程式照目標寫法，其餘位置的舊寫法留在條目中，不在本次順手遷移。
 
 規範條目以文件為準：程式不符代表該處尚未遷移，不代表文件過時。同一件事在同目錄有兩種以上寫法、文件與既有決策又判定不了目標寫法時，列出兩種寫法的位置與差異，由使用者決定。

@@ -18,7 +18,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" review-capture --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" security-boundary --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" lookup-context --platform Claude --state-root \"{{STATE_ROOT}}\"",
             "timeout": 15
           }
         ]

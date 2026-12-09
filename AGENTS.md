@@ -38,7 +38,7 @@ brief 寫明目標、範圍與要回報的項目（複審的 brief 由 `review-m
 
 ## Code review
 
-reviewer 的 brief 由 `review-mark --prepare` 產生（流程見 [review](.agents/skills/workflow/review.md)，等級定義見 [review-checklists](.agents/skills/workflow/review-checklists.md)），不手寫派工內容。每個 finding 標示等級；核對成立後依等級處理：
+流程見 [review](.agents/skills/workflow/review.md)，等級定義見 [review-checklists](.agents/skills/workflow/review-checklists.md)。每個 finding 標示等級；核對成立後依等級處理：
 
 | 等級 | 處理 |
 |---|---|
@@ -46,7 +46,7 @@ reviewer 的 brief 由 `review-mark --prepare` 產生（流程見 [review](.agen
 | P2 | 預設修正；不修時寫明理由 |
 | P3 | 這一輪有要修正的 P1／P2 時一併修正，否則不處理，也不影響通過 |
 
-記 `pass` 時，每條不修的 finding 都要用 `--decline` 寫明理由。
+記 `pass` 時，每條不修的 finding 都要在 `--summary` 寫明理由。
 
 ## Pointers
 

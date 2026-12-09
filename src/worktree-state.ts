@@ -7,23 +7,26 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync 
 import { homedir } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
 import { JsonObject, git, isWithin, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
-import type { MentionToken } from "./doc-index.js";
-import type { ReportSource, ReviewFinding, RoleRun } from "./review-brief.js";
-import { cardKey, cardOf, checkDocument, docTypeOf, formatIssues, indexOutdated, isDocExemptPath, lookupDocs, pathMention, relatedUnindexed, removedMentions, removedTokens } from "./doc-index.js";
+import type { DocRef, RoleRun } from "./review-brief.js";
+import { isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
 export type Snapshot = { head_sha: string; file_digests: Digests };
-// The latest final-check: the code fingerprint it ran against and the commands it ran, in order, up to the first failure.
-export type FinalCheckRecord = { fingerprint: string; passed: boolean; commands: { command: string; exit_code: number }[]; ci_only_files: string[]; unverified_build_files: string[]; untested_files?: string[]; at: string };
+// The latest final-check: the code fingerprint it ran against, where the commands came from (see test-plan.ts) and the
+// commands it ran, in order, up to the first failure. reason is the agent's own, kept when the commands are its proposal.
+export type FinalCheckRecord = { fingerprint: string; passed: boolean; source: string; reason?: string; commands: { command: string; exit_code: number }[]; ci_only_files: string[]; at: string };
 // Only a "pass" review satisfies condition A; a "fail" review is kept as the next round's delta base.
 export type ReviewResult = "pass" | "fail";
 export type ReviewRole = "code" | "security";
+export type SecurityAnswer = "yes" | "no";
 export type ReviewRecord =
-  // report_sources: where the reports behind this record came from. "report" is a text the main agent handed over,
-  // which nothing proves a reviewer wrote; "hook" is a reply the Claude hook filed under a brief it dispatched.
-  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; findings?: ReviewFinding[]; report_sources?: ReportSource[]; at: string }
+  // security_boundary: the code reviewer's judgement of whether the change touches authentication, authorization, money,
+  // secrets or external input; "yes" makes a security review necessary once the code review has passed. code_fingerprint:
+  // a security pass recorded after the fix of its own findings, where the code review passed one fingerprint earlier.
+  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; code_fingerprint?: string; at: string }
   | { kind: "skip"; reason: string; fingerprint: string; at: string };
+export type ReviewEntry = Extract<ReviewRecord, { kind: "review" }>;
 export type WorktreeState = {
   version: 1;
   worktree: string;
@@ -34,7 +37,7 @@ export type WorktreeState = {
   // The full fingerprint the last review-mark --prepare handed to the reviewer; a review result is
   // accepted only while the worktree still matches it. baseline_rebuilt marks a --prepare taken
   // against a baseline that has since been rebuilt, which no result can use any more.
-  // roles holds the briefs, what was dispatched and the reports collected for this --prepare (see review-brief.ts).
+  // roles holds the briefs of this --prepare and the code reviewer's security-boundary answer (see review-brief.ts).
   prepared: { fingerprint: string; at: string; baseline_rebuilt?: true; roles?: Partial<Record<ReviewRole, RoleRun>> } | null;
   // The user's original request and confirmed spec, copied verbatim into every reviewer brief; kept for the
   // lifetime of the baseline, so only the first --prepare against a baseline has to supply it.
@@ -43,9 +46,6 @@ export type WorktreeState = {
   notices: string[];
   // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
   stop_blocks: { count: number; signature: string } | null;
-  // Legacy-format documents already reported under the current baseline, so a session that only
-  // edits documents is not told the same thing at every stop.
-  legacy_noted?: string[];
   // Repo-relative directories for which project-doc --action Lookup has already been run under this baseline.
   lookup_dirs?: string[];
   updated_at: string;
@@ -247,40 +247,32 @@ function fingerprint(changes: Change[]): string {
   return sha256(changes.map((change) => `${change.path}\0${change.digest}`).sort().join("\n"));
 }
 
-// Information lines about changed documents that never block: a format that is not checked (the
-// project's own layout, or a duplicate doc_type it already had), a card without a description, and an
-// architecture document whose index block no longer matches the cards (`path` is that document).
-export type LegacyDoc = { path: string; reason: "format" | "duplicate" | "description" | "index"; digest?: string };
-export type Missing = { item: "check" | "doc" | "review"; detail: string; remedy: string };
+export type Missing = { item: "check" | "review"; detail: string; remedy: string };
 export type Evaluation = {
   changes: Change[];
   code: Change[];
   docs: Change[];
   checkFingerprint: string;
   reviewFingerprint: string;
-  docIssues: { path: string; issues: string[] }[];
-  legacyDocs: LegacyDoc[];
+  // True when a code review of this baseline judged that the change touches the security boundary.
   securityReviewRequired: boolean;
   missing: Missing[];
   // Roles whose review is still missing for the current code and documents; empty when nothing is required.
   missingReviewRoles: ReviewRole[];
-  // True when nothing blocks the stop: no code change and clean docs, or condition A.
+  // True when nothing blocks the stop: no code change, or condition A.
   passed: boolean;
 };
 
-const SECURITY_BOUNDARY_PATH = /(?:^|[/_.-])(?:auth|oauth|session|login|token|jwt|acl|rbac|policy|permission|security|secret|crypto|cipher|hash|password|pin|payment|billing|checkout|wallet|migration|migrations|sql|queries|hook|hooks|guard|middleware|proxy|cors|csrf|ratelimit|rate-limit|rate_limit|webhook|path-guard|review-guard|installer)(?:[._/-]|$)/i;
-const SECURITY_BOUNDARY_CAMEL = /(?:^|[/_.-]|(?<=[a-z]))(?:[Aa]uth|[Oo][Aa]uth|[Ss]ession|[Ll]ogin|[Tt]oken|[Jj]wt|[Pp]ermission|[Ss]ecurity|[Ss]ecret|[Cc]rypto|[Cc]ipher|[Pp]assword|[Pp]ayment|[Bb]illing|[Ww]allet|[Mm]igration|[Hh]ook|[Gg]uard|[Mm]iddleware|[Ww]ebhook|[Rr]ate[Ll]imit)(?:[._/-]|(?=[A-Z])|$)/;
-const SECURITY_BOUNDARY_PREFIXES = [".github/workflows/", "adapters/", "db/migrations/", "db/queries/"];
+const isReview = (record: ReviewRecord): record is ReviewEntry => record.kind === "review";
+export const reviewsOf = (state: WorktreeState, role: ReviewRole): ReviewEntry[] => state.reviews.filter(isReview).filter((record) => (record.role ?? "code") === role);
 
-export function securityReviewRequired(code: Change[]): boolean {
-  return code.some((change) => {
-    const posixPath = change.path.replaceAll("\\", "/");
-    const normalized = posixPath.toLowerCase();
-    return normalized.endsWith(".sql")
-      || SECURITY_BOUNDARY_PREFIXES.some((prefix) => normalized.startsWith(prefix))
-      || SECURITY_BOUNDARY_PATH.test(normalized)
-      || SECURITY_BOUNDARY_CAMEL.test(posixPath);
-  });
+// The code role has passed for a fingerprint: its own pass record, or a security pass that was recorded after the fix of its
+// findings and carries the fingerprint the code review passed at.
+export function codeReviewPassed(state: WorktreeState, fingerprint: string): boolean {
+  const code = reviewsOf(state, "code").filter((record) => record.fingerprint === fingerprint).at(-1);
+  if (code?.result === "pass") return true;
+  const security = reviewsOf(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1);
+  return security?.result === "pass" && !!security.code_fingerprint && reviewsOf(state, "code").some((record) => record.fingerprint === security.code_fingerprint && record.result === "pass");
 }
 
 // File names come from the repository, so control characters and line breaks are escaped before a
@@ -341,12 +333,13 @@ export function recordLookupDirs(root: string, repo: string, rawPaths: string[])
   });
 }
 
-function evaluateChanges(root: string, repo: string, state: WorktreeState, changes: Change[], withDocs: boolean): Evaluation {
+const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
+
+function evaluateChanges(root: string, state: WorktreeState, changes: Change[]): Evaluation {
   const code = changes.filter((change) => change.class === "code");
   const docs = changes.filter((change) => change.class === "doc");
   const checkFingerprint = fingerprint(code);
   const reviewFingerprint = fingerprint([...code, ...docs]);
-  const { issues: docIssues, legacy: legacyDocs } = withDocs ? documentIssues(root, repo, state, changes) : { issues: [], legacy: [] };
   const missing: Missing[] = [];
   if (code.length) {
     const record = state.final_check;
@@ -363,127 +356,42 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
       });
     }
   }
-  for (const entry of docIssues) missing.push({ item: "doc", detail: `${displayText(entry.path)}：${entry.issues.map(displayText).join("；")}`, remedy: docRemedy(entry) });
-  const securityRequired = securityReviewRequired(code);
-  // The latest record at the current fingerprint decides; when security boundary is touched, both code
-  // and security roles must have a passing review and --skip-reason cannot bypass security review.
+  // Whether a security review follows is the code reviewer's judgement, recorded with its result; one "yes" in this
+  // baseline's rounds keeps it required, since a later round that only sees a delta may not repeat it.
+  const securityRequired = code.length > 0 && reviewsOf(state, "code").some((record) => record.security_boundary === "yes");
+  // The latest record at the current fingerprint decides.
   const currentReviews = code.length ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint) : [];
   const latest = currentReviews.at(-1);
   const missingReviewRoles: ReviewRole[] = [];
   if (code.length) {
-    if (latest?.kind !== "skip") {
-      const codeReview = currentReviews.filter((record): record is Extract<ReviewRecord, { kind: "review" }> => record.kind === "review" && (record.role ?? "code") === "code").at(-1);
-      if (!(codeReview && codeReview.result === "pass")) {
-        missingReviewRoles.push("code");
-        missing.push({
-          item: "review",
-          detail: codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-          remedy: `${remedyCommand(root, "review-mark", "--prepare --spec <規格檔>")} 取得 review 範圍與 brief（規格檔是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略），派 reviewer 後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\"")}（有要修的 finding 時用 --result fail 記錄；僅限純非邏輯變更：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
-        });
-      }
-    }
-    if (securityRequired) {
-      const securityReview = currentReviews.filter((record): record is Extract<ReviewRecord, { kind: "review" }> => record.kind === "review" && record.role === "security").at(-1);
-      if (!(securityReview && securityReview.result === "pass")) {
+    const codeOk = latest?.kind === "skip" || codeReviewPassed(state, reviewFingerprint);
+    if (!codeOk) {
+      const codeReview = currentReviews.filter(isReview).filter((record) => (record.role ?? "code") === "code").at(-1);
+      missingReviewRoles.push("code");
+      missing.push({
+        item: "review",
+        detail: codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
+        remedy: `${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)} 取得 brief（規格是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略），派 reviewer 後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\" --security-boundary yes|no")}（有要修的 finding 時用 --result fail 記錄；Claude 的 hook 讀到 reviewer 的資安邊界回報時 --security-boundary 可省略；僅限純非邏輯變更：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
+      });
+    } else if (securityRequired) {
+      const securityReview = currentReviews.filter(isReview).filter((record) => record.role === "security").at(-1);
+      if (securityReview?.result !== "pass") {
         missingReviewRoles.push("security");
         missing.push({
           item: "review",
-          detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "本次變更命中資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
-          remedy: `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 用 --report 交回回報），再執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<security review 結果摘要>\"")}`
+          detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
+          remedy: !codeReviewPassed(state, reviewFingerprint)
+            ? `目前的變更只有 --skip-reason、沒有 code review 的 pass 紀錄，而 security 的 prepare 要在 code review 通過後才能執行：先做 code review（${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)}，派 code-reviewer 後記錄 --result pass），再執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`
+            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 把 brief 原封不動交給 reviewer）；有 finding 時修正，沒有 finding 時執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<沒有 finding>\"")}；有 finding 時先用 ${remedyCommand(root, "review-mark", "--result fail --role security --summary \"<findings>\"")} 記錄，修正後再 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<修了什麼>\"")}（security 修正不再做第二階段 review；修正後不必重新 prepare）`
         });
       }
     }
   }
-  return { changes, code, docs, checkFingerprint, reviewFingerprint, docIssues, legacyDocs, securityReviewRequired: securityRequired, missing, missingReviewRoles, passed: missing.length === 0 };
-}
-
-// The remedy follows the kinds of issue found; pause is ruled out because it lets one stop through
-// and the same document is checked again at the next.
-function docRemedy(entry: { path: string; issues: string[] }): string {
-  const isCovers = (issue: string): boolean => /non-empty covers list$/.test(issue);
-  const sections = entry.issues.some((issue) => issue.startsWith("missing required section"));
-  const duplicate = entry.issues.some((issue) => issue.startsWith("duplicate singleton"));
-  const covers = entry.issues.some(isCovers);
-  const other = entry.issues.some((issue) => !issue.startsWith("missing required section") && !issue.startsWith("duplicate singleton") && !isCovers(issue));
-  const steps = [
-    sections ? "補上缺少的章節，把既有內容整理進對應章節" : "",
-    covers ? "補上 covers（這份文件對應的程式路徑，例如 covers: [src/party/]）" : "",
-    other ? "修正 frontmatter（doc_type、covers）" : "",
-    duplicate ? "同一個 doc_type 只能有一份，合併或移除重複的文件" : ""
-  ].filter(Boolean).join("；");
-  return `直接修正這份文件：依 ${displayText(docTypesPath())} ${steps}。不要用 pause 跳過，pause 只放行這一次，下一次結束仍會檢查這份文件（驗證：agent-workflow project-doc --action Check --doc ${quoteArg(entry.path)}）`;
-}
-
-// project-doc Check for changed project documents: Markdown under the doc root that has a card
-// (doc_type or covers in the frontmatter). Other Markdown has no format contract and is
-// never checked. A card needs covers; the section format applies only to a document that declares a
-// doc_type, and that part must not get worse: one that is new, or had no doc_type at the baseline,
-// must pass Check; one that passed at the baseline must still pass; one that already failed at the
-// baseline is the project's own format and is only reported, except for a covers problem it did not
-// have: that blocks, since the document would silently leave every Lookup. A duplicate singleton doc_type blocks
-// only a document that is new or changed its doc_type; an existing document is not blamed for a copy
-// that was already there. A baseline content that cannot be read is judged strictly. Only documents
-// that fail Check have their baseline judged.
-//
-// Two reminders ride along and never block: a changed card without a description, and, only when some
-// card was added, removed or edited, an architecture document whose index block no longer matches the
-// cards. The index is compared only then because the comparison scans every document under the doc root.
-function documentIssues(root: string, repo: string, state: WorktreeState, changes: Change[]): { issues: { path: string; issues: string[] }[]; legacy: LegacyDoc[] } {
-  const paths = changes.filter((change) => change.path.endsWith(".md") && change.path.startsWith(`${DOC_ROOT}/`));
-  const current = new Map<string, string>();
-  for (const change of paths) {
-    if (change.status === "deleted") continue;
-    try { current.set(change.path, readFileSync(join(repo, change.path), "utf8")); } catch { /* unreadable: not judged */ }
-  }
-  const failing: { path: string; found: string[] }[] = [];
-  for (const [path, content] of current) {
-    if (!cardOf(content)) continue;
-    const found = checkDocument(repo, DOC_ROOT, join(repo, path));
-    if (found.length) failing.push({ path, found });
-  }
-  // A path dirty at baseline has a content copy keyed by its digest; a clean one comes from the baseline commit in one git call.
-  const committed = paths.length ? readCommitObjects(repo, state.baseline.head_sha, paths.map((change) => change.path).filter((path) => state.baseline.file_digests[path] === undefined), COPY_LIMIT_BYTES) : new Map();
-  const baselineOf = (path: string): string | undefined => {
-    const digest = state.baseline.file_digests[path];
-    if (digest !== undefined) {
-      const copy = digest === DELETED ? undefined : blobPath(root, repo, digest);
-      try { return copy ? readFileSync(copy, "utf8") : undefined; } catch { return undefined; }
-    }
-    const found = committed.get(path);
-    return typeof found === "object" && found.type === "blob" && found.content ? found.content.toString("utf8") : undefined;
-  };
-  const issues: { path: string; issues: string[] }[] = []; const legacy: LegacyDoc[] = [];
-  for (const { path, found } of failing) {
-    const before = baselineOf(path);
-    const typeBefore = before === undefined ? undefined : docTypeOf(before);
-    if (before === undefined || !typeBefore) { issues.push({ path, issues: found }); continue; }
-    const beforeIssues = formatIssues(before);
-    if (beforeIssues.length) {
-      // The baseline's own sections are the project's format, but a covers problem it did not have is new: the document would drop out of Lookup unnoticed.
-      const isCovers = (issue: string): boolean => issue.includes("covers");
-      const fresh = beforeIssues.some(isCovers) ? [] : found.filter(isCovers);
-      if (fresh.length) issues.push({ path, issues: fresh }); else legacy.push({ path, reason: "format" });
-      continue;
-    }
-    // The baseline passed its own format check, so what is left is a copy of a singleton type that was already there.
-    const kept = typeBefore === docTypeOf(readFileSync(join(repo, path), "utf8")) ? found.filter((issue) => !issue.startsWith("duplicate singleton")) : found;
-    if (kept.length) issues.push({ path, issues: kept });
-    else legacy.push({ path, reason: "duplicate" });
-  }
-  let cardChanged = false;
-  for (const { path } of paths) {
-    const content = current.get(path);
-    const card = content === undefined ? undefined : cardOf(content);
-    if (card && !card.description) legacy.push({ path, reason: "description" });
-    if (!cardChanged && cardKey(baselineOf(path)) !== cardKey(content)) cardChanged = true;
-  }
-  const outdated = cardChanged ? indexOutdated(repo, DOC_ROOT) : undefined;
-  if (outdated) legacy.push({ ...outdated, reason: "index" });
-  return { issues, legacy };
+  return { changes, code, docs, checkFingerprint, reviewFingerprint, securityReviewRequired: securityRequired, missing, missingReviewRoles, passed: missing.length === 0 };
 }
 
 export function evaluate(root: string, repo: string, state: WorktreeState): Evaluation {
-  return evaluateChanges(root, repo, state, diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)), true);
+  return evaluateChanges(root, state, diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)));
 }
 
 function freshState(root: string, repo: string, origin: string): WorktreeState {
@@ -494,7 +402,6 @@ function freshState(root: string, repo: string, origin: string): WorktreeState {
 // the content copies only those records referenced.
 export function rebaseline(root: string, repo: string, state: WorktreeState, origin: string): void {
   state.baseline = { ...snapshot(root, repo), created_at: now(), origin };
-  state.legacy_noted = [];
   state.lookup_dirs = [];
   state.review_spec = undefined;
   state.final_check = undefined;
@@ -600,14 +507,8 @@ export function syncHead(root: string, repo: string, state: WorktreeState): bool
     const after = dirty.get(path)?.digest ?? readContent(repo, path).digest;
     if (before !== after) changes.push({ path, class: classify(repo, path, skills), status: after === DELETED ? "deleted" : before === DELETED ? "added" : "modified", digest: after });
   }
-  // Documents are checked too, so a document still failing its format is named before the rebuilt baseline
-  // absorbs it as the project's own format; the notice changes no stop decision.
-  const pending = evaluateChanges(root, repo, state, changes, true);
-  if (pending.docIssues.length) {
-    const listed = pending.docIssues.slice(0, 20).map((entry) => displayText(entry.path)).join("、");
-    state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 和目前的工作樹重建基準。重建前仍沒通過格式檢查的文件：${listed}${pending.docIssues.length > 20 ? ` 等 ${pending.docIssues.length} 份` : ""}；之後視為專案既有格式、不再檢查，請在結束回報中告知使用者。`);
-  }
-  if (pending.code.length && pending.missing.some((entry) => entry.item !== "doc")) {
+  const pending = evaluateChanges(root, state, changes);
+  if (pending.code.length && pending.missing.length) {
     const listed = pending.code.slice(0, 20).map((change) => displayText(change.path)).join("、");
     state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 和目前的工作樹重建基準。重建前仍有未完成檢查或 review 的程式變更：${listed}${pending.code.length > 20 ? ` 等 ${pending.code.length} 個檔案` : ""}；這些變更不再由結束檢查追蹤，請在結束回報中告知使用者。`);
   }
@@ -622,11 +523,22 @@ function readState(path: string): { state?: WorktreeState; problem?: string } {
   let parsed: WorktreeState;
   try { parsed = readJson(path) as unknown as WorktreeState; } catch (error) { return { problem: (error as Error).message }; }
   if (parsed.version !== 1 || !parsed.baseline || typeof parsed.baseline.file_digests !== "object") return { problem: `unsupported state version ${JSON.stringify(parsed.version ?? null)}` };
-  // Fields an older version wrote and this one no longer reads are dropped.
-  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown; checks?: unknown };
+  // Fields an older version wrote and this one no longer reads are dropped, and so is a brief of the old shape: it
+  // is not the text the hooks compare a reply with, so the next --prepare writes a new one.
+  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown; checks?: unknown; legacy_noted?: unknown };
   delete kept.strict_docs;
   delete kept.checks;
-  return { state: { ...kept, legacy_noted: Array.isArray(kept.legacy_noted) ? kept.legacy_noted.filter((item) => typeof item === "string") : [], reviews: parsed.reviews || [], notices: parsed.notices || [], pause: parsed.pause || null, prepared: parsed.prepared || null, stop_blocks: parsed.stop_blocks || null } };
+  delete kept.legacy_noted;
+  const prepared = parsed.prepared && typeof parsed.prepared === "object" && typeof parsed.prepared.fingerprint === "string" ? parsed.prepared : null;
+  if (prepared?.roles) {
+    const roles: Partial<Record<ReviewRole, RoleRun>> = {};
+    for (const role of ["code", "security"] as const) {
+      const run = prepared.roles[role] as Partial<RoleRun> | undefined;
+      if (run && typeof run.text === "string" && run.context && typeof run.context === "object") roles[role] = run as RoleRun;
+    }
+    prepared.roles = roles;
+  }
+  return { state: { ...kept, reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [], notices: Array.isArray(parsed.notices) ? parsed.notices : [], pause: parsed.pause || null, prepared, stop_blocks: parsed.stop_blocks || null } };
 }
 
 // An unlocked read of the state, for a hook that must not hold the lock while it scans the worktree. undefined when
@@ -660,22 +572,7 @@ export function busyCounterPath(root: string, repo: string): string { return `${
 
 export function riskChecklistPath(): string { return join(homedir(), ".agents", "skills", "workflow", "risk-checklist.md"); }
 export function reviewChecklistsPath(): string { return join(homedir(), ".agents", "skills", "workflow", "review-checklists.md"); }
-export function docTypesPath(): string { return join(homedir(), ".agents", "skills", "project-docs", "references", "doc-types.md"); }
 
-// The information paragraph's lines for each document not yet reported under this baseline. A format or
-// duplicate note is kept once per document, the other kinds once per document and kind.
-export function takeLegacyLines(state: WorktreeState, evaluation: Evaluation): string[] {
-  const noted = state.legacy_noted ??= [];
-  const keyOf = (entry: LegacyDoc): string => entry.reason === "description" ? `description:${entry.path}` : entry.reason === "index" ? `index:${entry.path}:${entry.digest}` : entry.path;
-  const fresh = evaluation.legacyDocs.filter((entry) => !noted.includes(keyOf(entry)));
-  noted.push(...fresh.map(keyOf));
-  return fresh.map((entry) => {
-    const path = displayText(entry.path);
-    if (entry.reason === "description") return `資訊：${path}：缺少 description（一句話說明這份文件講什麼、何時要讀）`;
-    if (entry.reason === "index") return `資訊：文件卡片有異動，${path} 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新`;
-    return `資訊：${path}：${entry.reason === "format" ? "沿用專案既有格式，未檢查必要章節" : "同一個 doc_type 本來就有多份，未檢查重複"}`;
-  });
-}
 // Read-only Lookup reminder: project documents that cover the changed paths, and changed paths no
 // document covers (tests, generated files and repository metadata excluded). Nothing is recorded.
 // related_unindexed walks the repository for Markdown, so only callers that can afford it ask for it;
@@ -690,23 +587,14 @@ export function docLookup(repo: string, paths: string[], withUnindexed = false):
   };
 }
 
-// What a review scope took away, as tokens for removedMentions: the path of every deleted file, and for prose
-// files (documents, including agent instruction Markdown) the tokens of the lines they lost. `files` carries each
-// file's baseline copy path (or a marker such as "absent") the way review-mark --prepare lists it.
-export function removedMentionsOf(repo: string, files: { path: string; status: string; base: string }[]): JsonObject {
-  const removed: { path: string; tokens: MentionToken[] }[] = [];
-  for (const { path, status, base } of files) {
-    const tokens: MentionToken[] = [];
-    const named = status === "deleted" ? pathMention(path) : undefined;
-    if (named) tokens.push(named);
-    if (status !== "added" && !["absent", "unavailable", "HEAD"].includes(base)) {
-      try {
-        const before = readFileSync(base);
-        const after = status === "deleted" ? Buffer.alloc(0) : readFileSync(join(repo, path));
-        if (before.length <= COPY_LIMIT_BYTES && after.length <= COPY_LIMIT_BYTES && !before.includes(0)) tokens.push(...removedTokens(before.toString("utf8"), after.toString("utf8"), DOC_EXTENSIONS.has(posix.extname(path).toLowerCase())));
-      } catch { /* an unreadable copy has nothing to compare */ }
-    }
-    if (tokens.length) removed.push({ path, tokens });
-  }
-  return removedMentions(repo, DOC_ROOT, removed);
+const RELATED_DOC_LIMIT = 5;
+
+// The documents to read for changed paths, at most five: the ones whose card covers a path first, then documents that only
+// mention it. What the brief lists and what a Claude or Codex edit gets next to its result.
+export function relatedDocs(repo: string, paths: string[]): DocRef[] {
+  const found = docLookup(repo, paths, true);
+  return [
+    ...found.docs.map((doc): DocRef => ({ path: doc.path, description: doc.description, kind: "covers" })),
+    ...(found.related_unindexed ?? []).map((doc): DocRef => ({ path: String(doc.path), description: String(doc.title), kind: "unindexed" }))
+  ].slice(0, RELATED_DOC_LIMIT);
 }

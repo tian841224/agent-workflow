@@ -1,13 +1,13 @@
-// PreToolUse and PostToolUse hooks around the code-reviewer and security-reviewer subagents. The agent
+// Hooks around the code-reviewer and security-reviewer subagents and the first edit of a code directory. The agent
 // definition files already limit Claude reviewers to Read, Grep and Glob; the read-only check below is the
 // second layer, and the only one Codex has. That check (reviewGuardReason) answers from the payload alone, with
 // no state file, lock or git call, because it runs before every tool call of the main agent too.
 //
-// The rest of this file does read state or take the worktree lock: a reviewer dispatch swaps the prompt for the
-// next brief from the stored prepare (reviewerDispatch), runReviewCapture files the reply under its brief, and
-// the first edit of a code directory runs Lookup and records it (lookupGuardReason). Each of those runs only for
-// its own tool call (an Agent/Task reviewer dispatch, the reply to one, an edit of a code file), so ordinary
-// tool calls never touch the state.
+// The rest of this file does read state or take the worktree lock, each only for its own tool call: a reviewer
+// dispatch swaps the prompt for the stored brief (reviewerDispatch, PreToolUse), runSecurityBoundary reads the code
+// reviewer's closing 資安邊界 line from the reply to that dispatch (PostToolUse), and the first edit of a code
+// directory gets the related documents next to its result (lookupNote: Claude's PostToolUse runLookupContext, Codex's
+// PreToolUse inside runReviewGuard). Ordinary tool calls never touch the state.
 //
 // Not a security boundary: Codex commands are judged by their text, and a reviewer that the main
 // agent did not start as one of these two agent types is never matched. The text is never parsed as
@@ -15,8 +15,8 @@
 // redirection and chaining cannot occur, and what is left is split on spaces and checked word by word.
 import { posix, relative, resolve } from "node:path";
 import { JsonObject, LockBusyError, hookCwd, isWithin, now, output, readJson, realPathOf, stateRoot } from "./core.js";
-import { briefIdOf, dispatchedLabel, nextBrief, parseReport, recordDispatch, storeReport } from "./review-brief.js";
-import { WorktreeState, classify, displayText, docLookup, evaluate, isDirCoveredByLookup, peekWorktreeState, quoteArg, recordLookupDirs, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
+import { WorktreeState, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, recordLookupDirs, relatedDocs, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 const CLAUDE_TOOLS = new Set(["Read", "Grep", "Glob"]);
@@ -95,19 +95,18 @@ const ROLE_OF_TYPE = { "code-reviewer": "code", "security-reviewer": "security" 
 const DISPATCH_WAIT_MS = 5000;
 
 // The one call that reads the worktree state before running: a reviewer dispatch. The prompt is replaced by the
-// next brief of that role, so the reviewer sees only what review-mark --prepare generated; the dispatch is held
+// stored brief of that role, so the reviewer sees only what review-mark --prepare generated; the dispatch is held
 // until a prepare matches the current code. The fingerprint is computed outside the state lock (it scans the
-// worktree); the lock only compares it and records what was dispatched. A cwd outside any worktree has no
-// review to protect and is left alone. Anything else that goes wrong (a state that cannot be read, a lock held
-// past the wait) is a denial, never a pass-through: letting the main agent's own prompt through would hand the
-// reviewer its account of the implementation, and the reply could not back a pass anyway.
+// worktree); the lock only compares it. A cwd outside any worktree has no review to protect and is left alone.
+// Anything else that goes wrong (a state that cannot be read, a lock held past the wait) is a denial, never a
+// pass-through: letting the main agent's own prompt through would hand the reviewer its account of the implementation.
 function reviewerDispatch(payload: JsonObject, root: string): { deny: string } | { input: JsonObject } | undefined {
   const base = foregroundReviewerInput(payload);
   if (!base) return undefined;
   const type = base.subagent_type as keyof typeof ROLE_OF_TYPE;
   const role = ROLE_OF_TYPE[type];
-  const prepare = remedyCommand(root, "review-mark", `--prepare${role === "security" ? " --role security" : ""} --spec <規格檔>`);
-  const hold = (detail: string): { deny: string } => ({ deny: `${detail}。reviewer 收到的 brief 由系統產生，不必自己寫派工內容；先執行 ${prepare}（規格檔是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略 --spec），再派 ${type}。` });
+  const prepare = remedyCommand(root, "review-mark", `--prepare${role === "security" ? " --role security" : ""} --spec <規格檔或文字>`);
+  const hold = (detail: string): { deny: string } => ({ deny: `${detail}。reviewer 收到的 brief 由系統產生，不必自己寫派工內容；先執行 ${prepare}（規格是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略 --spec），再派 ${type}。` });
   const retry = (detail: string): { deny: string } => ({ deny: `${detail}，這次沒有派出 ${type}（reviewer 的 brief 必須由系統換入，不能放行自己寫的派工內容）。稍後重試同一個派工；持續失敗時先執行 ${prepare}。` });
   let repo: string | undefined;
   try { repo = worktreeRoot(realPathOf(hookCwd(payload))); } catch { repo = undefined; }
@@ -121,11 +120,8 @@ function reviewerDispatch(payload: JsonObject, root: string): { deny: string } |
       if (!prepared || prepared.baseline_rebuilt) return hold("還沒有對目前的基準執行 review-mark --prepare");
       if (prepared.fingerprint !== fingerprint) return hold("程式或文件在最近一次 review-mark --prepare 之後又改過");
       const run = prepared.roles?.[role];
-      if (!run) return hold(`最近一次 review-mark --prepare 沒有產生 ${role} 的 brief`);
-      const next = nextBrief(run);
-      if (!next) return { deny: `${role} 的檢查項目都已經有回報，不需要再派 ${type}；核對 findings 後用 review-mark --result 記錄。` };
-      recordDispatch(run, next);
-      return { input: { ...base, prompt: next.text } };
+      if (!run) return hold(role === "security" ? "還沒有 security 的 brief（code review 通過後才能 --prepare --role security）" : `最近一次 review-mark --prepare 沒有產生 ${role} 的 brief`);
+      return { input: { ...base, prompt: run.text } };
     }, { waitMs: DISPATCH_WAIT_MS });
   } catch (error) {
     return retry(error instanceof LockBusyError ? "工作樹狀態檔被其他 agent-workflow 程序占用" : `無法讀取工作樹狀態（${displayText((error as Error).message)}）`);
@@ -140,34 +136,31 @@ function responseText(response: unknown): string {
   return typeof record.text === "string" ? record.text : "";
 }
 
-// PostToolUse for Agent and Task: files a reviewer's reply under the brief its prompt is. Only a prompt identical to
-// a brief this prepare's dispatch hook handed out counts (a part that was dispatched, or a supplement that was);
-// the id on its first line only finds the role and rules out an earlier prepare. A prompt the main agent wrote or
-// edited, or a brief it copied from --prepare without going through the hook, files nothing. Never answers.
-// This raises the cost of forging a report, it does not make one impossible: the main agent can still run a
-// reviewer through the dispatch hook and write whatever it likes about the result in its own words, and
-// --result trusts the reports it was given.
-export function runReviewCapture(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
+// PostToolUse for Agent and Task (Claude): reads the closing "資安邊界：是／否" line of a code-reviewer's reply and
+// keeps it under the prepared brief it answers. Only a prompt identical to the stored brief of the current prepare
+// counts (the id on its first line only finds the role and rules out an earlier prepare); a reply to a prompt the
+// main agent wrote or edited, one from another subagent type, or one without a usable line stores nothing. Never answers.
+// The line is the reviewer's own word and the hook only carries it: a main agent that writes its own prompt reaches
+// no brief, and --security-boundary on review-mark --result is the path for platforms without this hook.
+export function runSecurityBoundary(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
   if (platform.toLowerCase() !== "claude" || (payload.tool_name !== "Agent" && payload.tool_name !== "Task")) return;
   const input = payload.tool_input;
-  if (!input || typeof input !== "object" || Array.isArray(input)) return;
-  const type = input.subagent_type;
+  if (!input || typeof input !== "object" || Array.isArray(input) || input.subagent_type !== "code-reviewer") return;
   const id = briefIdOf(input.prompt);
-  if (typeof type !== "string" || !(type in ROLE_OF_TYPE) || !id || ROLE_OF_TYPE[type as keyof typeof ROLE_OF_TYPE] !== id.role) return;
-  const parsed = parseReport(responseText(payload.tool_response));
-  if (!parsed) return;
+  if (!id || id.role !== "code") return;
+  const found = parseSecurityBoundary(responseText(payload.tool_response));
+  if (!found) return;
   try {
     const repo = worktreeRoot(realPathOf(hookCwd(payload)));
     if (!repo) return;
     withWorktreeState(root, repo, (state) => {
       const prepared = state.prepared;
-      const run = prepared?.roles?.[id.role];
-      if (!prepared || prepared.baseline_rebuilt || !run || prepared.fingerprint.slice(0, 12) !== id.fp12) return;
-      const label = dispatchedLabel(run, input.prompt);
-      if (label === undefined || label !== id.label) return;
-      storeReport(run, label, parsed, now(), "hook");
+      const run = prepared?.roles?.code;
+      if (!prepared || prepared.baseline_rebuilt || !run || prepared.fingerprint.slice(0, 12) !== id.fp12 || run.text !== input.prompt) return;
+      // A yes stays: a re-dispatched reviewer that answers no later must not undo the judgement that asks for a security review.
+      if (run.security_boundary?.answer !== "yes") run.security_boundary = { ...found, at: now() };
     }, { waitMs: DISPATCH_WAIT_MS });
-  } catch { /* a report that cannot be filed leaves its items uncovered, which --result pass then names */ }
+  } catch { /* a judgement that cannot be filed is asked for again by --result pass, which accepts --security-boundary */ }
 }
 
 function editedTargetPaths(payload: JsonObject, platform: string): string[] {
@@ -189,33 +182,18 @@ function editedTargetPaths(payload: JsonObject, platform: string): string[] {
   return [];
 }
 
-const LOOKUP_DOC_LIMIT = 20;
-const LOOKUP_UNINDEXED_LIMIT = 10;
-
-// The hold carries the Lookup result itself, so the agent reads the documents instead of running a command
-// first. The directories are recorded as looked up before the hold is answered, which lets the retry through.
-function lookupResult(root: string, repo: string, dirs: string[]): string {
-  const paths = dirs.map((dir) => dir === "." ? "." : `${dir}/`);
-  const found = docLookup(repo, paths, true);
-  recordLookupDirs(root, repo, paths);
-  const unindexed = (found.related_unindexed ?? []).slice(0, LOOKUP_UNINDEXED_LIMIT);
-  return [
-    `編輯程式檔案前先查專案文件：hook 已對 ${paths.map(displayText).join("、")} 執行 Lookup。`,
-    ...(found.docs.length ? ["相關文件：", ...found.docs.slice(0, LOOKUP_DOC_LIMIT).map((doc) => `- ${displayText(doc.path)}：${displayText(doc.description)}`)] : []),
-    ...(unindexed.length ? ["提到這些路徑但沒有卡片的文件：", ...unindexed.map((doc) => `- ${displayText(String(doc.path))}：${displayText(String(doc.title))}`)] : []),
-    ...(found.uncovered.length ? [`沒有文件涵蓋：${found.uncovered.map(displayText).join("、")}`] : []),
-    "先讀與這次修改相關的文件，再重試這次編輯。"
-  ].join("\n");
-}
-
-function lookupGuardReason(payload: JsonObject, platform: string, root: string): string | undefined {
+// The note for the first edit of a code directory: the related documents (at most five) and the order to finish in. The
+// directories are recorded as looked up whether or not there is anything to say, so the same directory is not announced
+// twice. A directory no document covers, and the repository root, get no note. Nothing is held back: Claude gets the note
+// with the result of the edit, Codex before the patch is applied.
+function lookupNote(payload: JsonObject, platform: string, root: string): string | undefined {
   const targets = editedTargetPaths(payload, platform);
   if (!targets.length) return undefined;
   const cwd = realPathOf(hookCwd(payload));
   const repo = worktreeRoot(cwd);
   if (!repo) return undefined;
   let state: WorktreeState | undefined;
-  try { state = readJson(statePath(root, repo)) as WorktreeState; } catch { state = undefined; }
+  try { state = readJson(statePath(root, repo)) as unknown as WorktreeState; } catch { state = undefined; }
   const missingDirs: string[] = [];
   for (const rawTarget of targets) {
     const abs = realPathOf(resolve(cwd, rawTarget));
@@ -223,14 +201,30 @@ function lookupGuardReason(payload: JsonObject, platform: string, root: string):
     const rel = relative(repo, abs).replaceAll("\\", "/");
     if (!rel || classify(repo, rel) !== "code") continue;
     const dir = posix.dirname(rel);
-    const normalizedDir = dir === "." ? "." : dir;
-    if (!isDirCoveredByLookup(normalizedDir, state?.lookup_dirs) && !missingDirs.includes(normalizedDir)) missingDirs.push(normalizedDir);
+    if (!isDirCoveredByLookup(dir, state?.lookup_dirs) && !missingDirs.includes(dir)) missingDirs.push(dir);
   }
   if (!missingDirs.length) return undefined;
-  try { return lookupResult(root, repo, missingDirs); } catch {
-    const pathsArg = missingDirs.map((dir) => dir === "." ? "." : `${dir}/`).join(",");
-    return `編輯程式檔案前須先執行 project-doc Lookup 確認相關規範與設計文件：${remedyCommand(root, "project-doc", `--action Lookup --repo-root ${quoteArg(repo)} --paths ${quoteArg(pathsArg)}`)}`;
-  }
+  const paths = missingDirs.map((dir) => dir === "." ? "." : `${dir}/`);
+  recordLookupDirs(root, repo, paths);
+  const searched = paths.filter((path) => path !== ".");
+  const docs = searched.length ? relatedDocs(repo, searched) : [];
+  if (!docs.length) return undefined;
+  return [
+    `編輯 ${searched.map(displayText).join("、")} 的程式檔案前後可以讀的相關文件（前 5 筆）：`,
+    ...docs.map((doc) => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這個路徑、沒有卡片）：${displayText(doc.description)}`),
+    "收尾順序：review → final-check → 結束。"
+  ].join("\n");
+}
+
+function lookupNoteSafe(payload: JsonObject, platform: string, root: string): string | undefined {
+  try { return lookupNote(payload, platform, root); } catch { return undefined; }
+}
+
+// PostToolUse for Claude's edit tools: the note rides on the result of the edit.
+export function runLookupContext(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
+  if (platform.toLowerCase() !== "claude") return;
+  const note = lookupNoteSafe(payload, platform, root);
+  if (note) output({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: note } });
 }
 
 export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
@@ -239,8 +233,8 @@ export function runReviewGuard(payload: JsonObject, platform = "Claude", root = 
   const dispatch = platform.toLowerCase() === "claude" ? reviewerDispatch(payload, root) : undefined;
   if (dispatch && "deny" in dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: dispatch.deny } });
   if (dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: dispatch.input } });
-  if (typeof payload.agent_type !== "string" || !REVIEWER_TYPES.has(payload.agent_type)) {
-    const lookupReason = lookupGuardReason(payload, platform, root);
-    if (lookupReason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: lookupReason } });
+  if (platform.toLowerCase() === "codex" && (typeof payload.agent_type !== "string" || !REVIEWER_TYPES.has(payload.agent_type))) {
+    const note = lookupNoteSafe(payload, platform, root);
+    if (note) output({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } });
   }
 }

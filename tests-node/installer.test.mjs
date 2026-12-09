@@ -827,7 +827,9 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
   const hooks = JSON.parse(readFileSync(join(claudeTarget, "settings.json"), "utf8")).hooks;
   assert.doesNotMatch(JSON.stringify(hooks.PreToolUse || []), /git-guard/);
   assert.equal((JSON.stringify(hooks.PreToolUse || []).match(/review-guard --platform Claude/g) || []).length, 1, "review-guard PreToolUse hook must not duplicate across repairs");
-  assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/review-capture --platform Claude/g) || []).length, 1, "review-capture PostToolUse hook must not duplicate across repairs");
+  assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/security-boundary --platform Claude/g) || []).length, 1, "security-boundary PostToolUse hook must not duplicate across repairs");
+  assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/lookup-context --platform Claude/g) || []).length, 1, "lookup-context PostToolUse hook must not duplicate across repairs");
+  assert.doesNotMatch(JSON.stringify(hooks), /review-capture/);
   assert.ok(existsSync(join(isolatedHome(root).HOME, ".agents", "skills", "workflow", "review-checklists.md")), "the checklist file review-mark --prepare reads is installed");
   const prompt = JSON.stringify(hooks.UserPromptSubmit);
   assert.equal((prompt.match(/locale-context --platform Claude/g) || []).length, 1);
@@ -888,6 +890,43 @@ test("v8 hooks install once per platform across repairs, an upgrade removes the 
   assert.equal(run("uninstall").status, 0);
   assert.deepEqual(count(/agent-workflow(?:-hook)?\.mjs/g), [0, 0, 0]);
   assert.deepEqual(count(/user-prompt-hook|user's own stop hook/g), [1, 1, 1]);
+});
+
+test("repair removes the review-capture registration of the coverage era and registers security-boundary and lookup-context, keeping a user's own PostToolUse hook", () => {
+  const root = fixtureTemp("agent-workflow-coverage-era-hooks-");
+  const state = join(root, "state");
+  const claudeTarget = join(root, "claude");
+  const codexTarget = join(root, "codex");
+  const targets = ["--claude-target", claudeTarget, "--codex-target", codexTarget, "--antigravity-target", join(root, "gemini")];
+  const run = (action) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--state-root", state, ...targets], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
+  const hookBundle = join(state, "runtime", "agent-workflow-hook.mjs");
+  // What the version before this one left in Claude's settings: review-capture on Agent|Task next to a user's own hook, and no edit hook.
+  mkdirSync(claudeTarget, { recursive: true });
+  writeFileSync(join(claudeTarget, "settings.json"), JSON.stringify({ hooks: {
+    PostToolUse: [
+      { matcher: "Agent|Task", hooks: [{ type: "command", command: `node "${hookBundle}" review-capture --platform Claude --state-root "${state}"`, timeout: 15 }] },
+      { matcher: "Bash", hooks: [{ type: "command", command: "user-post-hook" }] }
+    ]
+  } }));
+  const installed = run("repair");
+  assert.equal(installed.status, 0, installed.stderr);
+  const settings = readFileSync(join(claudeTarget, "settings.json"), "utf8");
+  const hooks = JSON.parse(settings).hooks;
+  assert.doesNotMatch(settings, /review-capture/, "the old registration is gone");
+  assert.deepEqual(hooks.PostToolUse.map((group) => group.matcher), ["Bash", "Agent|Task", "Edit|Write|MultiEdit|NotebookEdit"], "the user's hook keeps its place and the new ones follow");
+  assert.match(hooks.PostToolUse[1].hooks[0].command, /agent-workflow-hook\.mjs"? security-boundary --platform Claude/);
+  assert.match(hooks.PostToolUse[2].hooks[0].command, /agent-workflow-hook\.mjs"? lookup-context --platform Claude/);
+  assert.equal(hooks.PostToolUse[0].hooks[0].command, "user-post-hook");
+  assert.equal(run("repair").status, 0);
+  assert.equal(JSON.parse(readFileSync(join(claudeTarget, "settings.json"), "utf8")).hooks.PostToolUse.length, 3, "a second repair adds nothing");
+  // Codex gets its Lookup note from the PreToolUse guard it already registers for apply_patch, and no PostToolUse hook.
+  const codex = JSON.parse(readFileSync(join(codexTarget, "hooks.json"), "utf8")).hooks;
+  assert.equal(codex.PostToolUse, undefined);
+  assert.match(codex.PreToolUse[0].matcher, /apply_patch/);
+  assert.equal(run("uninstall").status, 0);
+  const left = readFileSync(join(claudeTarget, "settings.json"), "utf8");
+  assert.doesNotMatch(left, /security-boundary|lookup-context/);
+  assert.match(left, /user-post-hook/);
 });
 
 test("installed hook commands run through a POSIX shell", { skip: process.platform === "win32" }, () => {

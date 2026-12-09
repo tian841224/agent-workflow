@@ -9,7 +9,7 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 
 ## 1. 動手前：Lookup 與評估
 
-對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會自動執行 Lookup 並把結果放在擋下的訊息裡，讀完相關文件再重試；用 shell 修改或 Antigravity 時自行執行 Lookup 指令：
+對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會在那次編輯的結果旁附上前 5 筆相關文件與收尾順序，需要時讀這些文件。用 shell 修改、Antigravity，或要看完整結果時，自行執行 Lookup 指令：
 
 ```text
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'
@@ -19,11 +19,11 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 
 | 狀態 | 欄位 | 動作 |
 |---|---|---|
-| 已關聯 | `docs`：`covers` 命中的文件，每筆有 `path`、`description`、`doc_type`（沒有 `doc_type` 的文件沒有這個欄位）、`matched_by`；缺 `description` 時 `description` 是文件標題，並標 `description_missing: true` | 依 `description` 判斷這份文件是否在說明要動的程式，是就讀 |
-| 未關聯 | `related_unindexed`：沒有卡片（定義見 [doc-types.md](references/doc-types.md#卡片)）、但內文提到這些路徑、所在目錄或目錄名稱的文件（`docs/` 與各處 README；`path`、`title`、`matched`、`matched_by`） | 依 `title` 與 `matched` 判斷後讀；確認它在說明這段程式就補卡片（見第 2 節），只加卡片，不改格式與內文 |
+| 已關聯 | `docs`：`covers` 命中的文件（缺 `description` 時以文件標題代替，並標 `description_missing: true`） | 依 `description` 判斷這份文件是否在說明要動的程式，是就讀 |
+| 未關聯 | `related_unindexed`：沒有卡片（定義見 [doc-types.md](references/doc-types.md#卡片)）、但內文提到這些路徑、所在目錄或目錄名稱的文件 | 依 `title` 與 `matched` 判斷後讀；確認它在說明這段程式就補卡片（見第 2 節），只加卡片，不改格式與內文 |
 | 沒有文件 | `uncovered`：沒有任何文件涵蓋的路徑 | 先用模組名稱搜尋 `docs/` 與 README；仍找不到，值得寫文件（模組、流程、業務規則）才依 doc_type 新建（見第 2 節），小修改（定義見 `AGENTS.md`）不用 |
 
-另有 `overview_candidates`：repo 層級的總覽（`architecture`、`glossary`），影響面需要時才讀。`related_unindexed` 的排序是完整路徑命中在目錄路徑之前、再在名稱之前，超過 20 筆時 `related_unindexed_truncated` 是省略的筆數；`related_unindexed_incomplete: true` 表示 repo 太大、走訪中途停止，結果不完整，此時自己用模組名稱搜尋。frontmatter 標 `status: historical` 的文件是歷史紀錄，Lookup 不回傳。
+另有 `overview_candidates`：repo 層級的總覽（`architecture`、`glossary`），影響面需要時才讀。`related_unindexed` 只留前 5 筆（`related_unindexed_truncated` 是省略的筆數）；`related_unindexed_incomplete: true` 表示 repo 太大、結果不完整，此時自己用模組名稱搜尋。
 
 文件與現況程式不一致時以程式為準，並把差異列入這次要更新的文件；規範條目例外：以文件為準，程式不符代表該處尚未遷移，本次新增與修改的程式照文件寫，不沿用。
 
@@ -55,7 +55,7 @@ Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的�
 | 命中，但入口、流程骨架、業務規則、共用狀態、契約或假設已與文件不符 | 原地更新受影響的區塊 |
 | `uncovered` | 符合下方判準才建立文件；不符合就不寫 |
 
-判準是「文件記錄的事實是否仍成立」，不是「有沒有改到檔案」：只動不影響流程骨架的實作細節時，正確結果就是不改。為了改而改寫既有文件只會產出沒有資訊量的內容。
+判準是「文件記錄的事實是否仍成立」，不是「有沒有改到檔案」：只動不影響流程骨架的實作細節時，正確結果就是不改。
 
 `uncovered` 只有符合下列其中之一才建立文件：
 
@@ -66,7 +66,7 @@ Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的�
 - 難以逆轉的架構決策
 - 只看程式碼很難快速恢復的脈絡
 
-單純的 local bug fix、單一函式行為、簡單 CRUD 或 implementation detail 都不符合。長期重複改同一小模組仍逐次判斷，不因為「之前改過」就自動升級。
+單純的 local bug fix、單一函式行為、簡單 CRUD 或 implementation detail 都不符合；長期重複改同一小模組仍逐次判斷。
 
 依改動內容對應的文件：
 
@@ -82,13 +82,10 @@ Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的�
 
 卡片的欄位與判定見 [doc-types.md](references/doc-types.md#卡片)。
 
-- 專案原有的文件（沒有 `doc_type`，或帶 `doc_type` 但沿用專案自己的格式）建立關聯時只加 `description` 與 `covers`，內文不動，照原本的格式讀、照原本的格式更新；它描述的程式被這次改動改變時才更新。
+- 專案原有的文件（沒有 `doc_type`，或沿用專案自己的格式）建立關聯時只加 `description` 與 `covers`，內文不動，照原本的格式更新；它描述的程式被這次改動改變時才更新。
 - workflow 新建的文件有完整卡片，加上 `doc_type`，照 doc-types 規範。
-- 新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`，把索引寫進 `architecture.md` 由標記包住的區塊；不手動維護文件索引。`stop-check` 發現索引區塊與卡片不一致時在結束訊息提醒，不擋下。
-- 缺 `description` 的文件被改到時，`stop-check` 在結束訊息提醒補上。
-
-`stop-check` 只對本次改過、有卡片的文件檢查：`covers` 空白或格式錯誤會擋下（基準時就沒通過格式的文件，`covers` 本來沒問題、現在才有問題也會擋）；有 `doc_type` 的文件另外套用區塊格式，只要求不退步：新建或剛加上 `doc_type` 的文件、基準時已通過的文件必須通過，基準時就沒通過的專案原有文件只在訊息中標示「沿用專案既有格式」，不檢查區塊；沒有 `doc_type` 的卡片不檢查區塊。被擋下時直接修正該文件：依 doc-types 補上缺少的章節或 `covers`，把既有內容整理進對應章節；`pause` 只放行一次，下一次結束仍會檢查，繞不過去。HEAD 移動（commit、切換分支、pull）時，當下沒通過格式檢查的文件會被收進新基準、之後不再檢查；結束訊息出現這類通知時，在回報中告知使用者。
+- 新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`；不手動維護文件索引。需要確認一份文件符合 doc-types 時執行 `agent-workflow project-doc --action Check --doc <path>`（結束 hook 不檢查文件格式）。
 
 ## 3. Review 時
 
-reviewer 依第 2 節的同一套判準核對：既有文件是否仍正確，以及缺了哪些文件（新功能缺 flow、新的取捨缺 decision、新增或修改的對外 API 缺 `docs/api/`）。`review-mark --prepare` 與 `stop-check` 附帶的 Lookup 提醒（已關聯的文件與未涵蓋路徑）只是參考清單，不必逐條回覆。
+reviewer 依第 2 節的同一套判準核對（檢查表的「文件」列見 [review-checklists](../workflow/review-checklists.md)）；brief 的相關文件只是參考清單，不必逐條回覆。

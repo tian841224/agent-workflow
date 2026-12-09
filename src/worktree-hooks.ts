@@ -3,7 +3,7 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
-import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, statePath, takeLegacyLines, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -16,15 +16,14 @@ const HOOK_LOCK_WAIT_MS = 5000;
 const listed = (paths: string[]): string => `${paths.slice(0, LIST_LIMIT).map(displayText).join("、")}${paths.length > LIST_LIMIT ? ` 等 ${paths.length} 個` : ""}`;
 
 function missingLines(evaluation: Evaluation): string[] {
-  const label = { check: "檢查", doc: "文件格式", review: "review" } as const;
+  const label = { check: "檢查", review: "review" } as const;
   return evaluation.missing.flatMap((item) => [`- ${label[item.item]}：${item.detail}`, `  補救：${item.remedy}`]);
 }
 
-// Names only the kinds of item actually missing, e.g. a doc format problem alone is not reported as
-// an unfinished check and review.
+// Names only the kinds of item actually missing, e.g. a passed review is not reported as unfinished.
 function missingSummary(evaluation: Evaluation): string {
   const kinds = new Set(evaluation.missing.map((item) => item.item));
-  return [kinds.has("check") ? "檢查尚未通過" : "", kinds.has("doc") ? "改過的專案文件沒有通過格式檢查" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+  return [kinds.has("check") ? "檢查尚未通過" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
 }
 
 function lockBusyMessage(error: LockBusyError): string {
@@ -71,7 +70,7 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
   else output({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
 }
 
-type Verdict = { allow: true; notices: string[] } | { allow: false; notices: string[]; evaluation: Evaluation; count: number; legacy: string[] };
+type Verdict = { allow: true; notices: string[] } | { allow: false; notices: string[]; evaluation: Evaluation; count: number };
 
 // Consecutive blocks are counted only while the same items stay missing in the same turn: progress
 // (a different missing set), a new turn (Codex turn_id) or a first stop of a turn (stop_hook_active
@@ -123,22 +122,21 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
       const pause = state.pause;
       state.pause = null;
       const evaluation = evaluate(root, worktree, state);
-      const legacy = takeLegacyLines(state, evaluation);
       if (evaluation.passed) {
         state.stop_blocks = null;
         if (evaluation.code.length) rebaseline(root, worktree, state, "condition-a");
-        return release(legacy.join("\n") || undefined);
+        return release();
       }
-      if (pause) { state.stop_blocks = null; return release([`已依暫停紀錄放行（只對這一次結束有效）：${displayText(pause.reason)}`, legacy.join("\n")].filter(Boolean).join("\n\n")); }
+      if (pause) { state.stop_blocks = null; return release(`已依暫停紀錄放行（只對這一次結束有效）：${displayText(pause.reason)}`); }
       const signature = blockSignature(payload, evaluation);
       const previous = state.stop_blocks;
       const count = previous && previous.signature === signature && payload.stop_hook_active !== false ? previous.count + 1 : 1;
       if (count > MAX_CONSECUTIVE_BLOCKS) {
         state.stop_blocks = null;
-        return release([`agent-workflow stop-check：同一輪已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次且缺少的項目沒有變化，這次放行以免卡住；變更仍未完成（${missingSummary(evaluation)}），基準不推進，下次結束會再檢查。在結束回報中告知使用者下列未完成的項目：`, ...missingLines(evaluation)].join("\n") + (legacy.length ? `\n\n${legacy.join("\n")}` : ""));
+        return release([`agent-workflow stop-check：同一輪已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次且缺少的項目沒有變化，這次放行以免卡住；變更仍未完成（${missingSummary(evaluation)}），基準不推進，下次結束會再檢查。在結束回報中告知使用者下列未完成的項目：`, ...missingLines(evaluation)].join("\n"));
       }
       state.stop_blocks = { count, signature };
-      return { allow: false, notices: state.notices.splice(0), evaluation, count, legacy };
+      return { allow: false, notices: state.notices.splice(0), evaluation, count };
     }, { waitMs: HOOK_LOCK_WAIT_MS });
     rmSync(busyCounterPath(root, worktree), { force: true });
   } catch (error) {
@@ -148,7 +146,7 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
     return;
   }
   if (verdict.allow) { allow(verdict.notices); return; }
-  const reason = blockReason(root, repo, verdict.evaluation, verdict.notices, verdict.count, verdict.legacy);
+  const reason = blockReason(root, repo, verdict.evaluation, verdict.notices, verdict.count);
   output({ decision: antigravity ? "continue" : "block", reason });
 }
 
@@ -176,7 +174,7 @@ function busyBlock(payload: JsonObject, root: string, repo: string, antigravity:
   });
 }
 
-function blockReason(root: string, repo: string, evaluation: Evaluation, notices: string[], count: number, legacy: string[]): string {
+function blockReason(root: string, repo: string, evaluation: Evaluation, notices: string[], count: number): string {
   const changed = [...evaluation.code, ...evaluation.docs].map((change) => change.path);
   const lookup = docLookup(repo, evaluation.code.map((change) => change.path));
   const lookupParts = [
@@ -184,12 +182,9 @@ function blockReason(root: string, repo: string, evaluation: Evaluation, notices
     lookup.uncovered.length ? `沒有文件涵蓋：${listed(lookup.uncovered)}` : ""
   ].filter(Boolean);
   return [
-    evaluation.code.length
-      ? `agent-workflow stop-check：相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed)}），${missingSummary(evaluation)}，也沒有暫停紀錄。`
-      : `agent-workflow stop-check：專案文件沒有通過格式檢查。`,
+    `agent-workflow stop-check：相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed)}），${missingSummary(evaluation)}，也沒有暫停紀錄。`,
     "缺少：",
     ...missingLines(evaluation),
-    ...(legacy.length ? ["", ...legacy] : []),
     `需要停下來詢問使用者時，先執行 ${remedyCommand(root, "pause", "--reason \"<理由>\"")}，並在回覆中寫明暫停原因。`,
     ...(lookupParts.length ? [`文件 Lookup（只讀參考，不需回填）：${lookupParts.join("；")}`] : []),
     `（同一輪第 ${count} 次擋下；缺少的項目連續 ${MAX_CONSECUTIVE_BLOCKS} 次沒有變化時會放行並要求在結束回報說明。）`,

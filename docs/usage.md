@@ -16,12 +16,13 @@
  |
  +-- 文件同步 ---- 更新涵蓋改動路徑的 docs/
  |
- +-- review ------ review-mark --prepare --spec <需求與規格檔> -> 系統產生 brief -> 獨立 reviewer 逐項回報
+ +-- review ------ review-mark --prepare --spec <需求與規格> -> 系統產生 brief -> 獨立 reviewer 回報 findings
  |                 有要修的 finding：--result fail，修正（只跑改到的部分）-> 下一輪只審 delta
- |                 沒有：review-mark --result pass --summary "<結論>" [--decline <編號>:<理由>]
+ |                 沒有：review-mark --result pass --summary "<結論>" [--security-boundary yes|no]
+ |                 code reviewer 判斷涉及資安邊界：結束前再一次 security review
  |
  +-- 最後的檢查 -- review 全部通過後 agent-workflow final-check，只跑一次
- |                 範圍依 .agent-workflow.json 的 final，或由改動的檔案推算
+ |                 指令依 .agent-workflow.json 的 final，或 Makefile／package.json／go.mod 偵測
  |                 失敗：修正後先審這次修正（delta review），再重跑 final-check
  |
  +-- 結束回報 ---- 改了什麼、檢查與結果、review 結果、驗證缺口、暫停原因
@@ -33,13 +34,13 @@
 
 ## 最後的檢查怎麼決定
 
-最後要跑什麼不由 agent 挑，由系統決定：專案在 repo 根目錄放 `.agent-workflow.json`（選填，提交進 repo），用 `final` 宣告最後檢查的指令，例如 `{"final": ["npm run lint", "npm test"]}`；沒有宣告時，Go 專案依改動的 `.go` 檔推算要跑的套件，其他專案則請你先建立設定檔。欄位與推算規則見 [testing](../.agents/skills/testing/SKILL.md)。CI 設定與沒有測試覆蓋的建置檔（`Makefile`、`Dockerfile`、`*.sh` 等）會列在結束回報裡，說明沒有在 CI 實跑或需要自行確認。
+最後要跑什麼不由 agent 挑，由系統決定，第一個命中的就用：repo 根目錄 `.agent-workflow.json` 的 `final`（選填，提交進 repo，例如 `{"final": ["npm run lint", "npm test"]}`）、`Makefile` 的 `check` 目標（`make check`）、`package.json` 的 `test` 腳本（`npm test`）、`go.mod`（`go test ./...`）。都沒有時，agent 用 `final-check --command "<指令>" --reason "<理由>"` 提出，結束回報會標明這是 agent 提出的指令。偵測到的指令可能比只跑受影響的部分慢，只有 `go.mod` 的專案不會跑 build tag 的整合測試，需要時用設定檔的 `final` 覆蓋，`final` 可以用 `{changed_files}`、`{changed_dirs}` 只指向這次改到的程式檔或目錄。細節見 [testing](../.agents/skills/testing/SKILL.md)。CI 設定會列在結束回報裡，說明沒有在 CI 實跑。
 
 ## 結束 hook 會檢查什麼
 
 agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改了文件或沒有改東西時直接放行；改過程式（含 `AGENTS.md`、`SKILL.md` 這類 agent 指令文件）時，要符合下列其一：
 
-- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 會執行 repo 內 `.agent-workflow.json` 宣告的指令，clone 他人的 repo 時要先看過這份設定），而且改過的專案文件格式不退步（新建的、基準時通過的文件必須通過；專案原有、本來就不符合格式的文件不檢查）。
+- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 會執行 repo 內 `.agent-workflow.json` 宣告或從 `Makefile`、`package.json` 偵測到的指令，clone 他人的 repo 時要先看過這些再執行）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
 - **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。暫停只對下一次結束有效，理由會寫在結束回報裡。
 
 都不符合時，hook 擋下 agent 並列出缺少的項目與補救指令，agent 會接著補完。同一組缺少項目連續擋下 8 次後放行一次，結束回報會說明還缺什麼。
@@ -55,11 +56,11 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 
 ## 編輯前的 Lookup
 
-Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 會擋下這次編輯，自動對該目錄執行 `project-doc --action Lookup`，把命中的文件、提到該路徑但沒有卡片的文件與沒有文件涵蓋的路徑放在訊息裡；agent 讀完相關文件後重試，同一目錄之後的編輯不再擋下。用 shell 修改或使用 Antigravity 時沒有這道檢查，agent 自行執行 Lookup 指令。結束時不檢查 Lookup。
+Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不擋編輯，在那次編輯的結果旁附上前 5 筆相關文件（命中的文件在前，再補提到該路徑但沒有卡片的文件）與一行收尾順序「review → final-check → 結束」；同一目錄之後的編輯不再附加，根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息。用 shell 修改或使用 Antigravity 時沒有這道提示，agent 自行執行 Lookup 指令。結束時不檢查 Lookup。
 
 ## 派原生 subagent
 
-何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。review 一律以 `code-reviewer` agent 類型派 subagent，碰到資安邊界時同時派 `security-reviewer`；這兩種類型由 hook 限制為唯讀，主對話改用其他類型派 reviewer 時沒有這個限制。reviewer 只看 `review-mark --prepare` 產生的 brief（需求與規格原文、檢查項目、檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並收下回報，Codex 與 Antigravity 把 brief 原封不動交給 reviewer，再用 `review-mark --report` 交回回報。`pass` 要求每個檢查項目都被回報、每條 finding 都有 `--decline` 處置。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
+何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。review 一律以 `code-reviewer` agent 類型派 subagent；code reviewer 在回報最後一行寫「資安邊界：是／否＋依據」，判斷是「是」時，code review 通過後再以 `security-reviewer` 派一次。這兩種類型由 hook 限制為唯讀，主對話改用其他類型派 reviewer 時沒有這個限制。reviewer 只看 `review-mark --prepare` 產生的 brief（需求與規格原文、改動的檔案與修改前副本、相關文件、檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並讀取資安邊界那一行，Codex 與 Antigravity 把 brief 原封不動交給 reviewer，由主 agent 在記錄結果時用 `--security-boundary yes|no` 照 reviewer 的判斷填寫（系統無法驗證這個值）。security 有 finding 時，先記 `--result fail --role security`，修正後再記 `--result pass --role security`，不再做第二階段 review（沒有 fail 紀錄就改了程式，pass 會被拒絕）。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
 
 ## 記憶
 

@@ -5,23 +5,20 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 # Workflow
 
-結束 hook（`stop-check`）比對工作樹的基準快照：session 開始時建立，有未完成的變更時沿用舊基準，開發完畢放行後推進到目前狀態。相對基準改過程式時，只有符合下列其一才能結束：
+結束 hook（`stop-check`）比對工作樹的基準快照。相對基準改過程式時，只有符合下列其一才能結束：
 
-- **開發完畢**：有結果為 `pass` 的 review 紀錄（命中資安邊界時須同時具備 `--role code` 與 `--role security`），或（僅限純非邏輯變更）略過理由；review 通過後，以目前的程式執行的 `agent-workflow final-check` 通過；本次改過的專案文件格式正確。
+- **開發完畢**：有結果為 `pass` 的 review 紀錄（code reviewer 判斷涉及資安邊界時，另有 `--role security` 的 `pass`），或（僅限純非邏輯變更）略過理由；review 通過後，以目前的程式執行的 `agent-workflow final-check` 通過。
 - **暫停**：已執行 `agent-workflow pause --reason "<理由>"`。
 
-「程式」指純文件（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`）、版控與編輯器設定檔、靜態圖片以外的所有檔案。下列也算程式：`AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`CLAUDE.local.md`、`GEMINI.md`、`SKILL.md`（不分大小寫）、skill 目錄（含有任何大小寫的 `SKILL.md`）內的 `.md`、`.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`，以及 `CMakeLists.txt`、`requirements*.txt`、`constraints*.txt` 與 `requirements/` 目錄內的 `.txt`。被擋下時，輸出會列出缺少的項目與補救指令。同一組缺少項目連續擋下 8 次後，hook 放行這一次並列出仍缺的項目，結束回報要告知使用者哪些未完成；基準不推進，下次結束照常檢查。
+「程式」指純文件（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`）、版控與編輯器設定檔、靜態圖片以外的所有檔案；`AGENTS.md` 開頭列的 agent 指令文件，以及 `CMakeLists.txt`、`requirements*.txt` 這類依賴與建置檔也算。被擋下時，輸出會列出缺少的項目與補救指令。同一組缺少項目連續擋下 8 次後 hook 放行這一次，結束回報要告知使用者哪些未完成。
 
 ## 流程
 
-1. **規格確認**
-   - 小修改（定義見 `AGENTS.md`）：意圖明確且沒有假設時直接做；有歧義或假設時，用一句「改完後會變成什麼」請使用者確認。
-   - 非小修改：依 [spec](../spec/SKILL.md) 寫規格與具體例子，取得使用者明確確認後才動手，確認前只做唯讀探索。
-   - 確認後規格有實質變更（行為、範圍、對外契約、具體例子）時，先更新規格並重新取得確認。
+1. **規格確認**：依 [spec](../spec/SKILL.md) 判斷要不要規格與確認；確認後規格有實質變更時，先更新規格並重新取得確認。
 2. **實作與測試**：依 [testing](../testing/SKILL.md) 的測試流程；新增檔案、模組或依賴，修改已經很大的檔案，或要改的地方有規範條目時，先依 [architecture](../architecture/SKILL.md) 做設計檢查。
-3. **文件同步**：review 前依 [project-docs](../project-docs/SKILL.md) 更新涵蓋改動路徑的文件，reviewer 會核對。格式檢查由結束 hook 自動執行。
-4. **Review**：依 [review.md](review.md)。`review-mark --prepare --spec <檔案>` 產生 reviewer 的 brief（需求與規格原文、檢查項目、檢查表、回報格式），reviewer 只看 brief；`--result pass` 要求每個檢查項目都被回報、每條 finding 都有 `--decline` 處置，且只接受最近一次 `--prepare` 之後沒有再改過程式與文件的狀態；`--prepare` 之後改了任何東西，就重新 `--prepare`。
-5. **最後的檢查**：review 全部通過後執行 `agent-workflow final-check`，範圍由系統依專案設定或改動推算；失敗時修正、對修正做 delta review 後重跑。細節依 [testing](../testing/SKILL.md)。
+3. **文件同步**：review 前依 [project-docs](../project-docs/SKILL.md) 更新涵蓋改動路徑的文件，reviewer 會核對。
+4. **Review**：依 [review.md](review.md)。
+5. **最後的檢查**：review 全部通過後依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check`；失敗時修正、對修正做 delta review 後重跑。
 6. **結束回報**：固定包含下列 5 項，沒有內容的項目寫「無」：
    1. 改了什麼
    2. 跑了哪些檢查指令與結果

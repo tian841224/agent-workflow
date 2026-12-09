@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { hostname, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { sourceModule } from "./source-module.mjs";
 
@@ -94,21 +94,15 @@ function sandbox(t, { config = { final: ["node check.js"] } } = {}) {
     pass: (args = []) => cli(["final-check", ...args]),
     fail: () => cli(["final-check"], { env: { CHECK_EXIT: "3" } }),
     specFile,
+    // The files the brief lists: path (as shown, with control characters escaped), class, status, and the copy paths.
+    filesOf: (prepared) => prepared.json.briefs[0].text.split("\n").flatMap((line) => { const found = /^- (.+?)（(\w+)，(\w+)）base: (.*?)(?:；since: (.*))?$/.exec(line); return found ? [{ path: found[1], class: found[2], status: found[3], base: found[4], since: found[5] }] : []; }),
     prepare: (extra = []) => cli(["review-mark", "--prepare", "--spec", specFile, ...extra]),
-    // Stands in for the reviewer's reply on a platform without the capture hook: every item of the role's briefs reported, no finding.
-    report: (prepared, role = "code") => {
-      for (const brief of prepared.briefs.filter((entry) => entry.role === role)) {
-        const file = join(base, `report-${role}.md`);
-        writeFileSync(file, `## 涵蓋\n${brief.items.map((id) => `- ${id}：已檢查，無問題`).join("\n")}\n## Findings\nPASS\n`);
-        const part = brief.id.slice(brief.id.lastIndexOf("-") + 1).split("/")[0];
-        const reported = cli(["review-mark", "--report", file, "--role", role, "--part", part]);
-        assert.equal(reported.status, 0, JSON.stringify(reported.json));
-      }
-    },
     lookup: (dir = "src/") => cli(["project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", dir]),
-    // A review is recorded against the scope --prepare handed out, so the helper prepares first.
-    review: (summary = "reviewed", result = "pass") => { const prepared = cli(["review-mark", "--prepare", "--spec", specFile]).json; if (prepared?.briefs) box.report(prepared, "code"); return cli(["review-mark", "--result", result, "--summary", summary]); },
-    securityReview: (summary = "security ok", result = "pass") => { const prepared = cli(["review-mark", "--prepare", "--spec", specFile]).json; if (prepared?.briefs) box.report(prepared, "security"); return cli(["review-mark", "--result", result, "--role", "security", "--summary", summary]); },
+    // A review is recorded against the scope --prepare handed out, so the helper prepares first. The judgement that the change
+    // touches no security boundary comes from the flag, which is the path of a platform without the Claude hook.
+    review: (summary = "reviewed", result = "pass", boundary = "no") => { cli(["review-mark", "--prepare", "--spec", specFile]); return cli(["review-mark", "--result", result, "--summary", summary, ...(result === "pass" ? ["--security-boundary", boundary] : [])]); },
+    // The security review follows a code review that judged the change to touch the security boundary.
+    securityReview: (summary = "security ok", result = "pass") => { cli(["review-mark", "--prepare", "--role", "security", "--spec", specFile]); return cli(["review-mark", "--result", result, "--role", "security", "--summary", summary]); },
     stateFile: () => join(state, "worktrees", readdirSync(join(state, "worktrees")).find((name) => name.endsWith(".json")))
   };
   return box;
@@ -225,79 +219,6 @@ test("final-check applies the configured env and runs from the repository root w
   assert.deepEqual(nested.json.commands.map((entry) => entry.exit_code), [5]);
 });
 
-// A `go` placed first on PATH that records whether the worktree state lock exists and whether the config env
-// reached it, may rewrite a file (PROBE_WRITE), then runs the real go. Built with the real toolchain, so it is a
-// real executable on every platform.
-const GO_PROBE = `package main
-
-import (
-	"fmt"
-	"os"
-	"os/exec"
-)
-
-func main() {
-	_, lockErr := os.Stat(os.Getenv("PROBE_LOCK"))
-	log, _ := os.OpenFile(os.Getenv("PROBE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	fmt.Fprintf(log, "lock=%v env=%q\\n", lockErr == nil, os.Getenv("PROBE_FROM_CONFIG"))
-	log.Close()
-	if target := os.Getenv("PROBE_WRITE"); target != "" {
-		os.WriteFile(target, []byte("package core\\n\\nfunc Rewritten() int { return 2 }\\n"), 0o644)
-	}
-	cmd := exec.Command(os.Getenv("PROBE_REAL_GO"), os.Args[1:]...)
-	cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
-	if err := cmd.Run(); err != nil {
-		if exit, ok := err.(*exec.ExitError); ok {
-			os.Exit(exit.ExitCode())
-		}
-		os.Exit(1)
-	}
-}
-`;
-const hasGo = spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
-const needsGo = !hasGo && !process.env.CI && "needs the go toolchain";
-
-function goProbeBox(t) {
-  const box = sandbox(t, { config: { unit: "node check.js {packages}", env: { PROBE_FROM_CONFIG: "set" } } });
-  box.write("go.mod", "module example.com/fixture\n\ngo 1.21\n");
-  box.write("core/core.go", "package core\n\nfunc Value() int { return 1 }\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "go module");
-  const real = spawnSync("go", ["env", "GOROOT"], { encoding: "utf8" }).stdout.trim();
-  const dir = join(box.base, "probe-bin");
-  mkdirSync(dir);
-  writeFileSync(join(dir, "probe.go"), GO_PROBE);
-  const built = spawnSync("go", ["build", "-o", join(dir, process.platform === "win32" ? "go.exe" : "go"), join(dir, "probe.go")], { encoding: "utf8", cwd: dir });
-  assert.equal(built.status, 0, built.stderr);
-  const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
-  const log = join(box.base, "probe.log");
-  const env = (extra = {}) => ({ [pathKey]: `${dir}${delimiter}${process.env[pathKey]}`, PROBE_REAL_GO: join(real, "bin", process.platform === "win32" ? "go.exe" : "go"), PROBE_LOG: log, ...extra });
-  box.start();
-  box.write("core/core.go", "package core\n\nfunc Value() int { return 3 }\n");
-  return { box, env, log, lines: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
-}
-
-test("final-check runs go list outside the state lock and without the config env, which only the planned commands get", { skip: needsGo }, (t) => {
-  const { box, env, lines } = goProbeBox(t);
-  assert.equal(box.review().status, 0);
-  const result = box.cli(["final-check"], { env: env({ PROBE_LOCK: `${box.stateFile()}.lock` }) });
-  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-  assert.ok(lines().length >= 1, "go list ran through the probe");
-  for (const line of lines()) assert.equal(line, 'lock=false env=""', "go list ran while the lock was free and without the config env");
-  assert.match(result.stderr, /final-check 計畫/);
-});
-
-test("final-check refuses to run commands when the code changed while the plan was being built", { skip: needsGo }, (t) => {
-  const { box, env } = goProbeBox(t);
-  assert.equal(box.review().status, 0);
-  const witness = join(box.repo, "ran.txt");
-  const result = box.cli(["final-check"], { env: env({ PROBE_LOCK: `${box.stateFile()}.lock`, PROBE_WRITE: join(box.repo, "core", "core.go"), CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) }) });
-  assert.notEqual(result.status, 0);
-  assert.equal(result.json.valid, false);
-  assert.match(result.json.errors[0], /review 還沒有全部通過|建立計畫期間/, "the second look under the lock sees the review no longer covers the code");
-  assert.equal(existsSync(witness), false, "no planned command ran");
-});
-
 test("final-check prints each command in the plan and again as it runs with the same escaping", (t) => {
   const box = sandbox(t, { config: { final: ["node check.js # \u001b[31mred\u001b[0m"] } });
   box.start();
@@ -326,24 +247,22 @@ test("final-check -h shows its usage and --timeout is not accepted", (t) => {
 
 test("final-check is refused until the review has passed, and names the roles that are missing", (t) => {
   const box = sandbox(t);
-  box.write("src/auth.js", "export const login = () => true;\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "auth");
   box.start();
-  box.write("src/auth.js", "export const login = () => false;\n");
+  box.write("src/app.js", "export const value = 2;\n");
   const witness = { CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) };
   const none = box.cli(["final-check"], { env: witness });
   assert.notEqual(none.status, 0);
   assert.equal(none.json.valid, false);
-  assert.match(none.json.errors[0], /code、security/);
+  assert.match(none.json.errors[0], /缺少：code。/);
   assert.equal(existsSync(join(box.repo, "ran.txt")), false, "no command runs before the review passes");
   assert.equal(box.review("P1 found", "fail").status, 0);
-  assert.match(box.cli(["final-check"], { env: witness }).json.errors[0], /code、security/, "a failed review does not count");
-  assert.equal(box.review().status, 0);
+  assert.match(box.cli(["final-check"], { env: witness }).json.errors[0], /缺少：code。/, "a failed review does not count");
+  assert.equal(box.review("reviewed", "pass", "yes").status, 0);
   const codeOnly = box.cli(["final-check"], { env: witness });
   assert.notEqual(codeOnly.status, 0);
-  assert.match(codeOnly.json.errors[0], /缺少：security/);
+  assert.match(codeOnly.json.errors[0], /缺少：security。/, "the code reviewer judged the change to touch the security boundary");
   assert.doesNotMatch(codeOnly.json.errors[0], /code、/);
+  assert.equal(existsSync(join(box.repo, "ran.txt")), false);
   assert.equal(box.securityReview().status, 0);
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
@@ -364,10 +283,10 @@ test("final-check refuses a malformed .agent-workflow.json and names the field",
     [{ final: [] }, /final/],
     [{ final: ["npm test", ""] }, /final/],
     [{ finl: ["npm test"] }, /finl/],
-    [{ unit: "go test ./..." }, /unit.*\{packages\}/],
+    [{ final: ["npm test"], unit: "go test {packages}" }, /unit/],
+    [{ final: ["npm test"], integration_marker: "//go:build integration" }, /integration_marker/],
     [{ final: ["npm test"], env: { A: 1 } }, /env/],
-    [{ final: ["npm test"], always: "pkg" }, /always/],
-    [{ final: ["npm test"], integration_marker: "" }, /integration_marker/],
+    [{ final: ["npm test"], env: { PATH: "/tmp" } }, /PATH/],
     [[], /JSON 物件/]
   ];
   for (const [config, field] of cases) {
@@ -390,7 +309,7 @@ test("final-check refuses a malformed .agent-workflow.json and names the field",
   assert.match(box.pass().json.errors[0], /不是合法的 JSON/);
 });
 
-test("without a project config in a project that is not Go, final-check is refused and shows an example config", (t) => {
+test("with nothing to detect and no config, final-check is refused and shows how to propose a command", (t) => {
   const box = sandbox(t, { config: null });
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
@@ -399,51 +318,188 @@ test("without a project config in a project that is not Go, final-check is refus
   assert.notEqual(refused.status, 0);
   assert.equal(refused.json.valid, false);
   assert.match(refused.json.errors[0], /\.agent-workflow\.json/);
-  assert.match(refused.json.errors[0], /\{"final": \["npm test"\]\}/);
+  assert.match(refused.json.errors[0], /--command "<指令>" --reason "<理由>"/);
   assert.match(box.stop().reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/);
 });
 
-test("a change that only touches CI configuration passes with nothing to run and lists the CI file", (t) => {
+test("an agent-proposed command runs when nothing can be detected, and the output, the plan and the record name it as the agent's own", (t) => {
   const box = sandbox(t, { config: null });
   box.start();
+  box.write("src/app.js", "export const value = 2;\n");
   box.write(".github/workflows/ci.yml", "name: ci\n");
   box.review();
-  box.securityReview();
-  const result = box.pass();
+  const result = box.cli(["final-check", "--command", "node check.js", "--reason", "沒有 Makefile 或 package.json，只有這支檢查腳本"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.json.passed, true);
-  assert.deepEqual(result.json.commands, []);
+  assert.equal(result.json.source, "agent");
+  assert.equal(result.json.proposed_by, "agent");
+  assert.equal(result.json.reason, "沒有 Makefile 或 package.json，只有這支檢查腳本");
+  assert.match(result.json.report, /agent 提出/);
+  assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }]);
   assert.deepEqual(result.json.ci_only_files, [".github/workflows/ci.yml"]);
-  assert.deepEqual(result.json.unverified_build_files, []);
-  assert.match(result.json.note, /沒有需要執行的測試/);
+  assert.match(result.stderr, /來源：agent 提出的指令/);
+  assert.match(result.stderr, /理由：沒有 Makefile 或 package.json/);
+  assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).final_check.reason, "沒有 Makefile 或 package.json，只有這支檢查腳本");
   assert.equal(blocked(box.stop()), false);
+});
+
+test("--command needs --reason, and is refused when a command was found", (t) => {
+  const nothing = sandbox(t, { config: null });
+  nothing.start();
+  nothing.write("src/app.js", "export const value = 2;\n");
+  nothing.review();
+  const alone = nothing.cli(["final-check", "--command", "node check.js"]);
+  assert.notEqual(alone.status, 0);
+  assert.match(alone.json.errors[0], /--command 和 --reason/);
+  assert.match(alone.json.errors[0], /用法範例：agent-workflow final-check --command/);
+  assert.match(nothing.cli(["final-check", "--reason", "x"]).json.errors[0], /--command 和 --reason/);
+  assert.match(nothing.cli(["final-check", "--command", "", "--reason", "x"]).json.errors[0], /--command 和 --reason/);
+  const found = sandbox(t);
+  found.start();
+  found.write("src/app.js", "export const value = 2;\n");
+  found.review();
+  const refused = found.cli(["final-check", "--command", "node -e 0", "--reason", "x"], { env: { CHECK_WRITE: JSON.stringify({ "ran.txt": "x" }) } });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /不接受 --command/);
+  assert.equal(existsSync(join(found.repo, "ran.txt")), false, "nothing ran");
 });
 
 test("a declared final also runs for a CI file change, which stays listed as not run in CI", (t) => {
   const box = sandbox(t);
   box.start();
   box.write(".github/workflows/ci.yml", "name: ci\n");
-  box.write("Makefile", "check:\n\ttrue\n");
   box.review();
-  box.securityReview();
   const result = box.pass();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }]);
   assert.deepEqual(result.json.ci_only_files, [".github/workflows/ci.yml"]);
-  assert.deepEqual(result.json.unverified_build_files, [], "the declared final covers build files");
 });
 
-test("without a declared final, a changed Makefile is listed as an unverified build file", (t) => {
+const DUMP_SCRIPT = `require("node:fs").appendFileSync(process.env.DUMP_OUT, JSON.stringify(process.argv.slice(2)) + "\\n");\n`;
+
+// The commands the plan names, by the first line of the plan on stderr.
+const sourceLine = (result) => result.stderr.split("\n").find((line) => line.startsWith("final-check 計畫"));
+
+test("without a config final-check runs the package.json test script, and says that is where the command came from", (t) => {
   const box = sandbox(t, { config: null });
+  box.write("package.json", JSON.stringify({ scripts: { test: "node check.js" } }));
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "manifest");
   box.start();
-  box.write("Makefile", "check:\n\ttrue\n");
-  box.write("scripts/deploy.sh", "echo deploy\n");
+  box.write("src/app.js", "export const value = 2;\n");
   box.review();
   const result = box.pass();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.json.commands, []);
-  assert.deepEqual(result.json.unverified_build_files, ["Makefile", "scripts/deploy.sh"]);
-  assert.deepEqual(result.json.ci_only_files, []);
+  assert.equal(result.json.source, "package.json");
+  assert.deepEqual(result.json.commands, [{ command: "npm test", exit_code: 0 }]);
+  assert.match(sourceLine(result), /來源：偵測到 package\.json 的 test 腳本/);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("the Makefile's check target comes before package.json's test script, and a go.mod alone gives go test; both are named in the plan", (t) => {
+  const make = sandbox(t, { config: null });
+  make.write("Makefile", "check:\n\tnode check.js\n");
+  make.write("package.json", JSON.stringify({ scripts: { test: "node check.js" } }));
+  make.git("add", "-A");
+  make.git("commit", "-q", "-m", "make");
+  make.start();
+  make.write("src/app.js", "export const value = 2;\n");
+  make.review();
+  const planned = make.pass();
+  assert.match(sourceLine(planned), /來源：偵測到 Makefile 的 check 目標/);
+  assert.match(planned.stderr, /\[1\/1\] make check/);
+  const go = sandbox(t, { config: null });
+  go.write("go.mod", "module example.com/fixture\n\ngo 1.21\n");
+  go.git("add", "-A");
+  go.git("commit", "-q", "-m", "go");
+  go.start();
+  go.write("src/app.js", "export const value = 2;\n");
+  go.review();
+  const goPlan = go.pass();
+  assert.match(sourceLine(goPlan), /來源：偵測到 go\.mod/);
+  assert.match(goPlan.stderr, /\[1\/1\] go test \.\/\.\.\./);
+});
+
+test("a declared final comes before every detected command", (t) => {
+  const box = sandbox(t);
+  box.write("Makefile", "check:\n\ttrue\n");
+  box.write("package.json", JSON.stringify({ scripts: { test: "false" } }));
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "more");
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.review();
+  const result = box.pass();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.source, "config");
+  assert.match(sourceLine(result), /來源：專案的 \.agent-workflow\.json 宣告的 final/);
+});
+
+test("{changed_files} and {changed_dirs} in a declared final become the files this change added or modified, quoted, and a deleted file is not among them", (t) => {
+  const box = sandbox(t, { config: { final: ["node dump.js {changed_files}", "node dump.js --dirs {changed_dirs}"] } });
+  box.write("dump.js", DUMP_SCRIPT);
+  box.write("src/old.js", "export const old = 1;\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "dump");
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.write("src/my file.js", "export const spaced = 1;\n");
+  rmSync(join(box.repo, "src/old.js"));
+  box.review();
+  const out = join(box.base, "argv.txt");
+  const result = box.cli(["final-check"], { env: { DUMP_OUT: out } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(readFileSync(out, "utf8").trim().split("\n").map((line) => JSON.parse(line)), [["src/app.js", "src/my file.js"], ["--dirs", "src"]]);
+  assert.match(result.stderr, /\[1\/2\] node dump\.js /);
+  assert.deepEqual(result.json.commands.map((entry) => entry.exit_code), [0, 0]);
+});
+
+test("a declared command that names the changed files is skipped, and listed, when this change leaves none; the others still run", (t) => {
+  const box = sandbox(t, { config: { final: ["node dump.js {changed_files}", "node check.js"] } });
+  box.write("dump.js", DUMP_SCRIPT);
+  box.write("src/old.js", "export const old = 1;\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "dump");
+  box.start();
+  rmSync(join(box.repo, "src/old.js"));
+  box.review();
+  const out = join(box.base, "argv.txt");
+  const result = box.cli(["final-check"], { env: { DUMP_OUT: out } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.json.commands, [{ command: "node check.js", exit_code: 0 }]);
+  assert.deepEqual(result.json.skipped.map((entry) => entry.command), ["node dump.js {changed_files}"]);
+  assert.match(result.json.skipped[0].reason, /沒有新增或修改的程式檔/);
+  assert.match(result.stderr, /略過：node dump\.js \{changed_files\}/);
+  assert.equal(existsSync(out), false, "the skipped command did not run");
+});
+
+test("the Claude flow end to end: the hook reads the code reviewer's reply, a yes asks for a security review, and a no does not", (t) => {
+  const dispatch = (box, type) => box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: type, prompt: "my own notes", run_in_background: true } }).hookSpecificOutput.updatedInput.prompt;
+  const reply = (box, type, prompt, text) => box.hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: type, prompt }, tool_response: { content: [{ type: "text", text }] } });
+  const yes = sandbox(t);
+  yes.start();
+  yes.write("src/app.js", "export const value = 2;\n");
+  assert.equal(yes.prepare().status, 0);
+  reply(yes, "code-reviewer", dispatch(yes, "code-reviewer"), "## Findings\nPASS\n資安邊界：是，改動權限檢查\n");
+  const passed = yes.cli(["review-mark", "--result", "pass", "--summary", "ok"]);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.equal(passed.json.security_boundary, "yes");
+  assert.match(passed.json.next, /--prepare --role security/);
+  assert.match(yes.stop().reason, /code reviewer 判斷這次改動涉及資安邊界/);
+  assert.equal(yes.prepare(["--role", "security"]).status, 0);
+  assert.match(dispatch(yes, "security-reviewer"), /^review-brief: [0-9a-f]{12}-security\n/);
+  reply(yes, "security-reviewer", "x", "資安邊界：否");
+  assert.equal(yes.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "沒有 finding"]).status, 0);
+  assert.equal(yes.pass().status, 0);
+  assert.equal(blocked(yes.stop()), false);
+  const no = sandbox(t);
+  no.start();
+  no.write("src/app.js", "export const value = 2;\n");
+  assert.equal(no.prepare().status, 0);
+  reply(no, "code-reviewer", dispatch(no, "code-reviewer"), "## Findings\nPASS\n資安邊界：否，只改常數\n");
+  assert.equal(no.cli(["review-mark", "--result", "pass", "--summary", "ok"]).status, 0);
+  assert.equal(no.pass().status, 0);
+  assert.equal(blocked(no.stop()), false);
 });
 
 test("a final-check run that rewrote the code is not recorded; running it again once stable counts", (t) => {
@@ -517,8 +573,7 @@ test("review-mark --result needs a --prepare taken at the current code and docum
   assert.equal(blocked(box.stop()), true);
   const again = box.prepare();
   assert.equal(again.status, 0);
-  box.report(again.json);
-  const recorded = box.cli(["review-mark", "--result", "pass", "--summary", "ok"]);
+  const recorded = box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"]);
   assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
@@ -536,9 +591,8 @@ test("an unreadable file is still a change: the stop is blocked and final-check 
   assert.match(held.reason, /src\/secret\.js/);
   const prepared = box.prepare();
   assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
-  assert.deepEqual(prepared.json.changed_paths, ["src/secret.js"]);
+  assert.match(prepared.json.briefs[0].text, /- src\/secret\.js（code，added）/);
   box.review();
-  box.securityReview();
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
 });
@@ -914,10 +968,6 @@ test("pause reasons and remedy commands cannot start a new line", { skip: proces
   const kept = box.hook("session-start", { hook_event_name: "SessionStart", conversationId: "c2" }, "Antigravity").injectSteps[0].systemMessage.systemMessage;
   assert.match(kept, /hold\\u2028- 補救：rm -rf ~/);
   assert.doesNotMatch(kept, /\u2028/);
-  box.write("docs/modules/a\u2028b\u0085c.md", MODULE_DOC.replace("## Flow\nx\n", ""));
-  const reason = box.stop().reason;
-  assert.match(reason, /--doc "docs\/modules\/a\\u2028b\\u0085c\.md"/);
-  assert.doesNotMatch(reason, /[\u2028\u0085]/);
 });
 
 test("content copies no longer referenced are removed when condition A advances the baseline", (t) => {
@@ -946,11 +996,12 @@ test("block wording names only what is actually missing", (t) => {
   assert.doesNotMatch(failing, /又改過/, "nothing changed since the failing check");
   assert.equal(box.pass().status, 0);
   box.write("docs/modules/app.md", MODULE_DOC.replace("## Shared state\nx\n", ""));
+  const unreviewed = box.stop().reason;
+  assert.match(unreviewed, /- review：/);
+  assert.doesNotMatch(unreviewed, /- 檢查：/, "the check is at the same code, only the review is stale");
+  assert.doesNotMatch(unreviewed, /檢查尚未通過/);
   box.review();
-  const docOnly = box.stop().reason;
-  assert.match(docOnly, /- 文件格式：/);
-  assert.doesNotMatch(docOnly, /- 檢查：|- review：/);
-  assert.doesNotMatch(docOnly, /尚未完成檢查與 review/);
+  assert.equal(blocked(box.stop()), false, "a document that breaks its format blocks nothing once the change is reviewed");
 });
 
 test("review-mark --prepare gives a clean tracked file's pre-edit content as a copy, so a reader without git can compare", (t) => {
@@ -959,17 +1010,18 @@ test("review-mark --prepare gives a clean tracked file's pre-edit content as a c
   box.write("src/app.js", "export const value = 2;\n");
   box.write("src/fresh.js", "export const fresh = 1;\n");
   rmSync(join(box.repo, "README.md"));
-  const prepared = box.prepare().json;
-  const entry = (path) => prepared.files.find((file) => file.path === path);
+  const prepared = box.prepare();
+  const files = box.filesOf(prepared);
+  const entry = (path) => files.find((file) => file.path === path);
   assert.equal(readFileSync(entry("src/app.js").base, "utf8"), "export const value = 1;\n", "the copy holds the committed text, not the edit");
   assert.ok(entry("src/app.js").base.startsWith(join(box.state, "worktrees").replaceAll("\\", "/")), "the copy sits in the worktree's blobs directory");
   assert.doesNotMatch(entry("src/app.js").base, /\\/, "copy paths use forward slashes so a Codex reviewer's allow list accepts them on Windows");
   assert.equal(entry("src/fresh.js").base, "absent");
   assert.equal(readFileSync(entry("README.md").base, "utf8"), "# Fixture\n", "a deleted file's base is its committed content");
-  assert.match(prepared.diff_hint, /Claude reviewer 用 Read.*Codex reviewer 用 cat（或 git --no-pager diff --no-index/);
-  assert.doesNotMatch(prepared.diff_hint, /git diff HEAD/);
+  assert.match(prepared.json.briefs[0].text, /diff_hint: .*Claude reviewer 用 Read.*Codex reviewer 用 cat（或 git --no-pager diff --no-index/);
+  assert.doesNotMatch(prepared.json.briefs[0].text, /git diff HEAD/);
   // The copy is content-addressed: preparing again names the same path.
-  assert.equal(box.prepare().json.files.find((file) => file.path === "src/app.js").base, entry("src/app.js").base);
+  assert.equal(box.filesOf(box.prepare()).find((file) => file.path === "src/app.js").base, entry("src/app.js").base);
 });
 
 test("review-mark --prepare reports a clean file over the copy limit as unavailable, not HEAD", (t) => {
@@ -980,7 +1032,7 @@ test("review-mark --prepare reports a clean file over the copy limit as unavaila
   box.start();
   box.write("src/big.js", "// small\n");
   box.write("src/app.js", "export const value = 2;\n");
-  const files = box.prepare().json.files;
+  const files = box.filesOf(box.prepare());
   assert.equal(files.find((file) => file.path === "src/big.js").base, "unavailable");
   assert.equal(readFileSync(files.find((file) => file.path === "src/app.js").base, "utf8"), "export const value = 1;\n");
 });
@@ -999,7 +1051,7 @@ test("review-mark --prepare keeps HEAD for a clean submodule it cannot copy", (t
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   writeFileSync(join(box.repo, "vendor/sub/f.txt"), "two\n");
-  const files = box.prepare().json.files;
+  const files = box.filesOf(box.prepare());
   const app = files.find((file) => file.path === "src/app.js");
   assert.equal(readFileSync(app.base, "utf8"), "export const value = 1;\n");
   const gitlink = files.find((file) => file.path === "vendor/sub");
@@ -1017,8 +1069,8 @@ test("a file name with a line break does not shift the baseline copies of the fi
   box.start();
   box.write("src/a\nb.js", "export const odd = 2;\n");
   box.write("src/app.js", "export const value = 2;\n");
-  const files = box.prepare().json.files;
-  assert.equal(files.find((file) => file.path === "src/a\nb.js").base, "HEAD", "no copy for a name that cannot be requested");
+  const files = box.filesOf(box.prepare());
+  assert.equal(files.find((file) => file.path === "src/a\\nb.js").base, "HEAD", "no copy for a name that cannot be requested");
   assert.equal(readFileSync(files.find((file) => file.path === "src/app.js").base, "utf8"), "export const value = 1;\n", "the next file still gets its own content");
 });
 
@@ -1037,89 +1089,7 @@ test("digestsAtCommit answers every path after one with a line break, and reads 
   assert.equal(digests.get("z.txt"), "761d1fb145ca8c7130231412276df60f34dd34554c4d174b973a45e3222475a9");
 });
 
-// A project's own numbered document may carry doc_type: module without ever having the workflow's sections.
-const LEGACY_DOC = `---
-doc_type: module
-covers:
-  - src/app.js
----
-# 02 設計
-
-## 1. 概述
-原本的內容
-`;
-const DOC_TYPES_TAIL = join(".agents", "skills", "project-docs", "references", "doc-types.md");
-
-test("editing a document that never met the format is not blocked, and the pass reports the legacy format", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過的內容"));
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /docs\/design\/02\.md：沿用專案既有格式，未檢查必要章節/);
-});
-
-test("a legacy document dirty at session start is judged by its content at the baseline", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過的內容"));
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /docs\/design\/02\.md：沿用專案既有格式/);
-});
-
-test("the legacy-format line also accompanies a block for another reason", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過的內容"));
-  box.write("src/app.js", "export const value = 2;\n");
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.doesNotMatch(result.reason, /- 文件格式：/);
-  assert.match(result.reason, /docs\/design\/02\.md：沿用專案既有格式，未檢查必要章節/);
-});
-
-test("a new document with doc_type must meet the format, and the block says to fix it in place", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/modules/payment.md", MODULE_DOC.replace("\n## Unverified\nx\n", ""));
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /- 文件格式：docs\/modules\/payment\.md：missing required section: ## unverified/);
-  assert.match(result.reason, /直接修正這份文件/);
-  assert.ok(result.reason.includes(DOC_TYPES_TAIL), result.reason);
-  assert.match(result.reason, /不要用 pause 跳過/);
-});
-
-test("a document that passed at the baseline must still pass", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", ""));
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /- 文件格式：docs\/modules\/app\.md：missing required section: ## flow/);
-});
-
-test("a document that gains doc_type with an incomplete format is blocked", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/04.md", "# 04 設計\n\n## 1. 概述\n內容\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "plain doc");
-  box.start();
-  box.write("docs/design/04.md", LEGACY_DOC);
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /- 文件格式：docs\/design\/04\.md：missing required section: ## responsibility/);
-});
-
-test("related_unindexed appears in review-mark --prepare doc_lookup but not in the stop-check block", (t) => {
+test("a document that only mentions the changed path is listed in the brief, and the stop-check block does not carry it", (t) => {
   const box = sandbox(t);
   box.write("docs/design/03-party.md", "# 03 Party\n\nOwner of internal/party/ package.\n");
   box.git("add", "-A");
@@ -1129,177 +1099,38 @@ test("related_unindexed appears in review-mark --prepare doc_lookup but not in t
   const stop = box.stop();
   assert.equal(stop.decision, "block");
   assert.doesNotMatch(stop.reason, /03-party|related_unindexed/);
-  assert.deepEqual(box.prepare().json.doc_lookup.related_unindexed, [
-    { path: "docs/design/03-party.md", title: "03 Party", matched: "Owner of internal/party/ package.", matched_by: "internal/party/" }
-  ]);
+  assert.match(box.prepare().json.briefs[0].text, /^- docs\/design\/03-party\.md（提到這次改動的路徑、沒有卡片）：03 Party$/m);
 });
 
-// Known limitation: once the user commits the document, the rebuilt baseline holds its broken content,
-// which is then the document's own format. Recording the failure would also block unrelated documents
-// after a branch switch.
-test("a broken document the user committed becomes the baseline's own format", (t) => {
+test("a state file written by an earlier version, with fields of the removed mechanisms, is read without error", (t) => {
   const box = sandbox(t);
   box.start();
-  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", ""));
-  assert.equal(box.stop().decision, "block");
-  box.git("commit", "-q", "-am", "user commits the broken document");
-  const after = box.stop();
-  assert.equal(blocked(after), false);
-  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", "").replace("x\n## Unverified", "y\n## Unverified"));
-  assert.match(box.stop().systemMessage ?? "", /docs\/modules\/app\.md：沿用專案既有格式/);
-});
-
-test("a HEAD move that absorbs a document still failing its format says so", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/modules/pay.md", "---\ndoc_type: module\ncovers:\n  - src/\n---\n\n# Pay\n\n## Responsibility\nx\n");
-  assert.equal(box.stop().decision, "block");
-  box.write("README.md", "# Fixture\n\nmore\n");
-  box.git("commit", "-q", "-m", "user commits only the README", "--", "README.md");
-  const after = box.stop();
-  assert.equal(blocked(after), false);
-  assert.match(after.systemMessage ?? "", /HEAD 已從 .*docs\/modules\/pay\.md/s);
-});
-
-test("a branch switch does not block a document whose format on the other branch was the project's own", (t) => {
-  const box = sandbox(t);
-  box.git("checkout", "-q", "-b", "other");
-  box.write("docs/modules/app.md", MODULE_DOC.replace("## Flow\nx\n", ""));
-  box.git("commit", "-q", "-am", "project format on another branch");
-  box.git("checkout", "-q", "main");
-  box.start();
-  box.write("docs/modules/app.md", MODULE_DOC.replace("## Unverified\nx\n", ""));
-  assert.equal(box.stop().decision, "block");
-  box.git("checkout", "-q", "-f", "other");
-  assert.equal(blocked(box.stop()), false);
-});
-
-test("a document that failed at the baseline only through a duplicate singleton is not blocked", (t) => {
-  const box = sandbox(t);
-  const architecture = "---\ndoc_type: architecture\n---\n# A\n";
-  box.write("docs/architecture.md", architecture);
-  box.write("docs/arch2.md", architecture);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "two architecture documents");
-  box.start();
-  box.write("docs/architecture.md", `${architecture}more\n`);
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /^資訊：docs\/architecture\.md：同一個 doc_type 本來就有多份，未檢查重複$/m);
-  box.write("docs/arch2.md", `${architecture}typo fixed\n`);
-  assert.equal(blocked(box.stop()), false, "both copies edited, doc_type unchanged");
-});
-
-test("changing a document's doc_type to a singleton that already exists is blocked", (t) => {
-  const box = sandbox(t);
-  const decision = "---\ndoc_type: decision\ncovers:\n  - src/app.js\n---\n# D\n\n## Context\nx\n## Decision\nx\n## Alternatives\nx\n## Consequences\nx\n";
-  box.write("docs/architecture.md", "---\ndoc_type: architecture\n---\n# A\n");
-  box.write("docs/decisions/dec.md", decision);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "architecture and decision");
-  box.start();
-  box.write("docs/decisions/dec.md", decision.replace("doc_type: decision", "doc_type: architecture"));
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /duplicate singleton doc_type 'architecture'/);
-});
-
-test("the remedy names the actual kind of issue", (t) => {
-  const box = sandbox(t);
-  const architecture = "---\ndoc_type: architecture\n---\n# A\n";
-  box.write("docs/architecture.md", architecture);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "architecture");
-  box.start();
-  box.write("docs/arch2.md", architecture);
-  const duplicate = box.stop();
-  assert.equal(duplicate.decision, "block");
-  assert.match(duplicate.reason, /同一個 doc_type 只能有一份/);
-  assert.doesNotMatch(duplicate.reason, /補上缺少的章節/);
-  box.write("docs/arch2.md", "# plain\n");
-  box.write("docs/modules/payment.md", MODULE_DOC.replace("## Flow\nx\n", ""));
-  const missing = box.stop();
-  assert.match(missing.reason, /補上缺少的章節/);
-});
-
-test("the legacy-format line is shown once per document and baseline, and sits outside the missing list", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第一次"));
-  assert.match(box.stop().systemMessage, /沿用專案既有格式/);
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第二次"));
-  assert.equal(box.stop().systemMessage, undefined, "already shown for this baseline");
   box.write("src/app.js", "export const value = 2;\n");
-  const block = box.stop();
-  assert.equal(block.decision, "block");
-  assert.doesNotMatch(block.reason, /沿用專案既有格式/);
-});
-
-test("the legacy-format line is a separate information paragraph in a block", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
-  box.write("src/app.js", "export const value = 2;\n");
-  const { reason } = box.stop();
-  assert.match(reason, /^資訊：docs\/design\/02\.md：沿用專案既有格式，未檢查必要章節$/m);
-  assert.doesNotMatch(reason, /^\s*- .*沿用專案既有格式/m);
-});
-
-test("a pause release also carries the legacy-format line", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
-  box.write("src/app.js", "export const value = 2;\n");
-  box.cli(["pause", "--reason", "ask the user"]);
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /docs\/design\/02\.md：沿用專案既有格式/);
-});
-
-test("a baseline copy that cannot be read is judged by the strict rule", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.start();
-  const blobs = join(box.state, "worktrees", readdirSync(join(box.state, "worktrees")).find((name) => !name.endsWith(".json")), "blobs");
-  for (const name of readdirSync(blobs)) rmSync(join(blobs, name));
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
-  assert.equal(box.stop().decision, "block");
-});
-
-test("the legacy-format line is its own paragraph in a pause release", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
-  box.write("src/app.js", "export const value = 2;\n");
-  box.cli(["pause", "--reason", "ask the user"]);
-  assert.match(box.stop().systemMessage, /已依暫停紀錄放行[^\n]*\n\n資訊：docs\/design\/02\.md：沿用專案既有格式/);
-});
-
-test("state fields of the wrong type are ignored when the state is read", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
+  assert.equal(box.prepare().status, 0);
   const file = box.stateFile();
   const state = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ ...state, legacy_noted: "oops", strict_docs: ["docs/design/02.md"] }));
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "改過"));
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /^資訊：docs\/design\/02\.md：沿用專案既有格式/m);
+  // The shapes an earlier version wrote: coverage-era briefs and reports, a final-check record with the removed lists,
+  // review records with findings and report sources, and fields no version reads any more.
+  state.prepared.roles = { code: { context: { role: "code" }, items: [{ id: "H1", kind: "H", path: "src/app.js", detail: "x" }], parts: [{ id: "x-code-1/1", items: ["H1"], text: "old brief" }], dispatched: [], reports: [] } };
+  state.final_check = { fingerprint: "f".repeat(64), passed: true, commands: [{ command: "node check.js", exit_code: 0 }], ci_only_files: [], unverified_build_files: ["Makefile"], untested_files: ["a.txt"], at: "2026-01-01T00:00:00.000Z" };
+  state.reviews = [{ kind: "review", result: "fail", role: "code", summary: "old", fingerprint: "e".repeat(64), file_digests: {}, findings: [{ id: "F1", level: "P2", text: "x" }], report_sources: ["hook"], at: "2026-01-01T00:00:00.000Z" }];
+  state.legacy_noted = "oops";
+  state.strict_docs = ["docs/design/02.md"];
+  writeFileSync(file, JSON.stringify(state));
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /- 檢查：目前的程式碼沒有通過的 final-check 紀錄/);
+  assert.match(held.reason, /補救：agent-workflow review-mark --prepare --spec <規格檔或文字>/);
+  const dispatch = box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: "x" } });
+  assert.equal(dispatch.hookSpecificOutput.permissionDecision, "deny", "an old-shape brief is not handed to a reviewer");
+  assert.match(dispatch.hookSpecificOutput.permissionDecisionReason, /--prepare/);
+  box.hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: "old brief" }, tool_response: { content: [{ type: "text", text: "資安邊界：是，x" }] } });
+  assert.equal(box.review().status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+  const after = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+  assert.equal(after.legacy_noted, undefined);
+  assert.equal(after.strict_docs, undefined);
 });
 
 // Document cards: a card is a frontmatter with covers or doc_type (a description alone is not one). Only a doc_type opts a
@@ -1307,55 +1138,7 @@ test("state fields of the wrong type are ignored when the state is read", (t) =>
 const PARTY_CARD_DOC = "---\ndescription: 玩家組隊流程，改到 party 套件前先讀\ncovers:\n  - internal/party/\n---\n\n# 03 Party\n\n概述\n";
 const NO_DESCRIPTION_LINE = /^資訊：docs\/design\/02\.md：缺少 description（一句話說明這份文件講什麼、何時要讀）$/m;
 
-test("a card without doc_type is not checked for sections", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/03-party.md", "# 03 Party\n\nOwner of internal/party/ package.\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "plain doc");
-  box.start();
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.equal(result.systemMessage, undefined);
-});
-
-test("a changed document that has a doc_type but no description is reminded, not blocked, once per baseline", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第一次"));
-  const first = box.stop();
-  assert.equal(blocked(first), false);
-  assert.match(first.systemMessage, NO_DESCRIPTION_LINE);
-  assert.match(first.systemMessage, /沿用專案既有格式/);
-  box.write("docs/design/02.md", LEGACY_DOC.replace("原本的內容", "第二次"));
-  assert.equal(box.stop().systemMessage, undefined, "already shown for this baseline");
-});
-
-test("a new card with a description and covers gets no reminder", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  assert.equal(box.stop().systemMessage, undefined);
-});
-
-test("a card whose covers became empty is blocked, and the remedy says to add covers", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "carded doc");
-  box.start();
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC.replace("covers:\n  - internal/party/\n", "covers: []\n"));
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /- 文件格式：docs\/design\/03-party\.md：a document card requires a non-empty covers list/);
-  assert.match(result.reason, /補上 covers/);
-  assert.doesNotMatch(result.reason, /補上缺少的章節/);
-});
-
-test("a Docusaurus-style document with only a description is not a card: editing it is not blocked and it stays in related_unindexed", (t) => {
+test("a Docusaurus-style document with only a description is not a card: editing it is not blocked and it stays among the documents that only mention a path", (t) => {
   const box = sandbox(t);
   const doc = "---\ndescription: 組隊\nsidebar_position: 3\n---\n\n# 03 Party\n\nOwner of internal/party/ package.\n";
   box.write("docs/design/03-party.md", doc);
@@ -1365,81 +1148,12 @@ test("a Docusaurus-style document with only a description is not a card: editing
   box.write("docs/design/03-party.md", doc.replace("Owner", "Maintainer"));
   const result = box.stop();
   assert.equal(blocked(result), false);
-  assert.equal(result.systemMessage, undefined, "no description reminder either");
+  assert.equal(result.systemMessage, undefined);
   box.write("internal/party/service.go", "package party\n");
-  assert.deepEqual(box.prepare().json.doc_lookup.related_unindexed.map((doc) => doc.path), ["docs/design/03-party.md"]);
+  assert.match(box.prepare().json.briefs[0].text, /^- docs\/design\/03-party\.md（提到這次改動的路徑、沒有卡片）：03 Party$/m);
 });
 
-test("a new module document missing required sections is still blocked", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/modules/stats.md", "---\ndoc_type: module\ndescription: 統計\ncovers:\n  - src/stats/\n---\n\n# Stats\n\n## Responsibility\nx\n");
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /docs\/modules\/stats\.md：missing required section: ## entrypoints/);
-});
-
-const ARCH_WITH_BLOCK = "---\ndoc_type: architecture\ndescription: 架構\n---\n\n# Arch\n\n## Documents\n\n";
-const startMarker = "<!-- agent-workflow:doc-index:start -->";
-const endMarker = "<!-- agent-workflow:doc-index:end -->";
-const INDEX_LINE = /^資訊：文件卡片有異動，docs\/architecture\.md 的索引區塊與目前的卡片不一致，執行 agent-workflow project-doc --action Index 更新$/m;
-
-function indexedSandbox(t) {
-  const box = sandbox(t);
-  box.write("docs/modules/app.md", MODULE_DOC.replace("doc_type: module\n", "doc_type: module\ndescription: app 模組\n"));
-  box.write("docs/architecture.md", `${ARCH_WITH_BLOCK}${startMarker}\n${endMarker}\n`);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "docs");
-  assert.equal(box.cli(["project-doc", "--action", "Index"]).status, 0);
-  box.git("commit", "-q", "-am", "index");
-  return box;
-}
-
-test("adding a card without regenerating the index reminds to run Index and does not block", (t) => {
-  const box = indexedSandbox(t);
-  box.start();
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, INDEX_LINE);
-});
-
-test("the Index reminder disappears once the index is regenerated", (t) => {
-  const box = indexedSandbox(t);
-  box.start();
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  assert.equal(box.cli(["project-doc", "--action", "Index"]).status, 0);
-  assert.equal(box.stop().systemMessage, undefined);
-});
-
-test("editing a card's description, or deleting a card, also reminds to run Index", (t) => {
-  const box = indexedSandbox(t);
-  box.start();
-  box.write("docs/modules/app.md", box.read("docs/modules/app.md").replace("app 模組", "app 模組（改）"));
-  assert.match(box.stop().systemMessage, INDEX_LINE);
-  const other = indexedSandbox(t);
-  other.start();
-  rmSync(join(other.repo, "docs/modules/app.md"));
-  assert.match(other.stop().systemMessage, INDEX_LINE);
-});
-
-test("a change to a card's body alone does not look at the index", (t) => {
-  const box = indexedSandbox(t);
-  writeFileSync(join(box.repo, "docs/architecture.md"), `${ARCH_WITH_BLOCK}${startMarker}\n- hand edited\n${endMarker}\n`);
-  box.git("commit", "-q", "-am", "stale block on purpose");
-  box.start();
-  box.write("docs/modules/app.md", box.read("docs/modules/app.md").replace("## Flow\nx\n", "## Flow\ny\n"));
-  assert.equal(box.stop().systemMessage, undefined, "no card field changed, so the index is not compared");
-});
-
-test("no Index reminder without an architecture document", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  assert.equal(box.stop().systemMessage, undefined);
-});
-
-test("doc_lookup lists carded documents under docs with their description, and no longer under related_unindexed", (t) => {
+test("the brief lists a carded document with its description before a document that only mentions the path", (t) => {
   const box = sandbox(t);
   box.write("docs/design/03-party.md", PARTY_CARD_DOC.replace("概述\n", "Owner of internal/party/ package.\n"));
   box.write("docs/design/04-plain.md", "# 04 Plain\n\nAlso about internal/party/ things.\n");
@@ -1447,66 +1161,15 @@ test("doc_lookup lists carded documents under docs with their description, and n
   box.git("commit", "-q", "-m", "party docs");
   box.start();
   box.write("internal/party/service.go", "package party\n");
-  const lookup = box.prepare().json.doc_lookup;
-  assert.deepEqual(lookup.docs, [{ path: "docs/design/03-party.md", description: "玩家組隊流程，改到 party 套件前先讀", matched_by: ["internal/party/service.go"] }]);
-  assert.deepEqual(lookup.related_unindexed.map((doc) => doc.path), ["docs/design/04-plain.md"]);
-  assert.deepEqual(lookup.uncovered, []);
+  const listed = box.prepare().json.briefs[0].text.split("\n").filter((line) => line.startsWith("- docs/"));
+  assert.deepEqual(listed, ["- docs/design/03-party.md：玩家組隊流程，改到 party 套件前先讀", "- docs/design/04-plain.md（提到這次改動的路徑、沒有卡片）：04 Plain"]);
 });
 
-test("doc_lookup falls back to the title and flags a missing description, and keeps doc_type when present", (t) => {
+test("the brief falls back to the title for a carded document that has no description", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
-  assert.deepEqual(box.prepare().json.doc_lookup.docs, [{ path: "docs/modules/app.md", description: "App", doc_type: "module", description_missing: true, matched_by: ["src/app.js"] }]);
-});
-
-test("a legacy-format document that loses its covers is blocked, though its sections were already failing", (t) => {
-  for (const [label, replacement] of [["empty", "covers: []\n"], ["invalid", "covers:\n  - ../etc\n"]]) {
-    const box = sandbox(t);
-    box.write("docs/design/02.md", LEGACY_DOC);
-    box.git("add", "-A");
-    box.git("commit", "-q", "-m", "legacy doc");
-    box.start();
-    box.write("docs/design/02.md", LEGACY_DOC.replace("covers:\n  - src/app.js\n", replacement));
-    const result = box.stop();
-    assert.equal(result.decision, "block", label);
-    assert.match(result.reason, label === "empty" ? /- 文件格式：docs\/design\/02\.md：module documents require a non-empty covers list$/m : /- 文件格式：docs\/design\/02\.md：invalid covers path: \.\.\/etc$/m);
-    assert.doesNotMatch(result.reason, /missing required section/, "only the new problem is reported");
-  }
-});
-
-test("a legacy-format document whose covers were already broken at the baseline is not blocked for them", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC.replace("covers:\n  - src/app.js\n", "covers: []\n"));
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc without covers");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("covers:\n  - src/app.js\n", "covers: []\n").replace("原本的內容", "改過"));
-  assert.equal(blocked(box.stop()), false);
-});
-
-test("adding only a description to a legacy-format document is not blocked", (t) => {
-  const box = sandbox(t);
-  box.write("docs/design/02.md", LEGACY_DOC);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "legacy doc");
-  box.start();
-  box.write("docs/design/02.md", LEGACY_DOC.replace("doc_type: module\n", "doc_type: module\ndescription: 身分與 Session 的設計\n"));
-  const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.equal(result.systemMessage, "資訊：docs/design/02.md：沿用專案既有格式，未檢查必要章節");
-});
-
-test("the Index reminder comes back when a later card change makes the index stale again", (t) => {
-  const box = indexedSandbox(t);
-  box.start();
-  box.write("docs/modules/app.md", box.read("docs/modules/app.md").replace("app 模組", "app 模組（改）"));
-  assert.match(box.stop().systemMessage, INDEX_LINE);
-  assert.equal(box.cli(["project-doc", "--action", "Index"]).status, 0);
-  assert.equal(box.stop().systemMessage, undefined);
-  box.write("docs/design/03-party.md", PARTY_CARD_DOC);
-  assert.match(box.stop().systemMessage, INDEX_LINE);
-  assert.equal(box.stop().systemMessage, undefined, "the same stale index is reported once");
+  assert.match(box.prepare().json.briefs[0].text, /^- docs\/modules\/app\.md：App$/m);
 });
 
 test("check records an older version left in the state file are ignored and never satisfy the final check", (t) => {
@@ -1535,43 +1198,6 @@ test("check records an older version left in the state file are ignored and neve
 
 const LOCAL_DOC = "# 本機環境\n\n沒有 Docker 時執行 `scripts/local-postgres.sh`\n其他說明\n";
 
-test("removed_mentions lists other documents that still mention a path removed from a reviewed file", (t) => {
-  const box = sandbox(t);
-  box.write("docs/local.md", LOCAL_DOC);
-  box.write("AGENTS.md", "# Rules\n\n- 本機資料庫：沒有 Docker 時改跑 `scripts/local-postgres.sh`。\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "local doc");
-  box.start();
-  box.write("docs/local.md", "# 本機環境\n\n其他說明\n");
-  const { removed_mentions: found, removed_mentions_truncated: truncated } = box.prepare().json;
-  assert.deepEqual(found, [{ token: "scripts/local-postgres.sh", path: "AGENTS.md", line: 3, text: "- 本機資料庫：沒有 Docker 時改跑 `scripts/local-postgres.sh`。" }]);
-  assert.equal(truncated, undefined);
-});
-
-test("removed_mentions does not list the file the token was removed from, and is empty for plain removed text", (t) => {
-  const box = sandbox(t);
-  box.write("docs/local.md", `${LOCAL_DOC}之後仍保留 scripts/local-postgres.sh 的說明\n`);
-  box.write("docs/notes.md", "# 筆記\n\n一般文字沒有路徑也沒有指令。\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "docs");
-  box.start();
-  box.write("docs/local.md", "# 本機環境\n\n其他說明\n之後仍保留 scripts/local-postgres.sh 的說明\n");
-  assert.deepEqual(box.prepare().json.removed_mentions, []);
-  box.write("docs/notes.md", "# 筆記\n");
-  assert.deepEqual(box.prepare().json.removed_mentions, []);
-});
-
-test("removed_mentions treats the path of a deleted file as a token and lists documents that still mention it", (t) => {
-  const box = sandbox(t);
-  box.write("scripts/local-postgres.sh", "#!/bin/sh\necho start\n");
-  box.write("AGENTS.md", "# Rules\n\n- 本機資料庫：沒有 Docker 時改跑 scripts/local-postgres.sh。\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "script");
-  box.start();
-  rmSync(join(box.repo, "scripts/local-postgres.sh"));
-  assert.deepEqual(box.prepare().json.removed_mentions, [{ token: "scripts/local-postgres.sh", path: "AGENTS.md", line: 3, text: "- 本機資料庫：沒有 Docker 時改跑 scripts/local-postgres.sh。" }]);
-});
-
 test("review-mark --prepare gives the baseline commit", (t) => {
   const box = sandbox(t);
   box.start();
@@ -1580,82 +1206,159 @@ test("review-mark --prepare gives the baseline commit", (t) => {
   assert.equal(box.prepare().json.base_commit, head);
 });
 
-test("removed_mentions uses the path of a deleted file whatever its shape, such as Makefile or a/b.sh", (t) => {
-  const box = sandbox(t);
-  box.write("Makefile", "all:\n\ttrue\n");
-  box.write("a/b.sh", "echo b\n");
-  box.write("AGENTS.md", "# Rules\n\n執行 Makefile 的 all\n或 a/b.sh\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "tools");
-  box.start();
-  rmSync(join(box.repo, "Makefile"));
-  rmSync(join(box.repo, "a/b.sh"));
-  assert.deepEqual(box.prepare().json.removed_mentions.map((item) => [item.token, item.path, item.line]), [["Makefile", "AGENTS.md", 3], ["a/b.sh", "AGENTS.md", 4]]);
-});
-
-test("removed_mentions takes identifiers from removed prose only: a removed code line naming console.log lists nothing", (t) => {
-  const box = sandbox(t);
-  box.write("src/app.js", "export const value = 1;\nconsole.log(value);\n");
-  box.write("AGENTS.md", "# Rules\n\n用 console.log 除錯\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "log");
-  box.start();
-  box.write("src/app.js", "export const value = 1;\n");
-  assert.deepEqual(box.prepare().json.removed_mentions, []);
-});
-
-test("removed_mentions skips a token the rewritten file still contains", (t) => {
-  const box = sandbox(t);
-  box.write("docs/local.md", "# 本機環境\n\n先 `make db-start` 再 migrate\n");
-  box.write("AGENTS.md", "# Rules\n\n- 用 `make db-start`\n");
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "local doc");
-  box.start();
-  box.write("docs/local.md", "# 本機環境\n\n先 `make db-start` 之後再 migrate\n");
-  assert.deepEqual(box.prepare().json.removed_mentions, []);
-});
-
-test("security boundary changes require both code and security review passes", (t) => {
+test("a code review that judges the change to touch the security boundary requires a security review before the stop", (t) => {
   const box = sandbox(t);
   box.write("src/auth.js", "export const login = () => true;\n");
   box.git("add", "-A");
   box.git("commit", "-q", "-m", "auth");
   box.start();
-
   box.write("src/auth.js", "export const login = () => false;\n");
-  assert.equal(box.lookup().status, 0);
-  const prepared = box.prepare();
-  assert.equal(prepared.status, 0);
-  assert.equal(prepared.json.security_review_required, true);
-
   const invalidRole = box.cli(["review-mark", "--result", "pass", "--role", "other", "--summary", "ok"]);
   assert.notEqual(invalidRole.status, 0);
-
-  box.report(prepared.json, "code");
-  const codeOnly = box.cli(["review-mark", "--result", "pass", "--role", "code", "--summary", "code ok"]);
-  assert.equal(codeOnly.status, 0, codeOnly.stdout + codeOnly.stderr);
+  assert.match(invalidRole.json.errors[0], /--role 必須是 code 或 security/);
+  assert.match(invalidRole.json.errors[0], /\n用法範例：agent-workflow review-mark /);
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
   const held = box.stop();
   assert.equal(held.decision, "block");
   assert.match(held.reason, /--role security/);
-
+  assert.match(held.reason, /code reviewer 判斷這次改動涉及資安邊界/);
+  assert.match(held.reason, /不再做第二階段 review/);
+  const refused = box.pass();
+  assert.notEqual(refused.status, 0, "the final check waits for the security review too");
+  assert.match(refused.json.errors[0], /缺少：security/);
   const secPrepare = box.prepare(["--role", "security"]);
-  assert.equal(secPrepare.status, 0);
-  box.report(secPrepare.json, "security");
-  assert.equal(secPrepare.json.scope, "full", "security review must get full scope even after code review passed");
-  assert.deepEqual(secPrepare.json.files.map((f) => f.path), ["src/auth.js"]);
+  assert.equal(secPrepare.status, 0, secPrepare.stdout + secPrepare.stderr);
+  assert.equal(secPrepare.json.scope, "full", "security review gets the full scope even after the code review passed");
+  assert.deepEqual(box.filesOf(secPrepare).map((file) => file.path), ["src/auth.js"]);
   const secOnly = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "security ok"]);
   assert.equal(secOnly.status, 0, secOnly.stdout + secOnly.stderr);
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
 });
 
-test("non-security single file change reports security_review_required false", (t) => {
+test("a path that looks like a security boundary asks for nothing when the code reviewer judged otherwise", (t) => {
+  const box = sandbox(t);
+  box.write("src/auth.js", "export const login = () => true;\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "auth");
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  box.write("adapters/claude/settings.json", "{}\n");
+  box.write(".github/workflows/ci.yml", "name: ci\n");
+  assert.equal(box.review("only a rename", "pass", "no").status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a security finding is fixed and recorded with --result pass on the fixed code, without a second review, and the code review's pass carries over", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
-  const prepared = box.prepare();
-  assert.equal(prepared.status, 0);
-  assert.equal(prepared.json.security_review_required, false);
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1 value 沒有驗證"]).status, 0, "the reviewer's findings are recorded first");
+  box.write("src/app.js", "export const value = 2; // the fix for the security finding\n");
+  const unrecorded = box.stop();
+  assert.equal(unrecorded.decision, "block", "the fix is not recorded yet");
+  const recorded = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "修了 value 的驗證"]);
+  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+  assert.equal(box.cli(["final-check"]).status, 0, "no new code review is asked for the fix");
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a security pass on code that changed after the security prepare is refused when no security finding was recorded, so the code review cannot be bypassed", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  box.write("src/app.js", "export const value = 3; // never seen by any reviewer\n");
+  const refused = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "沒有 finding"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /code or documents changed after the last review-mark --prepare/);
+  assert.notEqual(box.pass().status, 0, "the unreviewed code still has no review");
+  const retried = box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "late"]);
+  assert.notEqual(retried.status, 0, "a fail record is bound to what was prepared too");
+});
+
+test("a security pass after the fix is accepted once the security reviewer's findings were recorded as a fail on the prepared code", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "修了 F1"]).status, 0);
+  assert.equal(box.pass().status, 0);
+});
+
+test("code changed after a recorded security fix is reviewed by the ordinary rules again", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "fixed"]).status, 0);
+  box.write("src/app.js", "export const value = 4;\n");
+  const refused = box.pass();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /缺少：code/);
+  assert.match(box.stop().reason, /- review：/);
+  // The carry-over is spent: another security pass over these edits cannot carry the old code review again.
+  const again = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "fixed again"]);
+  assert.notEqual(again.status, 0, "a second carry-over would let unreviewed edits through");
+  assert.notEqual(box.pass().status, 0);
+});
+
+test("a security pass needs the security prepare of a passed code review, and a security prepare needs that pass first", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const early = box.prepare(["--role", "security"]);
+  assert.notEqual(early.status, 0);
+  assert.match(early.json.errors[0], /code review 還沒有通過/);
+  assert.equal(box.prepare().status, 0);
+  assert.notEqual(box.prepare(["--role", "security"]).status, 0, "a prepared code review that is not recorded does not count");
+  const unprepared = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"]);
+  assert.notEqual(unprepared.status, 0);
+  assert.match(unprepared.json.errors[0], /--prepare --role security/);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "yes"]).status, 0);
+  assert.notEqual(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"]).status, 0, "still no security prepare");
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"]).status, 0);
+});
+
+test("a yes from an earlier round stays when the next round, which only sees the delta, says no", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix F1", "--security-boundary", "yes"]).status, 0);
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(box.review("fixed", "pass", "no").status, 0);
+  const refused = box.pass();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /缺少：security/);
+});
+
+test("--skip-reason does not bypass a security review the code reviewer asked for", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/authHandler.ts", "export const verify = () => true;\n");
+  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "needs a security look", "--security-boundary", "yes"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--skip-reason", "non-logic"]).status, 0);
+  const refused = box.pass();
+  assert.notEqual(refused.status, 0, "a skip leaves the security review missing, so the final check is not allowed yet");
+  assert.match(refused.json.errors[0], /缺少：security/);
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /--role security/);
+  assert.match(held.reason, /沒有 code review 的 pass 紀錄/, "the security prepare would be refused, so the hint sends to the code review first");
+  assert.match(held.reason, /--result pass/);
 });
 
 test("stop-check does not ask for a Lookup: a passed check and review release without one, on every platform", (t) => {
@@ -1681,45 +1384,6 @@ test("stop-check lets a checked and reviewed multi-file change with a new code f
   assert.equal(blocked(box.stop()), false);
 });
 
-test("--skip-reason cannot bypass security review", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("src/authHandler.ts", "export const verify = () => true;\n");
-  assert.equal(box.cli(["review-mark", "--skip-reason", "non-logic"]).status, 0);
-  const refused = box.pass();
-  assert.notEqual(refused.status, 0, "a skip leaves the security review missing, so the final check is not allowed yet");
-  assert.match(refused.json.errors[0], /缺少：security/);
-  const held = box.stop();
-  assert.equal(held.decision, "block");
-  assert.match(held.reason, /--role security/);
-});
-
-const GO_FIXTURE = {
-  "go.mod": "module example.com/fixture\n\ngo 1.21\n",
-  "core/core.go": "package core\n\nfunc Value() int { return 1 }\n",
-  "core/core_test.go": 'package core\n\nimport "testing"\n\nfunc TestValue(t *testing.T) {\n\tif Value() < 1 {\n\t\tt.Fatal("value")\n\t}\n}\n',
-  "store/store.go": 'package store\n\nimport "example.com/fixture/core"\n\nfunc Load() int { return core.Value() }\n',
-  "store/store_integration_test.go": '//go:build integration\n\npackage store\n\nimport "testing"\n\nfunc TestLoadIntegration(t *testing.T) {\n\tif Load() < 1 {\n\t\tt.Fatal("load")\n\t}\n}\n',
-  "api/api.go": 'package api\n\nimport "example.com/fixture/store"\n\nfunc Handle() int { return store.Load() }\n',
-  "unrelated/unrelated.go": "package unrelated\n\nfunc Nothing() {}\n"
-};
-
-test("a Go project without a declared final runs the unit tests of the changed package and its reverse dependencies, and the integration tests of the marked ones", { skip: !hasGo && !process.env.CI && "needs the go toolchain; CI (the CI variable is set) runs this and fails without it" }, (t) => {
-  const box = sandbox(t, { config: null });
-  for (const [path, content] of Object.entries(GO_FIXTURE)) box.write(path, content);
-  box.git("add", "-A");
-  box.git("commit", "-q", "-m", "go fixture");
-  box.start();
-  box.write("core/core.go", "package core\n\nfunc Value() int { return 2 }\n");
-  box.review();
-  const result = box.pass();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.json.commands, [
-    { command: "go test example.com/fixture/api example.com/fixture/core example.com/fixture/store", exit_code: 0 },
-    { command: "go test -tags integration example.com/fixture/store", exit_code: 0 }
-  ]);
-  assert.equal(blocked(box.stop()), false);
-});
 
 // Behaviors that predate final-check and do not depend on the mechanisms it replaced; they run through
 // final-check, review-mark and the hooks as they work now.
@@ -1828,13 +1492,14 @@ test("review scope covers only the agent's edits to a file the user had already 
   const { json } = prepared;
   assert.equal(json.scope, "full");
   assert.equal(json.round, 1);
-  assert.deepEqual(json.changed_paths, ["src/agent.js", "src/app.js"], "the user's untouched draft is not in scope");
-  const app = json.files.find((file) => file.path === "src/app.js");
+  const files = box.filesOf(prepared);
+  assert.deepEqual(files.map((file) => file.path), ["src/agent.js", "src/app.js"], "the user's untouched draft is not in scope");
+  const app = files.find((file) => file.path === "src/app.js");
   assert.equal(readFileSync(app.base, "utf8"), "export const value = 1;\nexport const user = true;\n", "the base is the user's version, not HEAD");
-  assert.equal(json.files.find((file) => file.path === "src/agent.js").base, "absent");
-  assert.ok(json.risk_checklist.endsWith(join(".agents", "skills", "workflow", "risk-checklist.md")));
-  assert.deepEqual(json.doc_lookup.docs.map((doc) => doc.path), ["docs/modules/app.md"]);
-  assert.deepEqual(json.doc_lookup.uncovered, ["src/agent.js"]);
+  assert.equal(files.find((file) => file.path === "src/agent.js").base, "absent");
+  assert.match(json.briefs[0].text, /^risk_checklist: .*risk-checklist\.md$/m);
+  assert.ok(json.briefs[0].text.split("\n").some((line) => line.startsWith("risk_checklist: ") && line.endsWith(join(".agents", "skills", "workflow", "risk-checklist.md"))));
+  assert.match(json.briefs[0].text, /^- docs\/modules\/app\.md：App$/m);
 });
 
 test("deleting or reverting a file the user had modified is the agent's change", (t) => {
@@ -1844,7 +1509,7 @@ test("deleting or reverting a file the user had modified is the agent's change",
   box.start();
   rmSync(join(box.repo, "src/user-draft.js"));
   box.git("checkout", "--", "src/app.js");
-  const files = box.prepare().json.files;
+  const files = box.filesOf(box.prepare());
   assert.deepEqual(files.map((file) => [file.path, file.status]), [["src/app.js", "modified"], ["src/user-draft.js", "deleted"]]);
   assert.equal(readFileSync(files[1].base, "utf8"), "export const draft = 1;\n");
 });
@@ -1857,12 +1522,12 @@ test("the second review round lists only what changed since the first review", (
   assert.equal(box.review("round one").status, 0);
   assert.equal(box.pass().status, 0);
   box.write("src/a.js", "export const a = 2;\n");
-  const prepared = box.prepare().json;
-  assert.equal(prepared.scope, "delta");
-  assert.equal(prepared.round, 2);
-  assert.deepEqual(prepared.files.map((file) => file.path), ["src/a.js"]);
-  assert.equal(readFileSync(prepared.files[0].since, "utf8"), "export const a = 1;\n", "since points at the reviewed content");
-  assert.deepEqual(prepared.changed_paths, ["src/a.js", "src/app.js"]);
+  const second = box.prepare();
+  assert.equal(second.json.scope, "delta");
+  assert.equal(second.json.round, 2);
+  const files = box.filesOf(second);
+  assert.deepEqual(files.map((file) => file.path), ["src/a.js"]);
+  assert.equal(readFileSync(files[0].since, "utf8"), "export const a = 1;\n", "since points at the reviewed content");
   assert.equal(box.stop().decision, "block", "the final-check at the earlier code no longer matches");
 });
 
@@ -1991,6 +1656,22 @@ test("review-mark computes fingerprints itself and refuses an externally supplie
   assert.notEqual(box.cli(["review-mark", "--prepare", "--summary", "x", "--result", "pass"]).status, 0, "modes are exclusive");
 });
 
+test("the options of the removed coverage mechanism are refused, and the refusal ends with a line showing how to call review-mark", (t) => {
+  const box = sandbox(t);
+  box.start();
+  for (const option of ["--report", "--decline", "--part"]) {
+    const refused = box.cli(["review-mark", option, "x"]);
+    assert.equal(refused.status, 2, option);
+    assert.match(refused.stderr, new RegExp(`Unknown option\\(s\\) for review-mark: ${option}`));
+    assert.doesNotMatch(refused.stderr, new RegExp(`allowed:.*${option}`));
+    assert.match(refused.stderr, /\n用法範例：agent-workflow review-mark --prepare --spec .* 或 agent-workflow review-mark --result pass --summary .* 或 agent-workflow review-mark --skip-reason /);
+  }
+  const allowed = box.cli(["review-mark", "-h"]);
+  assert.equal(allowed.status, 0);
+  for (const option of ["--prepare", "--spec", "--result", "--role", "--summary", "--security-boundary", "--skip-reason"]) assert.match(allowed.stdout, new RegExp(`${option}\\b`));
+  assert.doesNotMatch(allowed.stdout, /--report|--decline|--part/);
+});
+
 test("review-mark --summary needs --result, and only a pass satisfies condition A", (t) => {
   const box = sandbox(t);
   box.start();
@@ -1998,6 +1679,7 @@ test("review-mark --summary needs --result, and only a pass satisfies condition 
   const missing = box.cli(["review-mark", "--summary", "looked fine"]);
   assert.notEqual(missing.status, 0);
   assert.match(missing.json.errors[0], /--result pass/);
+  assert.match(missing.json.errors[0], /\n用法範例：agent-workflow review-mark --result pass --summary/, "a wrong argument ends with the right way to call it");
   assert.notEqual(box.cli(["review-mark", "--result", "maybe", "--summary", "x"]).status, 0, "only pass or fail");
   assert.notEqual(box.cli(["review-mark", "--prepare", "--result", "pass"]).status, 0, "--result belongs to --summary");
   const failed = box.review("P1 in src/app.js", "fail");
@@ -2008,10 +1690,10 @@ test("review-mark --summary needs --result, and only a pass satisfies condition 
   assert.match(held.reason, /- review：目前的變更最近一次 review 結果是 fail/);
   assert.match(held.reason, /--result pass --summary/);
   box.write("src/app.js", "export const value = 3;\n");
-  const second = box.prepare().json;
-  assert.equal(second.scope, "delta", "a failed review is the next round's delta base");
-  assert.equal(second.round, 2);
-  assert.equal(readFileSync(second.files[0].since, "utf8"), "export const value = 2;\n");
+  const second = box.prepare();
+  assert.equal(second.json.scope, "delta", "a failed review is the next round's delta base");
+  assert.equal(second.json.round, 2);
+  assert.equal(readFileSync(box.filesOf(second)[0].since, "utf8"), "export const value = 2;\n");
   assert.equal(box.review("fixed", "pass").status, 0);
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
@@ -2027,14 +1709,14 @@ test("a fail recorded after a pass at the same code takes the pass back", (t) =>
   assert.equal(box.stop().decision, "block");
 });
 
-test("the hook bundle accepts only session-start, stop-check, locale-context, review-guard and review-capture", (t) => {
+test("the hook bundle accepts only session-start, stop-check, locale-context, review-guard, security-boundary and lookup-context", (t) => {
   const box = sandbox(t);
-  for (const retired of ["session-baseline", "session-cleanup", "task-reminder", "edit-reminder", "check-run", "final-check"]) {
+  for (const retired of ["session-baseline", "session-cleanup", "task-reminder", "edit-reminder", "check-run", "final-check", "review-capture"]) {
     const result = spawnSync(process.execPath, [hookBundle, retired], { encoding: "utf8", input: "{}" });
     assert.equal(result.status, 2, retired);
     assert.match(result.stderr, /Unknown command/);
   }
-  for (const command of ["session-start", "stop-check", "locale-context", "review-guard", "review-capture"]) {
+  for (const command of ["session-start", "stop-check", "locale-context", "review-guard", "security-boundary", "lookup-context"]) {
     const result = spawnSync(process.execPath, [hookBundle, command, "--state-root", box.state], { encoding: "utf8", input: "{}" });
     assert.equal(result.status, 0, `${command}: ${result.stderr}`);
   }
@@ -2055,19 +1737,6 @@ test("editing a document after review keeps the check but invalidates the review
   assert.equal(blocked(box.stop()), false);
 });
 
-test("a project document with doc_type that breaks its format is blocked; plain markdown is not checked", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("docs/notes.md", "no frontmatter, no sections\n");
-  assert.equal(blocked(box.stop()), false);
-  box.write("docs/modules/app.md", MODULE_DOC.replace("## Shared state\nx\n", ""));
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /- 文件格式：docs\/modules\/app\.md：missing required section: ## shared state/);
-  box.write("docs/modules/app.md", MODULE_DOC);
-  assert.equal(blocked(box.stop()), false);
-});
-
 test("a final-check run through a symlinked --cwd uses the real repository root and its remedy needs no --cwd", (t) => {
   const box = sandbox(t);
   box.start();
@@ -2077,7 +1746,8 @@ test("a final-check run through a symlinked --cwd uses the real repository root 
   symlinkSync(box.repo, link, process.platform === "win32" ? "junction" : "dir");
   const failed = box.cli(["final-check", "--cwd", link], { env: { CHECK_EXIT: "3" } });
   assert.equal(failed.status, 3, failed.stdout + failed.stderr);
-  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile, "--cwd", link]).json.worktree, fs.realpathSync.native(box.repo));
+  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile, "--cwd", link]).status, 0);
+  assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).worktree, fs.realpathSync.native(box.repo), "the state is the real repository's, whatever the --cwd spelling");
   const result = box.stop();
   assert.equal(result.decision, "block");
   const remedy = [...result.reason.matchAll(/補救：(.*)/g)].map((match) => match[1]).find((line) => /final-check/.test(line));
@@ -2093,12 +1763,13 @@ test("final-check, review-mark and pause report valid, their own fields, and err
   assert.equal(refused.valid, false);
   assert.ok(refused.errors.length);
   const prepared = box.prepare().json;
-  for (const key of ["worktree", "round", "scope", "fingerprint", "files", "changed_paths", "items", "briefs", "doc_lookup", "removed_mentions", "base_commit", "risk_checklist", "diff_hint"]) assert.ok(key in prepared, key);
+  assert.deepEqual(Object.keys(prepared).sort(), ["base_commit", "briefs", "round", "scope", "valid"], "a project with a declared final has no final_check_note");
   const recorded = box.review().json;
   assert.deepEqual([recorded.valid, recorded.recorded, recorded.result, recorded.round], [true, "review", "pass", 1]);
   const passed = box.pass().json;
   assert.deepEqual([passed.valid, passed.passed, typeof passed.fingerprint], [true, true, "string"]);
-  for (const key of ["commands", "ci_only_files", "unverified_build_files", "untested_files"]) assert.ok(key in passed, key);
+  for (const key of ["commands", "ci_only_files", "source"]) assert.ok(key in passed, key);
+  for (const key of ["unverified_build_files", "untested_files"]) assert.ok(!(key in passed), key);
   box.write("src/app.js", "export const value = 3;\n");
   box.review();
   const failed = box.fail().json;
@@ -2116,13 +1787,13 @@ test("final-check reads the config and builds the plan before it asks for the re
   const noConfig = missing.cli(["final-check"], { env: witness });
   assert.notEqual(noConfig.status, 0);
   assert.match(noConfig.json.errors[0], /\.agent-workflow\.json/);
-  assert.doesNotMatch(noConfig.json.errors[0], /review/, "the missing config is named before the review is asked for");
+  assert.doesNotMatch(noConfig.json.errors[0], /review 還沒有全部通過/, "the missing command is named before the review is asked for");
   const broken = sandbox(t, { config: { final: 3 } });
   broken.start();
   broken.write("src/app.js", "export const value = 2;\n");
   const badConfig = broken.cli(["final-check"], { env: witness });
   assert.match(badConfig.json.errors[0], /final/);
-  assert.doesNotMatch(badConfig.json.errors[0], /review/);
+  assert.doesNotMatch(badConfig.json.errors[0], /review 還沒有全部通過/);
   const fine = sandbox(t);
   fine.start();
   fine.write("src/app.js", "export const value = 2;\n");

@@ -8,7 +8,7 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 - **結束前把關**：改過程式時，要有 review 紀錄與通過的最後檢查（`final-check`），或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
 - **規格先確認**：非小修改先寫規格與具體例子，使用者確認後才動手。
-- **獨立 review**：凡涉及執行邏輯的修改都由唯讀 subagent review，碰到資安邊界時平行加派 security reviewer，第二輪起只審 delta 並沿檢查項目走完整流程。
+- **獨立 review**：凡涉及執行邏輯的修改都由唯讀 subagent review，由 code reviewer 判斷是否碰到資安邊界，碰到時結束前再加一次 security review，第二輪起只審 delta 並沿改動走完整流程。
 - **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
 - **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
 

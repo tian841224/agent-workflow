@@ -33,13 +33,17 @@ test("PreToolUse registers only review-guard, with the matcher each platform nee
   }
 });
 
-// Only Claude's Agent tool result carries the reviewer's reply as text the hook can read; Codex gets no hook for it.
-test("PostToolUse registers only review-capture, on Agent and Task calls, for Claude alone", () => {
-  assert.equal(claude.PostToolUse.length, 1);
-  assert.equal(claude.PostToolUse[0].matcher, "Agent|Task");
-  assert.equal(claude.PostToolUse[0].hooks.length, 1);
-  assert.match(commands(claude.PostToolUse)[0], /agent-workflow-hook\.mjs" review-capture --platform Claude --state-root /);
-  assert.equal(claude.PostToolUse[0].hooks[0].timeout, 15);
+// Only Claude's Agent tool result carries the reviewer's reply as text the hook can read, and only Claude's edit tools
+// report their result to a PostToolUse hook; Codex gets its Lookup note from the PreToolUse guard instead.
+test("PostToolUse registers security-boundary on Agent and Task calls and lookup-context on the edit tools, for Claude alone", () => {
+  assert.equal(claude.PostToolUse.length, 2);
+  assert.deepEqual(claude.PostToolUse.map((group) => group.matcher), ["Agent|Task", "Edit|Write|MultiEdit|NotebookEdit"]);
+  for (const group of claude.PostToolUse) {
+    assert.equal(group.hooks.length, 1);
+    assert.equal(group.hooks[0].timeout, 15);
+  }
+  assert.match(commands(claude.PostToolUse)[0], /agent-workflow-hook\.mjs" security-boundary --platform Claude --state-root /);
+  assert.match(commands(claude.PostToolUse)[1], /agent-workflow-hook\.mjs" lookup-context --platform Claude --state-root /);
   assert.equal(codex.PostToolUse, undefined);
 });
 
@@ -65,10 +69,10 @@ test("Antigravity starts sessions with session-start, locale and memory context,
   assert.match(commands(antigravity["agent-workflow-memory-context"].SessionStart)[0], /agent-workflow\.mjs" memory-context --platform Antigravity --event SessionStart$/);
 });
 
-test("no adapter carries a retired hook, a Git guard or an edit-time hook", () => {
+test("no adapter carries a retired hook or a Git guard, and only Claude registers PostToolUse", () => {
   for (const path of ["adapters/claude/settings.hooks.json", "adapters/codex/hooks.json", "adapters/antigravity/hooks.json"]) {
     const body = readFileSync(path, "utf8");
-    assert.doesNotMatch(body, /session-cleanup|session-baseline|task-reminder|edit-reminder|locale-lint|git-guard|skill-guard|clean-comments|SessionEnd|PreInvocation|--auto/, path);
+    assert.doesNotMatch(body, /session-cleanup|session-baseline|task-reminder|edit-reminder|locale-lint|git-guard|skill-guard|clean-comments|SessionEnd|PreInvocation|--auto|review-capture/, path);
     if (path !== "adapters/claude/settings.hooks.json") assert.doesNotMatch(body, /PostToolUse/, path);
   }
   assert.doesNotMatch(readFileSync("adapters/antigravity/hooks.json", "utf8"), /PreToolUse|review-guard/, "a hook cannot tell Antigravity subagents apart");

@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { sourceModule } from "./source-module.mjs";
 import { fixtureTemp } from "./helpers/temp.mjs";
 
-const { buildPlan, loadConfig } = await sourceModule("src/test-plan.ts");
-const hasGo = spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
-// A machine without Go may skip the Go tests, but CI (the CI variable is set) must not: there the tests run and fail.
-const needsGo = !hasGo && !process.env.CI && "needs the go toolchain";
+const { buildPlan, configNote, detectFinal, loadConfig } = await sourceModule("src/test-plan.ts");
 
 function repoWith(files) {
   const repo = fixtureTemp("agent-workflow-plan-");
@@ -20,91 +16,21 @@ function repoWith(files) {
   return repo;
 }
 const changed = (...paths) => paths.map((path) => ({ path, status: "modified" }));
+const win = process.platform === "win32";
+// One path as a single word for the shell final-check uses: cmd.exe on Windows, sh elsewhere.
+const word = (path) => win ? `"${path}"` : `'${path}'`;
 
-const GO_FILES = {
-  "go.mod": "module example.com/fixture\n\ngo 1.21\n",
-  "core/core.go": "package core\n\nfunc Value() int { return 1 }\n",
-  "store/store.go": 'package store\n\nimport "example.com/fixture/core"\n\nfunc Load() int { return core.Value() }\n',
-  "store/store_integration_test.go": '//go:build integration\n\npackage store\n\nimport "testing"\n\nfunc TestLoad(t *testing.T) { _ = Load() }\n',
-  "api/api.go": 'package api\n\nimport "example.com/fixture/store"\n\nfunc Handle() int { return store.Load() }\n',
-  // Reaches core only through an import in a test file that builds under the integration tag.
-  "consumer/consumer.go": "package consumer\n",
-  "consumer/consumer_integration_test.go": '//go:build integration\n\npackage consumer_test\n\nimport (\n\t"testing"\n\n\t"example.com/fixture/core"\n)\n\nfunc TestConsume(t *testing.T) { _ = core.Value() }\n',
-  "unrelated/unrelated.go": "package unrelated\n\nfunc Nothing() {}\n"
-};
-const PKG = "example.com/fixture/";
-
-test("CI must have the Go toolchain: a missing go is a failure there, not a skip", () => {
-  if (process.env.CI) assert.ok(hasGo, "the Go tests cannot be skipped in CI; install go");
-});
-
-test("loadConfig reads every field and treats a missing file as an empty config", () => {
+test("loadConfig reads final (a string or a list) and env, and treats a missing file as an empty config", () => {
   assert.deepEqual(loadConfig(repoWith({ "a.txt": "x" })), { config: {} });
-  const repo = repoWith({ ".agent-workflow.json": JSON.stringify({ final: "make check", unit: "go test {packages}", integration: "go test -tags e2e {packages}", integration_marker: "//go:build e2e", always: ["./outbox"], env: { A: "1" } }) });
-  assert.deepEqual(loadConfig(repo), { config: { final: ["make check"], unit: "go test {packages}", integration: "go test -tags e2e {packages}", integration_marker: "//go:build e2e", always: ["./outbox"], env: { A: "1" } } });
+  assert.deepEqual(loadConfig(repoWith({ ".agent-workflow.json": JSON.stringify({ final: "make check", env: { A: "1" } }) })), { config: { final: ["make check"], env: { A: "1" } } });
+  assert.deepEqual(loadConfig(repoWith({ ".agent-workflow.json": JSON.stringify({ final: ["npm run lint", "npm test"] }) })), { config: { final: ["npm run lint", "npm test"] } });
 });
 
-test("a declared final is the whole plan, covers build files, and still leaves CI files listed", () => {
-  const plan = buildPlan(repoWith({}), changed("src/app.ts", "Makefile", ".github/workflows/ci.yml"), { final: ["make check", "npm run e2e"] });
-  assert.deepEqual(plan, { plan: { commands: ["make check", "npm run e2e"], ci_only_files: [".github/workflows/ci.yml"], unverified_build_files: [], untested_files: [] } });
-});
-
-test("CI configuration and build or run configuration are told apart when no final is declared", () => {
-  const ci = [".github/workflows/ci.yml", ".gitlab-ci.yml", "azure-pipelines.yml"];
-  const build = ["Makefile", "rules.mk", "Dockerfile", "Dockerfile.dev", "docker-compose.yml", "compose.yaml", "scripts/run.sh", "db/migrations/001_init.sql"];
-  const result = buildPlan(repoWith({}), changed(...ci, ...build), {});
-  assert.deepEqual(result.plan.commands, []);
-  assert.deepEqual(result.plan.ci_only_files, [...ci].sort());
-  assert.deepEqual(result.plan.unverified_build_files, [...build].sort());
-  assert.match(result.plan.note, /沒有需要執行的測試/);
-});
-
-test("a change that needs tests but has neither a config nor a Go module is refused with an example config", () => {
-  const result = buildPlan(repoWith({}), changed("src/app.ts"), {});
-  assert.match(result.error, /\.agent-workflow\.json/);
-  assert.match(result.error, /\{"final": \["npm test"\]\}/);
-});
-
-test("agent instruction documents and the config file alone leave nothing to run", () => {
-  const result = buildPlan(repoWith({}), changed("AGENTS.md", ".agents/skills/demo/SKILL.md", ".agent-workflow.json"), {});
-  assert.deepEqual(result, { plan: { commands: [], ci_only_files: [], unverified_build_files: [], untested_files: [], note: result.plan.note } });
-  assert.match(result.plan.note, /沒有需要執行的測試/);
-});
-
-test("Go: the unit tests cover the changed package and its transitive reverse dependencies, even through an integration-tagged test import", { skip: needsGo }, () => {
-  const repo = repoWith(GO_FILES);
-  const result = buildPlan(repo, changed("core/core.go"), {});
-  assert.deepEqual(result.plan.commands, [
-    `go test ${PKG}api ${PKG}consumer ${PKG}core ${PKG}store`,
-    `go test -tags integration ${PKG}consumer ${PKG}store`
-  ]);
-});
-
-test("Go: a package with no dependency on the change is not tested, and always adds packages to the integration run", { skip: needsGo }, () => {
-  const repo = repoWith(GO_FILES);
-  assert.deepEqual(buildPlan(repo, changed("unrelated/unrelated.go"), {}).plan.commands, [`go test ${PKG}unrelated`]);
-  const always = buildPlan(repo, changed("unrelated/unrelated.go"), { always: ["./store", `${PKG}consumer`] });
-  assert.deepEqual(always.plan.commands, [`go test ${PKG}unrelated`, `go test -tags integration ${PKG}consumer ${PKG}store`]);
-});
-
-test("Go: a changed integration test file selects its own package and the packages that import it", { skip: needsGo }, () => {
-  const result = buildPlan(repoWith(GO_FILES), changed("store/store_integration_test.go"), {});
-  assert.deepEqual(result.plan.commands, [`go test ${PKG}api ${PKG}store`, `go test -tags integration ${PKG}store`]);
-});
-
-test("Go: declared templates replace the defaults, and a change without Go files runs no Go test", { skip: needsGo }, () => {
-  const repo = repoWith(GO_FILES);
-  const templated = buildPlan(repo, changed("core/core.go"), { unit: "make unit PKGS='{packages}'", integration: "make integration PKGS='{packages}'", integration_marker: "//go:build integration" });
-  assert.deepEqual(templated.plan.commands, [`make unit PKGS='${PKG}api ${PKG}consumer ${PKG}core ${PKG}store'`, `make integration PKGS='${PKG}consumer ${PKG}store'`]);
-  const none = buildPlan(repo, changed("README.md", ".github/workflows/ci.yml"), {});
-  assert.deepEqual(none.plan.commands, []);
-  assert.deepEqual(none.plan.ci_only_files, [".github/workflows/ci.yml"]);
-  assert.match(none.plan.note, /沒有需要執行的測試/);
-});
-
-test("Go: a file under testdata belongs to the nearest package above it", { skip: needsGo }, () => {
-  const repo = repoWith({ ...GO_FILES, "core/testdata/sample.go": "package sample\n" });
-  assert.match(buildPlan(repo, changed("core/testdata/sample.go"), {}).plan.commands[0], new RegExp(`^go test .*${PKG}core`));
+test("loadConfig refuses the fields of the removed Go inference and names them with the fields that remain", () => {
+  for (const field of ["unit", "integration", "integration_marker", "always"]) {
+    const result = loadConfig(repoWith({ ".agent-workflow.json": JSON.stringify({ final: ["true"], [field]: "x" }) }));
+    assert.match(result.error ?? "", new RegExp(`不認得的欄位：${field}；可用的欄位是 final、env`), field);
+  }
 });
 
 test("env refuses the variables that change what every later command loads: PATH, NODE_OPTIONS, LD_* and DYLD_*, interpreter and toolchain search paths, shell start-up files and GIT_*", () => {
@@ -118,46 +44,109 @@ test("env refuses the variables that change what every later command loads: PATH
   assert.deepEqual(loadConfig(repoWith({ ".agent-workflow.json": JSON.stringify({ final: ["true"], env: { CI: "1", GOCACHE_NOTE: "x", GITHUB_TOKEN_NAME: "y" } }) })).config.env, { CI: "1", GOCACHE_NOTE: "x", GITHUB_TOKEN_NAME: "y" });
 });
 
-test("Go: a change to go.mod or go.sum affects every package", { skip: needsGo }, () => {
-  const repo = repoWith(GO_FILES);
-  for (const file of ["go.mod", "go.sum"]) {
-    const result = buildPlan(repo, changed(file), {});
-    assert.deepEqual(result.plan.commands, [
-      `go test ${PKG}api ${PKG}consumer ${PKG}core ${PKG}store ${PKG}unrelated`,
-      `go test -tags integration ${PKG}consumer ${PKG}store`
-    ], file);
-    assert.deepEqual(result.plan.untested_files, [], file);
-  }
+const ALL = {
+  ".agent-workflow.json": JSON.stringify({ final: ["npm run verify"] }),
+  Makefile: "check:\n\ttrue\n",
+  "package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+  "go.mod": "module example.com/fixture\n\ngo 1.21\n"
+};
+
+test("detection takes the first hit: .agent-workflow.json, then the Makefile's check target, then package.json's test script, then go.mod", () => {
+  const configOf = (repo) => loadConfig(repo).config;
+  let repo = repoWith(ALL);
+  assert.deepEqual(detectFinal(repo, configOf(repo)), { source: "config", commands: ["npm run verify"] });
+  const { ".agent-workflow.json": _config, ...withoutConfig } = ALL;
+  repo = repoWith(withoutConfig);
+  assert.deepEqual(detectFinal(repo, configOf(repo)), { source: "Makefile", commands: ["make check"] });
+  const { Makefile: _makefile, ...withoutMake } = withoutConfig;
+  repo = repoWith(withoutMake);
+  assert.deepEqual(detectFinal(repo, configOf(repo)), { source: "package.json", commands: ["npm test"] });
+  const { "package.json": _manifest, ...onlyGo } = withoutMake;
+  repo = repoWith(onlyGo);
+  assert.deepEqual(detectFinal(repo, configOf(repo)), { source: "go.mod", commands: ["go test ./..."] });
+  repo = repoWith({ "src/app.js": "x" });
+  assert.equal(detectFinal(repo, configOf(repo)), undefined);
 });
 
-test("Go: changed files that no test run covers are listed as untested instead of passing silently", { skip: needsGo }, () => {
-  const repo = repoWith({ ...GO_FILES, "tools/go.mod": "module example.com/tools\n\ngo 1.21\n", "tools/main.go": "package main\n\nfunc main() {}\n", "api/schema.proto": "syntax = \"proto3\";\n", "db/query.sql": "select 1;\n", "config/app.yaml": "a: 1\n", "core/embedded.txt": "x\n" });
-  const result = buildPlan(repo, changed("core/core.go", "api/schema.proto", "db/query.sql", "config/app.yaml", "core/embedded.txt", "tools/main.go", "tools/go.mod", "README.md", ".github/workflows/ci.yml", "Makefile"), {});
-  assert.deepEqual(result.plan.untested_files, ["api/schema.proto", "config/app.yaml", "core/embedded.txt", "db/query.sql", "tools/go.mod", "tools/main.go"]);
-  assert.match(result.plan.commands[0], /^go test /);
-  const onlyData = buildPlan(repo, changed("config/app.yaml"), {});
-  assert.deepEqual(onlyData.plan.commands, []);
-  assert.deepEqual(onlyData.plan.untested_files, ["config/app.yaml"]);
-  assert.match(onlyData.plan.note, /沒有需要執行的測試/);
-  assert.deepEqual(buildPlan(repo, changed("config/app.yaml"), { final: ["make check"] }).plan.untested_files, [], "a declared final is the project's own answer");
+test("a Makefile counts only with a check target of its own", () => {
+  const found = (makefile) => detectFinal(repoWith({ Makefile: makefile }), {});
+  for (const makefile of ["check:\n\ttrue\n", "build:\n\ttrue\n\ncheck : build\n\ttrue\n", "check::\n\ttrue\n", ".PHONY: check\ncheck:\n\ttrue\n"]) assert.deepEqual(found(makefile), { source: "Makefile", commands: ["make check"] }, makefile);
+  for (const makefile of [".PHONY: check\n", "check_all:\n\ttrue\n", "all: check\n\ttrue\n", "check := 1\n", "\tcheck:\n", "# check:\n"]) assert.equal(found(makefile), undefined, makefile);
 });
 
-test("Go: a package whose import path holds characters outside [A-Za-z0-9_./~-] is listed as untested and never reaches a command", { skip: needsGo }, () => {
-  const repo = repoWith({ ...GO_FILES, "weird/c++/c.go": "package cpp\n", "weird/q$z/q.go": "package q\n" });
-  const result = buildPlan(repo, changed("core/core.go", "weird/c++/c.go", "weird/q$z/q.go"), {});
-  assert.deepEqual(result.plan.untested_files, ["weird/c++/c.go", "weird/q$z/q.go"]);
-  assert.deepEqual(result.plan.commands, [`go test ${PKG}api ${PKG}consumer ${PKG}core ${PKG}store`, `go test -tags integration ${PKG}consumer ${PKG}store`]);
-  const only = buildPlan(repo, changed("weird/c++/c.go"), {});
-  assert.deepEqual(only.plan.commands, []);
-  assert.deepEqual(only.plan.untested_files, ["weird/c++/c.go"]);
-  const always = buildPlan(repo, changed("unrelated/unrelated.go"), { always: ["./weird/q$z", "example.com/fixture/x;y"] });
-  assert.deepEqual(always.plan.commands, [`go test ${PKG}unrelated`]);
-  assert.ok(always.plan.untested_files.length === 2, JSON.stringify(always.plan.untested_files));
+test("package.json counts only with a real test script: the npm init placeholder, a missing script and an unreadable file do not", () => {
+  const found = (manifest) => detectFinal(repoWith({ "package.json": manifest }), {});
+  assert.deepEqual(found(JSON.stringify({ scripts: { test: "vitest run" } })), { source: "package.json", commands: ["npm test"] });
+  assert.equal(found(JSON.stringify({ scripts: { test: "echo \"Error: no test specified\" && exit 1" } })), undefined);
+  assert.equal(found(JSON.stringify({ scripts: { build: "tsc" } })), undefined);
+  assert.equal(found(JSON.stringify({ scripts: { test: "" } })), undefined);
+  assert.equal(found("{ not json"), undefined);
 });
 
-test("Go: go list does not receive the config env, which belongs to the planned commands only", { skip: needsGo }, () => {
-  const repo = repoWith(GO_FILES);
-  // GOFLAGS=-badflag would make go list fail if it were applied.
-  const result = buildPlan(repo, changed("core/core.go"), { env: { GOFLAGS: "-badflag" } });
-  assert.ok(result.plan, JSON.stringify(result));
+test("the note says what final-check needs only when nothing was found, or why the config cannot be used", () => {
+  assert.equal(configNote(repoWith({ "go.mod": "module x\n" })), undefined);
+  assert.equal(configNote(repoWith({ ".agent-workflow.json": JSON.stringify({ final: ["true"] }) })), undefined);
+  const none = configNote(repoWith({ "src/app.js": "x" }));
+  assert.match(none, /--command "<指令>" --reason "<理由>"/);
+  assert.match(none, /\.agent-workflow\.json/);
+  assert.match(configNote(repoWith({ ".agent-workflow.json": "{ not json" })), /final-check 讀不了設定.*不是合法的 JSON/);
+});
+
+test("a command without a template runs as written, and CI files are listed whatever the commands are", () => {
+  const plan = buildPlan(changed("src/app.ts", "Makefile", ".github/workflows/ci.yml"), ["make check", "npm run e2e"]);
+  assert.deepEqual(plan, { commands: ["make check", "npm run e2e"], skipped: [], ci_only_files: [".github/workflows/ci.yml"] });
+});
+
+test("{changed_files} is the files this change added or modified, as sorted repository-relative paths, and a deleted file is left out", () => {
+  const files = [{ path: "src/b.ts", status: "added" }, { path: "src/a.ts", status: "modified" }, { path: "pkg/gone.ts", status: "deleted" }, { path: "main.go", status: "modified" }];
+  assert.deepEqual(buildPlan(files, ["eslint {changed_files}"]).commands, ["eslint main.go src/a.ts src/b.ts"]);
+  assert.deepEqual(buildPlan(files, ["vitest related {changed_files} --run", "echo {changed_files}"]).commands, ["vitest related main.go src/a.ts src/b.ts --run", "echo main.go src/a.ts src/b.ts"]);
+});
+
+test("{changed_dirs} is the directories of those files without repeats, and the repository root is a dot", () => {
+  const files = [{ path: "src/b.ts", status: "added" }, { path: "src/a.ts", status: "modified" }, { path: "src/deep/c.ts", status: "modified" }, { path: "main.go", status: "modified" }, { path: "pkg/gone.ts", status: "deleted" }];
+  assert.deepEqual(buildPlan(files, ["go test {changed_dirs}"]).commands, ["go test . src src/deep"]);
+});
+
+test("a path with a space, a quote or a leading dash is one shell word, and the quoting is the platform shell's", () => {
+  const files = [{ path: "my dir/my file.js", status: "modified" }, { path: "-x.js", status: "modified" }, { path: "it's.js", status: "modified" }];
+  const expected = win
+    ? [`./-x.js`, `"it's.js"`, `"my dir/my file.js"`]
+    : [`./-x.js`, `'it'\\''s.js'`, `'my dir/my file.js'`];
+  assert.deepEqual(buildPlan(files, ["lint {changed_files}"]).commands, [`lint ${expected.join(" ")}`]);
+  assert.deepEqual(buildPlan(files, ["go test {changed_dirs}"]).commands, [`go test . ${word("my dir")}`]);
+});
+
+test("a changed file named like the other template is substituted once, not scanned again", () => {
+  const files = [{ path: "{changed_dirs}/a.js", status: "modified" }, { path: "src/b.js", status: "modified" }];
+  const plan = buildPlan(files, ["lint {changed_files} then {changed_dirs}"]);
+  assert.deepEqual(plan.commands, [`lint src/b.js ${word("{changed_dirs}/a.js")} then src ${word("{changed_dirs}")}`]);
+  assert.deepEqual(buildPlan([{ path: "{changed_files}.js", status: "modified" }], ["lint {changed_files}"]).commands, [`lint ${word("{changed_files}.js")}`]);
+});
+
+test("a changed file name with $& or $1 reaches the command as written, with its quotes unbroken", () => {
+  const files = [{ path: "a$&b.js", status: "modified" }, { path: "c$1d.js", status: "modified" }, { path: "e$$f.js", status: "modified" }];
+  const plan = buildPlan(files, ["lint {changed_files}"]);
+  assert.deepEqual(plan.commands, [`lint ${word("a$&b.js")} ${word("c$1d.js")} ${word("e$$f.js")}`]);
+});
+
+test("a path the platform shell cannot quote safely is not substituted, and the command is skipped when nothing else is left", () => {
+  const plan = buildPlan([{ path: "100%.js", status: "modified" }], ["lint {changed_files}"]);
+  if (win) {
+    assert.deepEqual(plan.commands, []);
+    assert.deepEqual(plan.skipped.map((entry) => entry.command), ["lint {changed_files}"]);
+    assert.match(plan.skipped[0].reason, /100%\.js/);
+  } else assert.deepEqual(plan.commands, ["lint '100%.js'"]);
+});
+
+test("a command that names the changed files while none is left is skipped with the reason, and the plan says so", () => {
+  const files = [{ path: "pkg/gone.ts", status: "deleted" }];
+  const plan = buildPlan(files, ["eslint {changed_files}", "go test {changed_dirs}", "npm run build"]);
+  assert.deepEqual(plan.commands, ["npm run build"]);
+  assert.deepEqual(plan.skipped.map((entry) => entry.command), ["eslint {changed_files}", "go test {changed_dirs}"]);
+  for (const entry of plan.skipped) assert.match(entry.reason, /沒有新增或修改的程式檔/);
+  assert.equal(plan.note, undefined);
+  const nothing = buildPlan([], ["eslint {changed_files}"]);
+  assert.deepEqual(nothing.commands, []);
+  assert.match(nothing.note, /沒有需要執行的測試.*skipped/);
 });

@@ -33,13 +33,11 @@ doc_type: architecture | flow | module | api | decision | glossary
 
 | 欄位 | 必填 | 內容 |
 |---|---|---|
-| `description` | 建議（缺少時 `stop-check` 提醒、`Check` 列為 warning，不擋） | 一句話說明文件講什麼、何時要讀；Lookup 與索引都用它，缺少時以文件的第一個 `# ` 標題代替 |
+| `description` | 建議（缺少時 `Check` 列為 warning，不擋） | 一句話說明文件講什麼、何時要讀；Lookup 與索引都用它，缺少時以文件的第一個 `# ` 標題代替 |
 | `covers` | 有卡片就必填（`architecture`、`glossary` 除外） | 對應的程式路徑 |
 | `doc_type` | 選填 | 有寫才套用本文件下方各類型的區塊格式；沒寫的文件不檢查區塊，內文維持原樣 |
 
-專案原有的文件建立關聯時只加 `description` 與 `covers`；workflow 新建的文件有完整卡片，並加上 `doc_type`。
-
-`covers` 兩種 YAML 清單寫法都可以，行內的 `covers: ["a", "b"]` 等價於上面每行一項的寫法。`description` 寫成單行；`>`、`|` 的多行寫法會以空白串成一行。
+`description` 寫成單行。
 
 `covers` 路徑為 repo-relative、`/` 分隔、不含 `..`／`[`／`]`／反斜線：以 `/` 結尾為目錄前綴，否則為精確檔案。建置、CI 與部署這類工具類文件可以直接列 `Makefile`、`.github/workflows/` 等根目錄檔案與設定目錄。`architecture.md`／`glossary.md` 是全 repo 唯一的總覽，`covers` 不參與比對（Lookup 一律列進 `overview_candidates`），可留空；其餘文件的 `covers` 必填。
 
@@ -51,11 +49,11 @@ agent-workflow project-doc --action Stale                                 # cove
 agent-workflow project-doc --action Index [--dry-run]                     # 把有卡片的文件索引寫進 architecture 文件的索引區塊
 ```
 
-`stop-check` 會對本次改過、有卡片的文件自動執行 Check，手動執行只用於提前確認。v7 的 `structure`、`dataflow` 不在 6 種 `doc_type` 之內，改到這類舊文件時 Check 會拒絕：併入 `architecture.md` 後刪除，或改成 6 種之一（跨模組資料流通常改成 `flow`）。下文各類型表格列出的區塊都是 Check 對該 `doc_type` 要求的必要區塊，標「選用」的除外；`architecture` 的區塊是建立時的結構，Check 不要求。
+Check 只在手動執行時檢查，`doc_type` 只有上列 6 種。下文各類型表格列出的區塊都是 Check 對該 `doc_type` 要求的必要區塊，標「選用」的除外；`architecture` 的區塊是建立時的結構，Check 不要求。
 
-`Index` 讀取 `docs/` 底下所有有卡片的文件（不含 `architecture` 文件本身與 `status: historical` 的文件），依路徑排序，每份一行寫成 `- [標題](相對 architecture 文件的連結)：description（covers: 路徑, ...）`，放進 architecture 文件中 `<!-- agent-workflow:doc-index:start -->` 與 `<!-- agent-workflow:doc-index:end -->` 包住的區塊。區塊外的內容不動，重複執行不產生差異；沒有區塊時加在 `## Documents` 區塊的結尾，沒有該區塊就在文件末端新增。description、標題與 covers 的換行壓成空白，`<`、`>` 轉成 `&lt;`、`&gt;`，`[`、`]` 加反斜線，文件內容不會夾帶標記或連結。沒有 `doc_type: architecture` 的文件時只輸出索引內容並提示建立；`--dry-run` 只輸出不寫入，不看值（`--dry-run=false` 也不寫入）。
+`Index` 把 `docs/` 底下有卡片的文件（不含 `architecture` 文件本身與 `status: historical` 的文件）索引寫進 architecture 文件中 `<!-- agent-workflow:doc-index:start -->` 與 `<!-- agent-workflow:doc-index:end -->` 包住的區塊，區塊外不動，重複執行不產生差異；沒有區塊時加在 `## Documents` 區塊結尾或文件末端。`--dry-run` 只輸出不寫入。
 
-`Stale` 只在需要時查，回報一種情況：涵蓋路徑最後一次提交的時間晚於文件本身最後一次提交的時間。判斷完全來自版本歷史比較；未提交的改動不會出現在結果中，未進版控的文件則因為文件側取不到提交時間而永遠被列為 stale。結果只當線索，一律以現況程式為準。
+`Stale` 列出涵蓋路徑最後一次提交晚於文件本身最後一次提交的文件，只看版本歷史，未提交的改動不會出現，未進版控的文件一律列為 stale；結果只當線索，以現況程式為準。
 
 ## Architecture
 
@@ -138,15 +136,3 @@ agent-workflow project-doc --action Index [--dry-run]                     # 把�
 ## Glossary
 
 第一次出現「同一概念在程式與對話裡用了不同詞」或「同一個詞指涉兩件事」時建立 `docs/glossary.md`，一次記一則，不批次補齊。只有一個 `## Terms` 區塊，逐則列出術語與定義。Review 判斷命名是否一致時以它為基準。
-
-## 內容來源
-
-寫文件時從這次已有的分析搬，不重新探索：
-
-| 來源 | → 區塊 |
-|---|---|
-| 規格中確認過的具體例子 | flow 的 `## Business rules` |
-| 規格的取捨與非目標 | decision 的 `## Decision`／`## Alternatives`／`## Consequences` |
-| brief 的檢查項目與上一輪 findings（入口、呼叫端、共用狀態） | `## Entrypoints`／`## Trigger`／`## Flow`／`## Steps`／`## Shared state`，刪掉行號只留符號骨架 |
-| 本次踩到的假設與限制 | `## Invariants and gotchas`／`## Failure modes`，一句話 |
-| 追不完的節點 | `## Unverified` |

@@ -1,4 +1,5 @@
 import { PRODUCT_VERSION, JsonObject, flag, option, parseArgs, stateRoot, stdinJson } from "./core.js";
+import { COMMAND_USAGE } from "./usage.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -10,8 +11,8 @@ const INTEGRATION_FLAGS = ["ponytail", "design-and-refine", "hallmark"];
 const INSTALL_OPTIONS = ["target-agent", "agent", "state-root", "skills", "integration", "ponytail", "design-and-refine", "hallmark", "non-interactive", "dry-run", "claude-target", "codex-target", "antigravity-target"];
 export const commandOptions: Record<string, string[]> = {
   install: INSTALL_OPTIONS, repair: INSTALL_OPTIONS, verify: INSTALL_OPTIONS, uninstall: INSTALL_OPTIONS,
-  "final-check": ["cwd", "state-root"],
-  "review-mark": ["cwd", "prepare", "spec", "report", "part", "result", "role", "summary", "decline", "skip-reason", "state-root"],
+  "final-check": ["cwd", "command", "reason", "state-root"],
+  "review-mark": ["cwd", "prepare", "spec", "result", "role", "summary", "security-boundary", "skip-reason", "state-root"],
   pause: ["cwd", "reason", "state-root"],
   "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run", "state-root"],
   "memory-context": ["platform", "event", "query", "cwd"],
@@ -49,7 +50,7 @@ async function main(): Promise<void> {
   }
   const unknown = [...parsed.values.keys()].filter((key) => !allowedOptions.has(key));
   if (unknown.length) {
-    process.stderr.write(`Unknown option(s) for ${command}: ${unknown.map((key) => `--${key}`).join(", ")}; allowed: ${[...allowedOptions].map((key) => `--${key}`).join(", ") || "(none)"}\n`);
+    process.stderr.write(`Unknown option(s) for ${command}: ${unknown.map((key) => `--${key}`).join(", ")}; allowed: ${[...allowedOptions].map((key) => `--${key}`).join(", ") || "(none)"}${COMMAND_USAGE[command] ? `\n用法範例：${COMMAND_USAGE[command]}` : ""}\n`);
     process.exitCode = 2;
     return;
   }
