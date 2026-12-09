@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, hostname, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createScratch, releaseScratch, runScratchCommand, sweepScratch } from "./scratch.js";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -130,6 +130,19 @@ export function normal(path: string): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
+// The path with every symbolic link resolved. A path that does not exist yet (a file about to be created)
+// takes the real path of its nearest existing ancestor and keeps the rest as written, so it compares
+// equal to the real paths git reports (macOS reaches /var through /private/var).
+export function realPathOf(path: string): string {
+  const absolute = resolve(path);
+  const rest: string[] = [];
+  for (let current = absolute; ; current = dirname(current)) {
+    try { return join(realpathSync.native(current), ...rest); } catch { /* not there yet: try the parent */ }
+    if (dirname(current) === current) return absolute;
+    rest.unshift(basename(current));
+  }
+}
+
 export function isWithin(path: string, parent: string): boolean {
   const delta = relative(resolve(parent), resolve(path));
   return delta === "" || (!delta.startsWith(`..${sep}`) && delta !== ".." && !isAbsolute(delta));
@@ -177,22 +190,38 @@ export function windowsShim(argv: string[], cwd: string): { file: string; args: 
   return { file: process.env.ComSpec || "cmd.exe", args: ["/d", "/v:off", "/s", "/c", `"${[launcher, ...argv.slice(1).map(quote)].join(" ")}"`], verbatim: true };
 }
 
-// Runs a check-run command in its own scratch (isolated TEMP). Its output is streamed or discarded, never parsed, so the buffer cap only has to be
+// Runs a command in its own scratch (isolated TEMP). Its output is streamed or discarded, never parsed, so the buffer cap only has to be
 // large enough that a verbose run is not misreported as a failure. With inherit, the command writes
-// straight to this process's stdout/stderr and the returned buffers are empty.
-export function runCommand(argv: string[], cwd: string, context: { root?: string; inherit?: boolean } = {}): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
-  let shim: ReturnType<typeof windowsShim>;
-  try { shim = windowsShim(argv, cwd); }
-  catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String((error as Error).message)), error: error as Error }; }
+// straight to this process's stdout/stderr and the returned buffers are empty. env is added to this process's environment.
+type RunContext = { root?: string; inherit?: boolean; env?: Record<string, string> };
+type RunResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
+
+function runInScratch(shim: { file: string; args: string[]; verbatim: boolean }, cwd: string, context: RunContext): RunResult {
   const { file, args, verbatim } = shim;
   const root = stateRoot(context.root || process.env.AGENT_WORKFLOW_SCRATCH_ROOT);
   sweepScratch(root, { deadline: Date.now() + 100 });
   const scratch = createScratch({ root, owner: `command:${process.pid}` });
   try {
-    return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim, ...(context.inherit ? { inherit: true } : {}) });
+    return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim, ...(context.env ? { env: { ...process.env, ...context.env } } : {}), ...(context.inherit ? { inherit: true } : {}) });
   } finally {
     releaseScratch(scratch);
   }
+}
+
+export function runCommand(argv: string[], cwd: string, context: RunContext = {}): RunResult {
+  let shim: ReturnType<typeof windowsShim>;
+  try { shim = windowsShim(argv, cwd); }
+  catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String((error as Error).message)), error: error as Error }; }
+  return runInScratch(shim, cwd, context);
+}
+
+// A command line as the project wrote it, run by the platform shell the way Node's `shell: true` does
+// (cmd.exe /d /s /c "..." on Windows, sh -c elsewhere), so pipes, && and environment expansion work.
+export function runShell(command: string, cwd: string, context: RunContext = {}): RunResult {
+  const shim = process.platform === "win32"
+    ? { file: process.env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], verbatim: true }
+    : { file: "/bin/sh", args: ["-c", command], verbatim: false };
+  return runInScratch(shim, cwd, context);
 }
 
 export type Frontmatter = Record<string, string | boolean | string[]>;

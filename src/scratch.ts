@@ -1,4 +1,4 @@
-// Single-command scratch for check-run: each run gets its own TEMP directory, a supervisor that
+// Single-command scratch for final-check: each run gets its own TEMP directory, a supervisor that
 // registers the command's PIDs, and an owner record so a later run can reclaim the directory of
 // a run whose process died before cleaning up.
 import { randomUUID } from "node:crypto";
@@ -131,7 +131,7 @@ export function cleanupScratch(scope: Scratch, options: { deadline?: number } = 
   }
 }
 
-// Reclaims run scopes whose processes are gone (a killed check-run, a crashed supervisor) and dead
+// Reclaims run scopes whose processes are gone (a killed final-check, a crashed supervisor) and dead
 // atomic-update remnants. Scopes of any other kind and scopes with a live process are left alone.
 export function sweepScratch(root = defaultRoot(), options: { deadline?: number } = {}): { deleted: string[]; pending: number; errors: string[] } {
   const result = { deleted: [] as string[], pending: 0, errors: [] as string[] };

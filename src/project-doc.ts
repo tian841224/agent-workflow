@@ -3,7 +3,7 @@
 // block of the architecture document. Nothing here records state.
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { git, isWithin, option, output, stateRoot, writeAtomic } from "./core.js";
+import { git, isWithin, option, output, realPathOf, stateRoot, writeAtomic } from "./core.js";
 import { applyIndex, architectureDocs, cardWarnings, checkDocument, docs, indexLines, lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { linkedWithin } from "./path-guard.js";
 import { recordLookupDirs, worktreeRoot } from "./worktree-state.js";
@@ -30,8 +30,10 @@ export function projectDoc(options: Options): number {
   const requested = paths(options);
   const repo = worktreeRoot(root);
   if (repo && requested.length) {
+    // worktreeRoot is git's real path, so the requested paths are resolved from the real root too.
+    const realRoot = realPathOf(root);
     const resolvedPaths = requested.map((p) => {
-      const abs = resolve(root, p);
+      const abs = resolve(realRoot, p);
       return /[\\/]$/.test(p) ? `${abs}/` : abs;
     });
     recordLookupDirs(resolve(option(options, "state-root", stateRoot())), repo, resolvedPaths);

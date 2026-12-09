@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { bundleSource } from "./source-module.mjs";
 
-// check-run's scratch supervisor has no CLI of its own, so it is bundled from source; child processes
+// final-check's scratch supervisor has no CLI of its own, so it is bundled from source; child processes
 // load the same bundle by URL.
 const scratchBundle = bundleSource("src/scratch.ts");
 const { cleanupScratch, createScratch, releaseScratch, runScratchCommand, scratchEnv, sweepScratch } = await import(pathToFileURL(scratchBundle).href);

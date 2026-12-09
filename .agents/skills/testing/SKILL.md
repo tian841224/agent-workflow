@@ -20,20 +20,20 @@ description: "新增或修改程式行為、撰寫或執行測試時使用；決
 
 ## 測試流程
 
-「改到的部分」是本次新寫的測試，加上涵蓋改動模組的既有測試。外部服務是資料庫、Redis、HTTP、佇列這類程式在行程之外存取的系統。
+「改到的部分」是本次新寫的測試，加上涵蓋改動模組的既有測試。
 
-| 階段 | 做法（專案沒有另外規定時） |
+| 階段 | 做法 |
 |---|---|
-| 開發中 | 跑改到套件的單元測試（測試先行的紅綠燈）；改到的程式存取外部服務時，加跑該套件的整合測試；直接執行，不必經過 `check-run` |
+| 開發中 | 只跑改到套件的單元測試（測試先行的紅綠燈），直接執行、不記錄；開發中不跑整合測試 |
 | review | 審開發完的程式，這時還沒跑最後的檢查 |
 | review 後修正 | 同「開發中」，只跑改到的部分 |
-| 最後（程式不再修改後） | 用 `check-run` 跑一次檢查：lint、全部單元測試、受影響套件的整合測試；專案規定了提交前檢查（例如專案 `AGENTS.md` 要求 `make check`）時，改跑專案規定的指令，同樣經過 `check-run`（例如 `agent-workflow check-run -- make check`）。直接執行的結果不會被記錄，結束時仍會被要求用 `check-run` 再跑一次 |
-| 最後的檢查失敗 | 修正後用同一個 `check-run` 指令重跑（例如再跑一次 `make check`），再對這次修正做一輪只審修正的 review |
-| 全部整合測試 | 交給 PR／CI，本機不跑 |
+| 最後（review 全部通過後） | 執行 `agent-workflow final-check`，在背景執行並單次等待（見下） |
+| 最後的檢查失敗 | 修正（同「開發中」）→ 對這次修正做 delta review → 再執行 `final-check` |
+| 專案全部的整合測試 | 交給 PR／CI，本機不跑 |
 
 最後的檢查不改程式，所以 review 紀錄仍有效；正常情況完整檢查只跑一次。
 
-最後的檢查一律用 `check-run` 在背景執行，接著用單一等待指令等它完成：等輸出出現結束標記，一次最多等工具上限（例如 Claude Code Bash 的 timeout 上限 10 分鐘），不夠再等一次；等待期間不結束回合，也不每隔幾秒開新的工具呼叫。
+`final-check` 在背景執行，接著用單一等待指令等它完成：等輸出出現結束標記，一次最多等工具上限（例如 Claude Code Bash 的 timeout 上限 10 分鐘），不夠再等一次；等待期間不結束回合，也不每隔幾秒開新的工具呼叫。`final-check` 沒有逾時參數。
 
 ## 不在改動範圍內的測試失敗
 
@@ -52,26 +52,45 @@ description: "新增或修改程式行為、撰寫或執行測試時使用；決
 - 跑完用 `git worktree remove --force <目錄>` 移除，並確認 `git worktree list` 沒有留下它。
 - 不改動或丟失使用者與本次的修改。
 
-`check-run` 由程式記錄指令、結果與程式碼指紋：
+## 最後的檢查（final-check）
+
+最後要跑哪些檢查由系統決定，agent 不自己挑指令：
 
 ```bash
-agent-workflow check-run [--cwd <目錄>] -- <指令>
+agent-workflow final-check [--cwd <目錄>]
 ```
 
-- 結束時要求至少 1 筆檢查在目前程式碼下通過，而且跑過的每個檢查指令最近一次都通過。每個指令只看最近一次的結果，之前跑過的指令不要求在目前程式碼下重跑。檢查失敗就修到通過；換一個比較寬鬆的指令不會讓失敗的紀錄消失。
-- 指令執行前後的指紋不同（例如 formatter 改寫了檔案）時這次結果不算數，輸出會列出執行期間被改寫的檔案，再跑一次同一個指令。每次執行都會改寫的產出檔（例如 coverage、junit 報告、log）重跑也不會穩定，要加進 `.gitignore`，或告知使用者。
-- 卡住的測試由平台的指令逾時終止，`check-run` 不會留下紀錄，結束時仍會要求重跑；在沒有逾時的終端機手動執行時，卡住就自行 Ctrl+C。
-- 指令打錯或已不適用（例如測試檔改名、指令範圍改變）時撤回，理由會列給 reviewer 看。`--cwd` 與指令要和原本那次相同。撤回只處理指令本身的錯誤；檢查真的失敗時修正程式或測試。
+- 先讀 `.agent-workflow.json` 並建立計畫：設定檔缺少或格式錯誤時直接拒絕，不必等 review。review 全部通過後才會執行；review 還沒通過時拒絕並列出缺少的角色。
+- **信任邊界**：`final-check` 會執行 repo 內 `.agent-workflow.json` 宣告的指令（沒有宣告的 Go 專案則執行 `go test`），以你的權限執行。clone 他人的 repo 時，先看過這份設定再執行 `final-check`。執行前會先印出完整計畫（每個指令與附加環境變數的名稱）；`env` 不接受 `PATH`、`PATHEXT`、`COMSPEC`、`NODE_OPTIONS`、`NODE_PATH`、`BASH_ENV`、`ENV`、`GOFLAGS`、`GOROOT`、`GOTOOLCHAIN`、`PYTHONPATH`、`RUBYOPT`、`PERL5OPT`、`JAVA_TOOL_OPTIONS`、`LD_*`、`DYLD_*`、`GIT_*`，也不套用在推算套件用的 `go list`。
+- 從 repo 根目錄依序執行計畫的指令，輸出即時顯示，任一失敗即停止；結果連同程式碼指紋記錄下來，結束時要求它在目前的程式碼下通過。
+- 執行前後的程式與文件指紋不同（例如 formatter 改寫了程式或文件）時這次結果不算數，輸出會列出執行期間被改寫的檔案，再跑一次。每次執行都會改寫的產出檔（例如 coverage、junit 報告、log）重跑也不會穩定，要加進 `.gitignore`，或告知使用者。
+- 卡住的測試由平台的指令逾時終止，`final-check` 不會留下紀錄，結束時仍會要求重跑；在沒有逾時的終端機手動執行時，卡住就自行 Ctrl+C。
 
-  ```bash
-  agent-workflow check-run --withdraw --reason "<原因>" -- <原本的指令>
-  ```
+### 計畫從哪裡來
 
-- 專案沒有任何可執行的檢查時，記錄理由（只在還沒跑過任何檢查時算數）：
+專案設定檔 `.agent-workflow.json`（repo 根目錄，選填，提交進 repo）：
 
-  ```bash
-  agent-workflow check-run --none --reason "<原因>"
-  ```
+| 欄位 | 內容 |
+|---|---|
+| `final` | 字串或字串陣列：最後檢查的指令（例如 `make check`）。宣告後只依序執行這些指令，不做推算 |
+| `unit`、`integration` | 指令樣板，`{packages}` 代入以空白分隔的套件清單；預設 `go test {packages}` 與 `go test -tags integration {packages}` |
+| `integration_marker` | 測試檔含這個字串的套件才跑整合測試；預設 `//go:build integration` |
+| `always` | 一律納入整合測試的套件，給透過資料庫或事件耦合、沒有 import 關係的模組 |
+| `env` | 執行計畫指令時加上的環境變數；不可設定 `PATH`、`PATHEXT`、`COMSPEC`、`NODE_OPTIONS`、`NODE_PATH`、`BASH_ENV`、`ENV`、`GOFLAGS`、`GOROOT`、`GOTOOLCHAIN`、`PYTHONPATH`、`RUBYOPT`、`PERL5OPT`、`JAVA_TOOL_OPTIONS`、`LD_*`、`DYLD_*`、`GIT_*` |
+
+沒有宣告 `final` 時：
+
+- **Go 專案**（有 `go.mod`，或設定檔宣告了 `unit`、`integration`）：單元測試跑改動 `.go` 檔所在的套件，加上遞移的反向依賴（含測試檔的 import）；整合測試跑其中測試檔含 `integration_marker` 的套件，加上 `always`。`go.mod`、`go.sum` 改動時視為全部套件受影響。沒有 `.go` 改動就沒有 Go 測試。
+- **其他專案**：沒有設定檔而有需要測試的程式改動時，`final-check` 拒絕；先建立 `.agent-workflow.json`，例如 `{"final": ["npm test"]}`。
+- 計畫是空的（例如只改了 agent 指令文件或 CI 檔）時，記錄為通過並註明沒有需要執行的測試。
+
+### 計畫之外的檔案
+
+輸出的 JSON 把推算不到的檔案列出來，結束回報要交代：
+
+- `ci_only_files`：CI 設定（例如 `.github/workflows/`、`.gitlab-ci.yml`）只在 CI 執行，結束回報寫「沒有在 CI 實跑」。
+- `untested_files`：沒有宣告 `final` 的 Go 專案中，沒有任何測試涵蓋的改動：非 `.go`、非 CI、非建置檔、非文件的檔案（`.proto`、`.sql`、`.yaml`、embed 資源等），找不到所屬套件的 `.go`（例如巢狀 module），以及 import path 含 `[A-Za-z0-9_./~-]` 以外字元而不執行的套件所改動的檔案。不會默默通過；`untested_files` 要寫進結束回報，說明哪些改動沒有測試涵蓋。
+- `unverified_build_files`：沒有宣告 `final` 時，建置與執行設定（`Makefile`、`Dockerfile`、compose 檔、`*.sh`、migration 目錄等）沒有測試覆蓋；被改到的指令要實際跑過一次，結果寫進結束回報。
 
 ## 測試環境
 
@@ -95,7 +114,7 @@ mock 或 fake 只用在外部系統邊界：第三方 API、email、時間、亂
 - 只驗證呼叫端透過公開介面看得到的結果。檢查私有方法、呼叫次數與順序，或直接讀內部資料表與狀態，會讓不改行為的重構也弄壞測試。
 - 規格的每個具體例子都要有對應的測試；寫不出來的列為驗證缺口。
 - 只涵蓋目前需求支援的行為；未來的功能出現後再測。
-- 測試名稱描述行為，不寫需求編號或開發過程，讓測試在開發紀錄不在手邊時仍讀得懂。
+- 測試名稱描述行為，不寫需求編號或開發過程，讓測試在規格不在手邊時仍讀得懂。
 
 ## 測試完整性
 

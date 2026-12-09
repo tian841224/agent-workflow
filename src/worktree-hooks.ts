@@ -1,10 +1,9 @@
-// v8 session and stop hooks. The session hook establishes or keeps the worktree baseline and points
-// the agent at its development records; the stop hook is the single enforcement point that lets
+// v8 session and stop hooks. The session hook establishes or keeps the worktree baseline and reports
+// what an earlier session left unfinished; the stop hook is the single enforcement point that lets
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, memoryMarkerPath, now, output, parseFrontmatter, readJson, sha256, writeJson } from "./core.js";
-import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, recordsDirectory, remedyCommand, statePath, takeLegacyLines, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { existsSync, rmSync } from "node:fs";
+import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
+import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, statePath, takeLegacyLines, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -16,19 +15,8 @@ export const MAX_CONSECUTIVE_BLOCKS = 8;
 const HOOK_LOCK_WAIT_MS = 5000;
 const listed = (paths: string[]): string => `${paths.slice(0, LIST_LIMIT).map(displayText).join("、")}${paths.length > LIST_LIMIT ? ` 等 ${paths.length} 個` : ""}`;
 
-// Development records are free-form Markdown; only the frontmatter title and status are read.
-export function inProgressRecords(directory: string): { title: string; path: string }[] {
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => { const path = join(directory, entry.name); return { path, frontmatter: parseFrontmatter(readFileSync(path, "utf8")) }; })
-    .filter((record) => record.frontmatter.status === "in_progress")
-    .map((record) => ({ title: typeof record.frontmatter.title === "string" && record.frontmatter.title ? record.frontmatter.title : record.path, path: record.path }))
-    .sort((left, right) => left.path.localeCompare(right.path));
-}
-
 function missingLines(evaluation: Evaluation): string[] {
-  const label = { check: "檢查", doc: "文件格式", review: "review", lookup: "Lookup", record: "開發紀錄" } as const;
+  const label = { check: "檢查", doc: "文件格式", review: "review" } as const;
   return evaluation.missing.flatMap((item) => [`- ${label[item.item]}：${item.detail}`, `  補救：${item.remedy}`]);
 }
 
@@ -36,7 +24,7 @@ function missingLines(evaluation: Evaluation): string[] {
 // an unfinished check and review.
 function missingSummary(evaluation: Evaluation): string {
   const kinds = new Set(evaluation.missing.map((item) => item.item));
-  return [kinds.has("record") ? "缺少開發紀錄" : "", kinds.has("lookup") ? "尚未執行 Lookup" : "", kinds.has("check") ? "檢查尚未通過" : "", kinds.has("doc") ? "改過的專案文件沒有通過格式檢查" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+  return [kinds.has("check") ? "檢查尚未通過" : "", kinds.has("doc") ? "改過的專案文件沒有通過格式檢查" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
 }
 
 function lockBusyMessage(error: LockBusyError): string {
@@ -55,10 +43,6 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
   if (payload.source === "compact" && sessionId) try { rmSync(memoryMarkerPath(sessionId), { force: true }); } catch { /* scratch only */ }
   try {
     const repo = worktreeRoot(cwd);
-    const directory = recordsDirectory(root, repo || cwd);
-    const records = inProgressRecords(directory);
-    lines.push(`agent-workflow 開發紀錄目錄：${displayText(directory)}`);
-    lines.push(records.length ? `進行中的開發紀錄：\n${records.map((record) => `- ${displayText(record.title)}（${displayText(record.path)}）`).join("\n")}` : "目前沒有進行中的開發紀錄。");
     // A worktree whose changes have not passed keeps its baseline, so work left by an interrupted or
     // paused session is still checked and reviewed instead of becoming the new baseline.
     // Antigravity's stop release cannot carry a message, so what it kept back is shown here.
@@ -73,7 +57,7 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
     }, { waitMs: HOOK_LOCK_WAIT_MS }) : undefined;
     if (result?.pending) {
       const paths = [...result.pending.code, ...result.pending.docs].map((change) => change.path);
-      lines.push(`這個工作樹有${missingSummary(result.pending)}的變更，沿用先前的基準：${listed(paths)}。先讀進行中的開發紀錄，補齊下列項目後再結束：`, ...missingLines(result.pending));
+      lines.push(`這個工作樹有${missingSummary(result.pending)}的變更，沿用先前的基準：${listed(paths)}。補齊下列項目後再結束：`, ...missingLines(result.pending));
     }
     if (result?.notices.length) lines.push(...result.notices);
   } catch (error) {
@@ -81,6 +65,7 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
       ? `agent-workflow ${lockBusyMessage(error)}，這次沒有讀取工作樹基準；結束時會再檢查。`
       : `agent-workflow 無法讀取或建立工作樹基準：${displayText((error as Error).message)}`);
   }
+  if (!lines.length) { if (antigravity) output({ injectSteps: [] }); return; }
   const context = lines.join("\n");
   if (antigravity) output({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
   else output({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });

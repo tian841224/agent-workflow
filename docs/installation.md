@@ -55,7 +55,7 @@
 
 - 重跑 `npm run setup`（或 `agent-workflow repair`）即更新；`retired_skills` 列出的舊技能與舊版 hooks 會一併移除，使用者改過的檔案保留。
 - 從舊版升級時，舊的 task 資料夾與共用記憶原樣保留、不再讀取，可以自行刪除。
-- `agent-workflow uninstall` 移除受管的平台連結、hooks 與 runtime，保留共用技能實體、開發紀錄、工作樹狀態與備份。
+- `agent-workflow uninstall` 移除受管的平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態與備份。
 - 加上 `--dry-run` 只列出會做的事，不寫入。
 
 ## 選用的上游整合
@@ -78,10 +78,8 @@
 `-- .agent-workflow/          共用 runtime 與 workflow 狀態
     |-- managed-runtime.json 安裝版本、雜湊與受管檔案紀錄
     |-- runtime/             已安裝的 CLI 與 hook bundle、adapters manifest、用詞 policy
-    |-- worktrees/           每個工作樹的基準快照、檢查、review 與暫停紀錄
-    |-- projects/<project-id>/
-    |   `-- records/         非小修改的開發紀錄
-    |-- scratch/             check-run 執行中的暫存目錄（結束即刪除）
+    |-- worktrees/           每個工作樹的基準快照、最後檢查、review 與暫停紀錄
+    |-- scratch/             final-check 執行中的暫存目錄（結束即刪除）
     `-- migrations/          安裝時替換技能前的備份
 ```
 

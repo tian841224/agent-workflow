@@ -827,6 +827,8 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
   const hooks = JSON.parse(readFileSync(join(claudeTarget, "settings.json"), "utf8")).hooks;
   assert.doesNotMatch(JSON.stringify(hooks.PreToolUse || []), /git-guard/);
   assert.equal((JSON.stringify(hooks.PreToolUse || []).match(/review-guard --platform Claude/g) || []).length, 1, "review-guard PreToolUse hook must not duplicate across repairs");
+  assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/review-capture --platform Claude/g) || []).length, 1, "review-capture PostToolUse hook must not duplicate across repairs");
+  assert.ok(existsSync(join(isolatedHome(root).HOME, ".agents", "skills", "workflow", "review-checklists.md")), "the checklist file review-mark --prepare reads is installed");
   const prompt = JSON.stringify(hooks.UserPromptSubmit);
   assert.equal((prompt.match(/locale-context --platform Claude/g) || []).length, 1);
   assert.equal((prompt.match(/memory-context --platform Claude/g) || []).length, 1);

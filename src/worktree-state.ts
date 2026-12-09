@@ -1,40 +1,44 @@
 // Per-worktree enforcement state for the v8 stop hook: the baseline snapshot every change is
 // measured against, the check/review/pause records, and the pass/block evaluation built on them.
-// State is keyed by worktree, not by session, because check-run, review-mark and pause run from a
+// State is keyed by worktree, not by session, because final-check, review-mark and pause run from a
 // shell and never see a hook payload's session id.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
-import { JsonObject, git, isWithin, normal, now, parseFrontmatter, projectIdentity, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { JsonObject, git, isWithin, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { MentionToken } from "./doc-index.js";
+import type { ReportSource, ReviewFinding, RoleRun } from "./review-brief.js";
 import { cardKey, cardOf, checkDocument, docTypeOf, formatIssues, indexOutdated, isDocExemptPath, lookupDocs, pathMention, relatedUnindexed, removedMentions, removedTokens } from "./doc-index.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
 export type Snapshot = { head_sha: string; file_digests: Digests };
-export type CheckRecord =
-  | { kind: "run"; command: string[]; cwd: string; exit_code: number; passed: boolean; fingerprint: string; at: string }
-  | { kind: "none"; reason: string; fingerprint: string; at: string }
-  | { kind: "withdrawn"; command: string[]; cwd: string; reason: string; at: string };
-export type RunRecord = Extract<CheckRecord, { kind: "run" }>;
+// The latest final-check: the code fingerprint it ran against and the commands it ran, in order, up to the first failure.
+export type FinalCheckRecord = { fingerprint: string; passed: boolean; commands: { command: string; exit_code: number }[]; ci_only_files: string[]; unverified_build_files: string[]; untested_files?: string[]; at: string };
 // Only a "pass" review satisfies condition A; a "fail" review is kept as the next round's delta base.
 export type ReviewResult = "pass" | "fail";
 export type ReviewRole = "code" | "security";
 export type ReviewRecord =
-  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; at: string }
+  // report_sources: where the reports behind this record came from. "report" is a text the main agent handed over,
+  // which nothing proves a reviewer wrote; "hook" is a reply the Claude hook filed under a brief it dispatched.
+  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; findings?: ReviewFinding[]; report_sources?: ReportSource[]; at: string }
   | { kind: "skip"; reason: string; fingerprint: string; at: string };
 export type WorktreeState = {
   version: 1;
   worktree: string;
   baseline: Snapshot & { created_at: string; origin: string };
-  checks: CheckRecord[];
+  final_check?: FinalCheckRecord;
   reviews: ReviewRecord[];
   pause: { reason: string; at: string } | null;
   // The full fingerprint the last review-mark --prepare handed to the reviewer; a review result is
   // accepted only while the worktree still matches it. baseline_rebuilt marks a --prepare taken
   // against a baseline that has since been rebuilt, which no result can use any more.
-  prepared: { fingerprint: string; at: string; baseline_rebuilt?: true } | null;
+  // roles holds the briefs, what was dispatched and the reports collected for this --prepare (see review-brief.ts).
+  prepared: { fingerprint: string; at: string; baseline_rebuilt?: true; roles?: Partial<Record<ReviewRole, RoleRun>> } | null;
+  // The user's original request and confirmed spec, copied verbatim into every reviewer brief; kept for the
+  // lifetime of the baseline, so only the first --prepare against a baseline has to supply it.
+  review_spec?: { text: string; at: string };
   // One-shot messages for the next stop-check, e.g. that a HEAD move absorbed unpassed changes.
   notices: string[];
   // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
@@ -247,7 +251,7 @@ function fingerprint(changes: Change[]): string {
 // project's own layout, or a duplicate doc_type it already had), a card without a description, and an
 // architecture document whose index block no longer matches the cards (`path` is that document).
 export type LegacyDoc = { path: string; reason: "format" | "duplicate" | "description" | "index"; digest?: string };
-export type Missing = { item: "check" | "doc" | "review" | "lookup" | "record"; detail: string; remedy: string };
+export type Missing = { item: "check" | "doc" | "review"; detail: string; remedy: string };
 export type Evaluation = {
   changes: Change[];
   code: Change[];
@@ -258,6 +262,8 @@ export type Evaluation = {
   legacyDocs: LegacyDoc[];
   securityReviewRequired: boolean;
   missing: Missing[];
+  // Roles whose review is still missing for the current code and documents; empty when nothing is required.
+  missingReviewRoles: ReviewRole[];
   // True when nothing blocks the stop: no code change and clean docs, or condition A.
   passed: boolean;
 };
@@ -275,19 +281,6 @@ export function securityReviewRequired(code: Change[]): boolean {
       || SECURITY_BOUNDARY_PATH.test(normalized)
       || SECURITY_BOUNDARY_CAMEL.test(posixPath);
   });
-}
-
-export function commandKey(record: { command: string[]; cwd: string }): string { return JSON.stringify([record.cwd, ...record.command]); }
-
-// Runs still in force: a withdrawal drops every earlier run of the same command from the same
-// directory, and a later run of that command counts again.
-export function activeRuns(checks: CheckRecord[]): RunRecord[] {
-  let active: RunRecord[] = [];
-  for (const record of checks) {
-    if (record.kind === "run") active.push(record);
-    else if (record.kind === "withdrawn") active = active.filter((run) => commandKey(run) !== commandKey(record));
-  }
-  return active;
 }
 
 // File names come from the repository, so control characters and line breaks are escaped before a
@@ -348,22 +341,6 @@ export function recordLookupDirs(root: string, repo: string, rawPaths: string[])
   });
 }
 
-function hasActiveRecord(root: string, repo: string, baselineCreatedAt: string): boolean {
-  const dir = recordsDirectory(root, repo);
-  if (!existsSync(dir)) return false;
-  const baselineMs = Date.parse(baselineCreatedAt) || 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-    const path = join(dir, entry.name);
-    try {
-      const fm = parseFrontmatter(readFileSync(path, "utf8"));
-      if (fm.status === "in_progress") return true;
-      if (fm.status === "done" && statSync(path).mtimeMs >= baselineMs) return true;
-    } catch { /* ignore unreadable record */ }
-  }
-  return false;
-}
-
 function evaluateChanges(root: string, repo: string, state: WorktreeState, changes: Change[], withDocs: boolean): Evaluation {
   const code = changes.filter((change) => change.class === "code");
   const docs = changes.filter((change) => change.class === "doc");
@@ -372,45 +349,17 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
   const { issues: docIssues, legacy: legacyDocs } = withDocs ? documentIssues(root, repo, state, changes) : { issues: [], legacy: [] };
   const missing: Missing[] = [];
   if (code.length) {
-    if ((code.length > 1 || code.some((change) => change.status === "added")) && !hasActiveRecord(root, repo, state.baseline.created_at)) {
-      missing.push({
-        item: "record",
-        detail: "本次變更涉及多個程式檔案或新增程式檔案，尚未建立開發紀錄",
-        remedy: `在 ${displayText(recordsDirectory(root, repo))} 建立 <slug>.md 開發紀錄（frontmatter 含 title 與 status: in_progress）`
-      });
-    }
-    const missingLookupDirs = [...new Set(code.map((change) => {
-      const dir = posix.dirname(change.path);
-      return dir === "." ? "." : dir;
-    }))].filter((dir) => !isDirCoveredByLookup(dir, state.lookup_dirs)).sort();
-    if (missingLookupDirs.length) {
-      const pathsArg = missingLookupDirs.map((dir) => dir === "." ? "." : `${dir}/`).join(",");
-      missing.push({
-        item: "lookup",
-        detail: `下列程式目錄尚未執行 project-doc Lookup：${missingLookupDirs.map(displayText).join("、")}`,
-        remedy: remedyCommand(root, "project-doc", `--action Lookup --repo-root ${quoteArg(repo)} --paths ${quoteArg(pathsArg)}`)
-      });
-    }
-    const runs = activeRuns(state.checks);
-    // --none stands in only while no run is in force, so it cannot hide a stale or failing run.
-    const currentPass = runs.length
-      ? runs.some((record) => record.passed && record.fingerprint === checkFingerprint)
-      : state.checks.some((record) => record.kind === "none" && record.fingerprint === checkFingerprint);
-    const stale = runs.some((record) => record.fingerprint !== checkFingerprint);
-    if (!currentPass) missing.push({
-      item: "check",
-      detail: !runs.length ? "目前的程式碼沒有任何 check-run 紀錄" : stale ? "目前的程式碼沒有通過的 check-run 紀錄（程式在上次檢查後又改過）" : "目前的程式碼沒有通過的 check-run 紀錄",
-      remedy: `${remedyCommand(root, "check-run", "-- <檢查指令>")}（專案沒有可執行的檢查時：${remedyCommand(root, "check-run", "--none --reason \"<理由>\"")}${runs.length ? "；檢查失敗時，修正後用同一個指令重跑" : ""}）`
-    });
-    // A failing run blocks until the same command passes, whichever fingerprint it ran at.
-    const latest = new Map<string, RunRecord>();
-    for (const record of runs) latest.set(commandKey(record), record);
-    for (const record of latest.values()) if (!record.passed) {
-      const target = `${record.cwd === "." ? "" : `--cwd ${quoteArg(join(repo, record.cwd))} `}-- ${record.command.map(quoteArg).join(" ")}`;
+    const record = state.final_check;
+    const current = record?.fingerprint === checkFingerprint;
+    if (!record || !current || !record.passed) {
+      const failed = record && current;
+      const last = failed ? record.commands.at(-1) : undefined;
       missing.push({
         item: "check",
-        detail: `${record.command.map(quoteArg).join(" ")} 最近一次失敗（exit ${record.exit_code}）`,
-        remedy: `${remedyCommand(root, "check-run", target)}（指令本身打錯或不再適用時撤回：${remedyCommand(root, "check-run", `--withdraw --reason "<理由>" ${target}`)}）`
+        detail: failed ? `final-check 失敗（exit ${last?.exit_code ?? 1}）：${displayText(last?.command ?? "")}` : !record ? "目前的程式碼沒有 final-check 紀錄" : "目前的程式碼沒有通過的 final-check 紀錄（程式在上次檢查後又改過）",
+        remedy: failed
+          ? `程式沒改（例如失敗來自環境或網路）：直接重跑 ${remedyCommand(root, "final-check", "")}；改了程式：先做只審修正的 delta review（${remedyCommand(root, "review-mark", "--prepare")}，派 reviewer 後記錄結果），review 全部通過後再重跑 ${remedyCommand(root, "final-check", "")}`
+          : `review 通過後執行 ${remedyCommand(root, "final-check", "")}`
       });
     }
   }
@@ -420,25 +369,32 @@ function evaluateChanges(root: string, repo: string, state: WorktreeState, chang
   // and security roles must have a passing review and --skip-reason cannot bypass security review.
   const currentReviews = code.length ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint) : [];
   const latest = currentReviews.at(-1);
+  const missingReviewRoles: ReviewRole[] = [];
   if (code.length) {
     if (latest?.kind !== "skip") {
       const codeReview = currentReviews.filter((record): record is Extract<ReviewRecord, { kind: "review" }> => record.kind === "review" && (record.role ?? "code") === "code").at(-1);
-      if (!(codeReview && codeReview.result === "pass")) missing.push({
-        item: "review",
-        detail: codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-        remedy: `${remedyCommand(root, "review-mark", "--prepare")} 取得 review 範圍，review 完成後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\"")}（有要修的 finding 時用 --result fail 記錄；僅限純非邏輯變更：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
-      });
+      if (!(codeReview && codeReview.result === "pass")) {
+        missingReviewRoles.push("code");
+        missing.push({
+          item: "review",
+          detail: codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
+          remedy: `${remedyCommand(root, "review-mark", "--prepare --spec <規格檔>")} 取得 review 範圍與 brief（規格檔是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略），派 reviewer 後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\"")}（有要修的 finding 時用 --result fail 記錄；僅限純非邏輯變更：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
+        });
+      }
     }
     if (securityRequired) {
       const securityReview = currentReviews.filter((record): record is Extract<ReviewRecord, { kind: "review" }> => record.kind === "review" && record.role === "security").at(-1);
-      if (!(securityReview && securityReview.result === "pass")) missing.push({
-        item: "review",
-        detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "本次變更命中資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
-        remedy: `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查，再執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<security review 結果摘要>\"")}`
-      });
+      if (!(securityReview && securityReview.result === "pass")) {
+        missingReviewRoles.push("security");
+        missing.push({
+          item: "review",
+          detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "本次變更命中資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
+          remedy: `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 用 --report 交回回報），再執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<security review 結果摘要>\"")}`
+        });
+      }
     }
   }
-  return { changes, code, docs, checkFingerprint, reviewFingerprint, docIssues, legacyDocs, securityReviewRequired: securityRequired, missing, passed: missing.length === 0 };
+  return { changes, code, docs, checkFingerprint, reviewFingerprint, docIssues, legacyDocs, securityReviewRequired: securityRequired, missing, missingReviewRoles, passed: missing.length === 0 };
 }
 
 // The remedy follows the kinds of issue found; pause is ruled out because it lets one stop through
@@ -531,7 +487,7 @@ export function evaluate(root: string, repo: string, state: WorktreeState): Eval
 }
 
 function freshState(root: string, repo: string, origin: string): WorktreeState {
-  return { version: 1, worktree: repo, baseline: { ...snapshot(root, repo), created_at: now(), origin }, checks: [], reviews: [], pause: null, prepared: null, notices: [], stop_blocks: null, updated_at: now() };
+  return { version: 1, worktree: repo, baseline: { ...snapshot(root, repo), created_at: now(), origin }, reviews: [], pause: null, prepared: null, notices: [], stop_blocks: null, updated_at: now() };
 }
 
 // Replaces the baseline with the current worktree and drops the records bound to the old one, and
@@ -540,7 +496,8 @@ export function rebaseline(root: string, repo: string, state: WorktreeState, ori
   state.baseline = { ...snapshot(root, repo), created_at: now(), origin };
   state.legacy_noted = [];
   state.lookup_dirs = [];
-  state.checks = [];
+  state.review_spec = undefined;
+  state.final_check = undefined;
   state.reviews = [];
   state.prepared = state.prepared && { ...state.prepared, baseline_rebuilt: true };
   state.stop_blocks = null;
@@ -666,9 +623,18 @@ function readState(path: string): { state?: WorktreeState; problem?: string } {
   try { parsed = readJson(path) as unknown as WorktreeState; } catch (error) { return { problem: (error as Error).message }; }
   if (parsed.version !== 1 || !parsed.baseline || typeof parsed.baseline.file_digests !== "object") return { problem: `unsupported state version ${JSON.stringify(parsed.version ?? null)}` };
   // Fields an older version wrote and this one no longer reads are dropped.
-  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown };
+  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown; checks?: unknown };
   delete kept.strict_docs;
-  return { state: { ...kept, legacy_noted: Array.isArray(kept.legacy_noted) ? kept.legacy_noted.filter((item) => typeof item === "string") : [], checks: parsed.checks || [], reviews: parsed.reviews || [], notices: parsed.notices || [], pause: parsed.pause || null, prepared: parsed.prepared || null, stop_blocks: parsed.stop_blocks || null } };
+  delete kept.checks;
+  return { state: { ...kept, legacy_noted: Array.isArray(kept.legacy_noted) ? kept.legacy_noted.filter((item) => typeof item === "string") : [], reviews: parsed.reviews || [], notices: parsed.notices || [], pause: parsed.pause || null, prepared: parsed.prepared || null, stop_blocks: parsed.stop_blocks || null } };
+}
+
+// An unlocked read of the state, for a hook that must not hold the lock while it scans the worktree. undefined when
+// no state exists yet; throws when the file cannot be read.
+export function peekWorktreeState(root: string, repo: string): WorktreeState | undefined {
+  const { state, problem } = readState(statePath(root, repo));
+  if (problem) throw new Error(problem);
+  return state;
 }
 
 // Locked read-modify-write of a worktree's state. A missing state starts from a baseline of the
@@ -692,12 +658,8 @@ export function withWorktreeState<T>(root: string, repo: string, fn: (state: Wor
 // since the state itself cannot be read then.
 export function busyCounterPath(root: string, repo: string): string { return `${statePath(root, repo)}.busy`; }
 
-// Development records live outside the repository, one directory per project (shared by its worktrees).
-export function recordsDirectory(root: string, cwd: string): string {
-  return join(root, "projects", projectIdentity(cwd).projectId, "records");
-}
-
 export function riskChecklistPath(): string { return join(homedir(), ".agents", "skills", "workflow", "risk-checklist.md"); }
+export function reviewChecklistsPath(): string { return join(homedir(), ".agents", "skills", "workflow", "review-checklists.md"); }
 export function docTypesPath(): string { return join(homedir(), ".agents", "skills", "project-docs", "references", "doc-types.md"); }
 
 // The information paragraph's lines for each document not yet reported under this baseline. A format or

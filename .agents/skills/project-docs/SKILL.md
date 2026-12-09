@@ -9,7 +9,7 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 
 ## 1. 動手前：Lookup 與評估
 
-對本次要動的路徑執行 Lookup（編輯程式檔案前須至少對目標目錄執行一次；Claude／Codex 會在編輯工具前檢查，Antigravity 由結束檢查把關）：
+對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會自動執行 Lookup 並把結果放在擋下的訊息裡，讀完相關文件再重試；用 shell 修改或 Antigravity 時自行執行 Lookup 指令：
 
 ```text
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'
@@ -72,7 +72,7 @@ Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的�
 
 - **新功能或功能行為改變**：更新或建立 `docs/flows/<功能>.md`，確認過的業務規則（規格中的具體例子）整理進 `## Business rules`。
 - **新增或修改對外端點**：`docs/api/<slug>.md` 沒有就建立、已有就核對 request／response／errors 是否仍正確。
-- **新的取捨**：符合 decision 三條件時建立 `docs/decisions/<slug>.md`；開發紀錄只留指向它的連結。
+- **新的取捨**：符合 decision 三條件時建立 `docs/decisions/<slug>.md`。
 - **跨模組共用的框架慣例**（錯誤封裝、transaction、ORM 用法等）：寫進 `docs/conventions/<主題>.md` 或共用基礎設施的 module 文件。
 - **同一概念用了不同詞，或同一個詞指涉兩件事**：在 `docs/glossary.md` 補一則。
 

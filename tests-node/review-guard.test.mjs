@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -82,61 +82,107 @@ test("Codex reviewers are denied patches, MCP tools and subagents; other tools p
   assert.equal(codexBash("git push", "worker"), undefined);
 });
 
-test("Claude main agent dispatching a reviewer is forced to run in the foreground", () => {
-  const input = { subagent_type: "code-reviewer", run_in_background: true, prompt: "review it", description: "review" };
-  assert.deepEqual(claude(undefined, "Agent", input), {
-    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { subagent_type: "code-reviewer", run_in_background: false, prompt: "review it", description: "review" } }
-  });
-  assert.deepEqual(claude(undefined, "Task", { subagent_type: "security-reviewer", prompt: "check" }), {
-    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { subagent_type: "security-reviewer", prompt: "check", run_in_background: false } }
-  });
+test("the review guard leaves other Agent calls and tools alone, and a reviewer's own calls are not dispatches", () => {
   assert.equal(claude(undefined, "Agent", { subagent_type: "general-purpose", run_in_background: true }), undefined);
   assert.equal(claude(undefined, "Bash", { subagent_type: "code-reviewer", command: "ls" }), undefined);
-  assert.equal(claude("general-purpose", "Agent", { subagent_type: "code-reviewer" })?.hookSpecificOutput.permissionDecision, "allow");
   assertDenied(claude("code-reviewer", "Agent", { subagent_type: "code-reviewer", run_in_background: true }));
   assert.equal(guard("Codex", { tool_name: "spawn_agent", tool_input: { subagent_type: "code-reviewer" } }), undefined);
 });
 
-test("Claude and Codex main agent must run project-doc Lookup before editing a code file directory", (t) => {
+const MODULE_CARD = "---\ndescription: 應用程式入口，改到 src 前先讀\ncovers:\n  - src/\n---\n# App\n";
+const NOTE = "# 應用程式筆記\n\n記錄 src/ledger/entry.js 的歷史背景。\n";
+
+// A repository whose path may go through a symbolic link, the way macOS reaches /var/folders through /private/var.
+function lookupFixture(t, { viaSymlink = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-lookup-guard-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const repo = join(base, "repo");
+  const real = join(base, "real");
   const state = join(base, "state");
+  mkdirSync(join(real, "repo", "src", "ledger"), { recursive: true });
+  mkdirSync(join(real, "repo", "docs", "modules"), { recursive: true });
+  const repo = viaSymlink ? join(base, "link", "repo") : join(real, "repo");
+  if (viaSymlink) symlinkSync(real, join(base, "link"), "dir");
   const env = { ...process.env, AGENT_WORKFLOW_STATE_ROOT: state, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
-  mkdirSync(join(repo, "src"), { recursive: true });
   writeFileSync(join(repo, "src", "app.js"), "export const a = 1;\n");
+  writeFileSync(join(repo, "src", "ledger", "entry.js"), "export const e = 1;\n");
   writeFileSync(join(repo, "README.md"), "# Doc\n");
+  writeFileSync(join(repo, "docs", "modules", "app.md"), MODULE_CARD);
+  writeFileSync(join(repo, "docs", "notes.md"), NOTE);
   assert.equal(spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"], { env }).status, 0);
   assert.equal(spawnSync("git", ["-C", repo, "add", "-A"], { env }).status, 0);
   assert.equal(spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"], { env }).status, 0);
-
   const runGuard = (platform, input) => {
     const result = spawnSync(process.execPath, [hook, "review-guard", "--platform", platform, "--state-root", state], { cwd: repo, env, encoding: "utf8", input: JSON.stringify({ cwd: repo, hook_event_name: "PreToolUse", ...input }) });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
   };
+  const lookup = (paths) => spawnSync(process.execPath, [cli, "project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", paths, "--state-root", state], { cwd: repo, env, encoding: "utf8" });
+  return { repo, runGuard, lookup };
+}
+const reasonOf = (result) => result.hookSpecificOutput.permissionDecisionReason;
+const patch = (path) => ({ tool_name: "apply_patch", tool_input: { patch: `*** Begin Patch\n*** Update File: ${path}\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch` } });
+
+test("the first edit of a code file directory is held with the Lookup result, and the retry goes through", (t) => {
+  const { repo, runGuard } = lookupFixture(t);
 
   // Pure doc edit is allowed without Lookup.
   assert.equal(runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "README.md") } }), undefined);
 
-  // Code file edit before Lookup is denied on both Claude and Codex.
-  const claudeDenied = runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "app.js") } });
-  assert.equal(claudeDenied.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(claudeDenied.hookSpecificOutput.permissionDecisionReason, /project-doc --action Lookup/);
+  const denied = runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "ledger", "entry.js") } });
+  assert.equal(denied.hookSpecificOutput.permissionDecision, "deny");
+  const reason = reasonOf(denied);
+  assert.match(reason, /docs\/modules\/app\.md：應用程式入口，改到 src 前先讀/);
+  assert.match(reason, /docs\/notes\.md：應用程式筆記/);
+  assert.match(reason, /先讀與這次修改相關的文件，再重試這次編輯/);
 
-  const codexDenied = runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } });
-  assert.equal(codexDenied.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(codexDenied.hookSpecificOutput.permissionDecisionReason, /project-doc --action Lookup/);
+  // The hook recorded the directory itself, so the retry and any other file in it are not held again.
+  assert.equal(runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "ledger", "entry.js") } }), undefined);
+  assert.equal(runGuard("Claude", { tool_name: "Write", tool_input: { file_path: join(repo, "src", "ledger", "other.js") } }), undefined);
+  assert.equal(runGuard("Codex", patch("src/ledger/entry.js")), undefined);
+  assert.equal(runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "app.js") } }).hookSpecificOutput.permissionDecision, "deny", "a sibling directory has not been looked up");
+});
 
-  // Running Lookup for src/ unlocks any code file in src/.
-  const lookup = spawnSync(process.execPath, [cli, "project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", "src/", "--state-root", state], { cwd: repo, env, encoding: "utf8" });
-  assert.equal(lookup.status, 0, lookup.stderr);
+test("a directory that no document covers is listed as uncovered in the hold, and Codex apply_patch is held the same way", (t) => {
+  const { runGuard } = lookupFixture(t);
+  const held = runGuard("Codex", patch("lib/new.js"));
+  assert.equal(held.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(reasonOf(held), /lib\//);
+  assert.match(reasonOf(held), /沒有文件涵蓋/);
+  assert.equal(runGuard("Codex", patch("lib/new.js")), undefined);
+});
 
-  assert.equal(runGuard("Claude", { tool_name: "Write", tool_input: { file_path: join(repo, "src", "other.js") } }), undefined);
-  assert.equal(runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } }), undefined);
+test("moving a file into an unlooked-up directory is held on the destination directory", (t) => {
+  const { runGuard } = lookupFixture(t);
+  assert.equal(runGuard("Codex", patch("src/app.js")).hookSpecificOutput.permissionDecision, "deny");
+  const move = runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n*** Move to: lib/moved.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } });
+  assert.equal(move.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(reasonOf(move), /lib\//);
+});
 
-  // Moving into an unlooked-up directory via apply_patch Move to: must also be denied.
-  const moveDenied = runGuard("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n*** Move to: lib/moved.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } });
-  assert.equal(moveDenied.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(moveDenied.hookSpecificOutput.permissionDecisionReason, /lib\//);
+test("a repository reached through a symbolic link is held by the guard and unlocked by the Lookup command", (t) => {
+  const { repo, runGuard, lookup } = lookupFixture(t, { viaSymlink: true });
+  const target = join(repo, "src", "app.js");
+  const denied = runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: target } });
+  assert.equal(denied?.hookSpecificOutput.permissionDecision, "deny", "the edit target path goes through the link while git reports the real path");
+  assert.match(reasonOf(denied), /docs\/modules\/app\.md/);
+  assert.equal(runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: target } }), undefined);
+
+  const manual = lookupFixture(t, { viaSymlink: true });
+  assert.equal(manual.lookup("src/").status, 0);
+  assert.equal(manual.runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(manual.repo, "src", "app.js") } }), undefined, "project-doc --action Lookup run through the link records the real directory");
+});
+
+test("a file that does not exist yet under a linked repository is held on its nearest existing directory", (t) => {
+  const { repo, runGuard } = lookupFixture(t, { viaSymlink: true });
+  const denied = runGuard("Claude", { tool_name: "Write", tool_input: { file_path: join(repo, "src", "deep", "fresh.js") } });
+  assert.equal(denied?.hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("a Lookup of the repository root, a root-level file or an empty --paths does not unlock a subdirectory", (t) => {
+  for (const paths of [".", "README.md", ""]) {
+    const { repo, runGuard, lookup } = lookupFixture(t);
+    lookup(paths);
+    const denied = runGuard("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "app.js") } });
+    assert.equal(denied?.hookSpecificOutput.permissionDecision, "deny", `--paths ${JSON.stringify(paths)} must not cover src/`);
+  }
 });

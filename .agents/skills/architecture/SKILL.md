@@ -44,7 +44,7 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 - 規範條目是否指定了目標寫法。
 - 本次要改的共用 helper 是否出現下列任一情況：得新增 pass-through 變體才能不動既有簽章或呼叫端、得另寫一套流程繞過它、得手動複製既有型別的欄位，或會讓同一件事出現第二種錯誤語意或驗證層級。
 
-專案有依賴方向檢查工具時，和測試一起透過 `check-run` 執行。
+專案有依賴方向檢查工具時，把它放進 `.agent-workflow.json` 的 `final`，和測試一起由 `final-check` 執行。
 
 ### 結論三選一
 
@@ -61,7 +61,7 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 
 ### Reviewer 的架構檢查
 
-每次 review 都做，包含邏輯類小修改。只對本次的變更提出 finding，等級依 `AGENTS.md` 的 P1～P3。
+每次 review 都做，包含邏輯類小修改。只對本次的變更提出 finding，等級依 [review-checklists](../workflow/review-checklists.md) 的 P1～P3 定義。
 
 - 依賴方向與分層規則（`docs/architecture.md`）是否被違反。
 - 有沒有新增只轉呼叫的包裝。

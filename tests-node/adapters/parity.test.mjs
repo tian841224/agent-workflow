@@ -8,9 +8,9 @@ const claude = read("adapters/claude/settings.hooks.json").hooks;
 const codex = read("adapters/codex/hooks.json").hooks;
 const antigravity = read("adapters/antigravity/hooks.json");
 
-test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, UserPromptSubmit and PreToolUse", () => {
+test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, UserPromptSubmit and PreToolUse, and Claude also PostToolUse", () => {
   for (const [platform, hooks] of [["Claude", claude], ["Codex", codex]]) {
-    assert.deepEqual(Object.keys(hooks).sort(), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"], platform);
+    assert.deepEqual(Object.keys(hooks).sort(), platform === "Claude" ? ["PostToolUse", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"] : ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"], platform);
     assert.deepEqual(commands(hooks.SessionStart).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["session-start"], platform);
     assert.deepEqual(commands(hooks.Stop).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["stop-check"], platform);
     const prompt = commands(hooks.UserPromptSubmit);
@@ -31,6 +31,16 @@ test("PreToolUse registers only review-guard, with the matcher each platform nee
     assert.match(commands(hooks.PreToolUse)[0], new RegExp(`agent-workflow-hook\\.mjs" review-guard --platform ${platform} --state-root `), platform);
     assert.equal(hooks.PreToolUse[0].hooks[0].timeout, 15, platform);
   }
+});
+
+// Only Claude's Agent tool result carries the reviewer's reply as text the hook can read; Codex gets no hook for it.
+test("PostToolUse registers only review-capture, on Agent and Task calls, for Claude alone", () => {
+  assert.equal(claude.PostToolUse.length, 1);
+  assert.equal(claude.PostToolUse[0].matcher, "Agent|Task");
+  assert.equal(claude.PostToolUse[0].hooks.length, 1);
+  assert.match(commands(claude.PostToolUse)[0], /agent-workflow-hook\.mjs" review-capture --platform Claude --state-root /);
+  assert.equal(claude.PostToolUse[0].hooks[0].timeout, 15);
+  assert.equal(codex.PostToolUse, undefined);
 });
 
 // Codex gives a hook 600 seconds unless told otherwise; a slow stop check must not hold the turn
@@ -58,7 +68,8 @@ test("Antigravity starts sessions with session-start, locale and memory context,
 test("no adapter carries a retired hook, a Git guard or an edit-time hook", () => {
   for (const path of ["adapters/claude/settings.hooks.json", "adapters/codex/hooks.json", "adapters/antigravity/hooks.json"]) {
     const body = readFileSync(path, "utf8");
-    assert.doesNotMatch(body, /session-cleanup|session-baseline|task-reminder|edit-reminder|locale-lint|git-guard|skill-guard|clean-comments|SessionEnd|PostToolUse|PreInvocation|--auto/, path);
+    assert.doesNotMatch(body, /session-cleanup|session-baseline|task-reminder|edit-reminder|locale-lint|git-guard|skill-guard|clean-comments|SessionEnd|PreInvocation|--auto/, path);
+    if (path !== "adapters/claude/settings.hooks.json") assert.doesNotMatch(body, /PostToolUse/, path);
   }
   assert.doesNotMatch(readFileSync("adapters/antigravity/hooks.json", "utf8"), /PreToolUse|review-guard/, "a hook cannot tell Antigravity subagents apart");
   assert.equal(read("adapters/managed-manifest.json").skills["localization-tw"].required, true);

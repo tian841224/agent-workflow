@@ -8,13 +8,13 @@ import { fixtureTemp } from "./helpers/temp.mjs";
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
 
-const V8_COMMANDS = ["install", "repair", "verify", "uninstall", "check-run", "review-mark", "pause", "project-doc", "memory-context", "contract-lint"];
+const V8_COMMANDS = ["install", "repair", "verify", "uninstall", "final-check", "review-mark", "pause", "project-doc", "memory-context", "contract-lint"];
 
 test("the CLI exposes exactly the v8 commands and rejects the retired ones", () => {
   const help = run(["--help"]);
   assert.equal(help.status, 0, help.stderr);
   assert.deepEqual(help.stdout.split("Commands:\n")[1].trim().split("\n").map((line) => line.trim()), V8_COMMANDS);
-  for (const retired of ["task-init", "task-write", "reclassify", "task-report", "close-task", "block", "resume", "supersede", "waive", "approve-intent", "evidence-run", "review-record", "learn", "knowledge", "skill-draft", "memory-review", "review-cause", "project-resolver", "pre-review", "policy-matrix", "migrate-state", "scratch-run", "pause-mark", "next"]) {
+  for (const retired of ["task-init", "task-write", "reclassify", "task-report", "close-task", "block", "resume", "supersede", "waive", "approve-intent", "evidence-run", "review-record", "learn", "knowledge", "skill-draft", "memory-review", "review-cause", "project-resolver", "pre-review", "policy-matrix", "migrate-state", "scratch-run", "pause-mark", "next", "check-run"]) {
     const result = run([retired]);
     assert.equal(result.status, 2, retired);
     assert.match(result.stderr, new RegExp(`Unknown command: ${retired}`));
@@ -75,7 +75,7 @@ test("contract-lint checks documented commands and options against the CLI regis
       "agent-workflow review-mark --task-path <path>",
       "agent-workflow task-init --slug x",
       "```",
-      "Run `agent-workflow pause --reason \"x\"` and `agent-workflow check-run --none --reason \"x\"`."
+      "Run `agent-workflow pause --reason \"x\"` and `agent-workflow final-check`."
     ]
   });
   const result = findings(root).map((finding) => `${finding.line}:${finding.rule}:${finding.detail}`);
@@ -91,13 +91,24 @@ test("contract-lint flags retired v7 commands, hooks and skills, and honours a r
       "The session-cleanup and task-reminder hooks are gone.",
       "Load [planning](.agents/skills/planning/SKILL.md) or implementation-spec.",
       "Use pause-mark before asking. <!-- contract-lint:allow=retired-name -->",
-      "Set managed_change: true."
+      "Set managed_change: true.",
+      "Finish with check-run -- npm test."
     ]
   });
   const result = findings(root);
   const retired = result.filter((finding) => finding.rule === "retired-name").map((finding) => finding.line);
-  assert.deepEqual([...new Set(retired)].sort(), [1, 2, 3, 5]);
+  assert.deepEqual([...new Set(retired)].sort(), [1, 2, 3, 5, 6]);
   assert.ok(result.some((finding) => finding.rule === "missing-local-link" && finding.line === 3), "the allow marker silences only the named rule");
+});
+
+test("contract-lint points retired task commands and project-resolver at the spec skill, not at development records", () => {
+  const root = lintFixture({ "AGENTS.md": ["Run task-init first.", "Ask project-resolver for the path."] });
+  const details = findings(root).filter((finding) => finding.rule === "retired-name").map((finding) => finding.detail);
+  assert.equal(details.length, 2, JSON.stringify(details));
+  for (const detail of details) {
+    assert.match(detail, /spec skill/);
+    assert.doesNotMatch(detail, /development record|records directory/);
+  }
 });
 
 test("contract-lint reports a relative Markdown link whose target does not exist", () => {

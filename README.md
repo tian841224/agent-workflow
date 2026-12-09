@@ -6,9 +6,9 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 ## 主要功能
 
-- **結束前把關**：改過程式時，要有通過的檢查紀錄與 review 紀錄，或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
-- **規格先確認**：非小修改先寫規格與具體例子，使用者確認後才動手，並寫進開發紀錄，換 session 也找得回原始需求。
-- **獨立 review**：凡涉及執行邏輯的修改都由唯讀 subagent review，碰到資安邊界時平行加派 security reviewer，第二輪起只審 delta 並沿 anchors 走完整流程。
+- **結束前把關**：改過程式時，要有 review 紀錄與通過的最後檢查（`final-check`），或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
+- **規格先確認**：非小修改先寫規格與具體例子，使用者確認後才動手。
+- **獨立 review**：凡涉及執行邏輯的修改都由唯讀 subagent review，碰到資安邊界時平行加派 security reviewer，第二輪起只審 delta 並沿檢查項目走完整流程。
 - **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
 - **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
 
@@ -40,10 +40,10 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 
 | Skill | 用途 |
 | --- | --- |
-| [workflow](.agents/skills/workflow/SKILL.md) | 修改程式、測試、設定或 agent 指令文件時的流程：規格確認、檢查紀錄、文件同步、review、結束回報與暫停。 |
-| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：原始需求、具體例子、假設與非目標，經使用者確認後寫進開發紀錄。 |
+| [workflow](.agents/skills/workflow/SKILL.md) | 修改程式、測試、設定或 agent 指令文件時的流程：規格確認、最後的檢查、文件同步、review、結束回報與暫停。 |
+| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：原始需求、具體例子、假設與非目標，經使用者確認後才動手。 |
 | [architecture](.agents/skills/architecture/SKILL.md) | 實作前的設計檢查與 reviewer 的架構診斷：檔案放置、依賴方向、分層與避免多餘的包裝層。 |
-| [testing](.agents/skills/testing/SKILL.md) | 測試分層、要跑的檢查、一次性測試環境、mock 範圍與預期值來源，並依 TDD 先紅後綠。 |
+| [testing](.agents/skills/testing/SKILL.md) | 測試分層、各階段跑哪些測試與最後的檢查、一次性測試環境、mock 範圍與預期值來源，並依 TDD 先紅後綠。 |
 | [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小範圍，修好後補上能擋住它的測試。 |
 | [fix-convergence](.agents/skills/fix-convergence/SKILL.md) | 同一任務第二次修正前，判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁。 |
 | [refactor-sweep](.agents/skills/refactor-sweep/SKILL.md) | 移除、合併、搬移或改名既有識別字時，追查引用與測試替身，確認文件和行為同步收斂。 |
@@ -63,7 +63,7 @@ flowchart TD
     P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context"]
     H --> R["共用 Node.js runtime / CLI"]
     S["AGENTS.md 與 Skills：依情境提供工作指引"] --> P
-    R --> W["工作樹狀態：基準、檢查、review、暫停紀錄"]
+    R --> W["工作樹狀態：基準、最後檢查、review、暫停紀錄"]
     R --> M["專案文件 Lookup 與跨平台原生記憶"]
 ```
 

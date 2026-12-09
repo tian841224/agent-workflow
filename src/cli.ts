@@ -10,8 +10,8 @@ const INTEGRATION_FLAGS = ["ponytail", "design-and-refine", "hallmark"];
 const INSTALL_OPTIONS = ["target-agent", "agent", "state-root", "skills", "integration", "ponytail", "design-and-refine", "hallmark", "non-interactive", "dry-run", "claude-target", "codex-target", "antigravity-target"];
 export const commandOptions: Record<string, string[]> = {
   install: INSTALL_OPTIONS, repair: INSTALL_OPTIONS, verify: INSTALL_OPTIONS, uninstall: INSTALL_OPTIONS,
-  "check-run": ["cwd", "none", "withdraw", "reason", "state-root"],
-  "review-mark": ["cwd", "prepare", "result", "role", "summary", "skip-reason", "state-root"],
+  "final-check": ["cwd", "state-root"],
+  "review-mark": ["cwd", "prepare", "spec", "report", "part", "result", "role", "summary", "decline", "skip-reason", "state-root"],
   pause: ["cwd", "reason", "state-root"],
   "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run", "state-root"],
   "memory-context": ["platform", "event", "query", "cwd"],
@@ -41,13 +41,9 @@ async function main(): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  // Everything after a bare `--` is the command check-run executes, not this CLI's own options.
-  const separator = rest.indexOf("--");
-  const trailing = separator === -1 ? [] : rest.slice(separator + 1);
-  const own = separator === -1 ? rest : rest.slice(0, separator);
-  const parsed = parseArgs(own);
+  const parsed = parseArgs(rest);
   const allowedOptions = new Set(commandOptions[command]);
-  if (parsed.values.has("help") || own.includes("-h")) {
+  if (parsed.values.has("help") || rest.includes("-h")) {
     process.stdout.write(commandHelp(command, allowedOptions));
     return;
   }
@@ -73,7 +69,7 @@ async function main(): Promise<void> {
   else if (command === "repair") process.exitCode = await (await import("./installer.js")).install(installOptions("Repair"));
   else if (command === "verify") process.exitCode = await (await import("./installer.js")).install(installOptions("Verify"));
   else if (command === "uninstall") process.exitCode = await (await import("./installer.js")).install(installOptions("Uninstall"));
-  else if (command === "check-run") process.exitCode = (await import("./worktree-commands.js")).checkRun(parsed.values, trailing);
+  else if (command === "final-check") process.exitCode = (await import("./worktree-commands.js")).finalCheck(parsed.values);
   else if (command === "review-mark") process.exitCode = (await import("./worktree-commands.js")).reviewMark(parsed.values);
   else if (command === "pause") process.exitCode = (await import("./worktree-commands.js")).pause(parsed.values);
   else if (command === "project-doc") process.exitCode = (await import("./project-doc.js")).projectDoc(parsed.values);

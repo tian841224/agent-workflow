@@ -8,16 +8,17 @@ import { output } from "./core.js";
 // Names v8 removed. A v8 document that names one is pointing agents at something that no longer
 // exists; each entry says what replaced it so the finding is actionable without the git history.
 const RETIRED: { pattern: RegExp; replacement: string }[] = [
-  { pattern: /\btask-(?:init|write|report)\b/, replacement: "the development record in workflow/SKILL.md; the stop hook replaces the task gate" },
-  { pattern: /\bclose-task\b/, replacement: "stop-check condition A (check-run + review-mark)" },
+  { pattern: /\btask-(?:init|write|report)\b/, replacement: "the spec skill and the spec confirmed in the conversation; the stop hook replaces the task gate" },
+  { pattern: /\bclose-task\b/, replacement: "stop-check condition A (review-mark + final-check)" },
   { pattern: /\bapprove-intent\b/, replacement: "confirming the spec with the user before editing (spec skill)" },
-  { pattern: /\bevidence-run\b/, replacement: "agent-workflow check-run" },
+  { pattern: /\bevidence-run\b/, replacement: "agent-workflow final-check" },
+  { pattern: /\bcheck-run\b/, replacement: "agent-workflow final-check, which runs the project's declared or inferred final check once the review has passed" },
   { pattern: /\breview-record\b/, replacement: "agent-workflow review-mark --result pass|fail --summary" },
   { pattern: /\bpre-review\b/, replacement: "agent-workflow review-mark --prepare" },
   { pattern: /\breclassify\b/, replacement: "nothing: v8 has no task classification" },
-  { pattern: /\bproject-resolver\b/, replacement: "the records directory printed by session-start and review-mark --prepare" },
+  { pattern: /\bproject-resolver\b/, replacement: "the spec skill and the spec confirmed in the conversation" },
   { pattern: /\bmigrate-state\b/, replacement: "nothing: v8 does not migrate v7 task state" },
-  { pattern: /\bscratch-run\b/, replacement: "agent-workflow check-run, which runs each check in its own scratch" },
+  { pattern: /\bscratch-run\b/, replacement: "agent-workflow final-check, which runs each command in its own scratch" },
   { pattern: /\bpolicy-matrix\b|\bworkflow-policy\.json\b/, replacement: "nothing: v8 has no workflow policy" },
   { pattern: /\bskill-draft\b|\bmemory-review\b|\breview-cause\b/, replacement: "the learn skill and the platform's native memory" },
   { pattern: /agent-workflow\s+(?:knowledge|learn)\b/, replacement: "agent-workflow memory-context --query" },

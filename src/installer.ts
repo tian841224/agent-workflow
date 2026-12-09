@@ -359,7 +359,7 @@ async function selectSkills(value: Record<string, JsonObject>, options: InstallO
 const OWN_HOOK_MARKER = "[agent-workflow managed:";
 // Every hook action an install has ever written: the current ones are replaced in place and the
 // retired ones (session-cleanup, task-reminder, edit-reminder, ...) are removed on upgrade.
-const MANAGED_HOOK_ACTIONS = new Set(["session-start", "stop-check", "locale-context", "memory-context", "review-guard",
+const MANAGED_HOOK_ACTIONS = new Set(["session-start", "stop-check", "locale-context", "memory-context", "review-guard", "review-capture",
   "git-guard", "locale-lint", "locale-reminder", "session-cleanup", "session-baseline", "task-reminder", "edit-reminder", "skill-guard"]);
 // Codex runs a new or changed hook only after the user approves it again in its hook review.
 const CODEX_REVIEW_NOTICE = "Codex 的 agent-workflow hooks 已新增或變更：在 Codex 執行 /hooks 重新核准，否則這些 hooks（含結束檢查 stop-check）不會執行。";

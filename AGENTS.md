@@ -4,9 +4,9 @@
 
 ## 開發
 
-修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下通過的檢查與 review 紀錄，或執行暫停。純文件與唯讀分析直接處理。
+修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下 review 紀錄與通過的 `agent-workflow final-check`，或執行暫停。純文件與唯讀分析直接處理。
 
-**小修改**同時符合：只改既有檔案的局部邏輯，不新增檔案、模組、依賴或對外介面；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義。例：修正文案、調整常數、修一個條件判斷、補 log。反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查。小修改省去事前成本（正式規格、設計檢查、開發紀錄），review 照常；只有純非邏輯變更可以略過 review。
+**小修改**同時符合：只改既有檔案的局部邏輯，不新增檔案、模組、依賴或對外介面；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義。例：修正文案、調整常數、修一個條件判斷、補 log。反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查。小修改省去事前成本（正式規格、設計檢查），review 照常；只有純非邏輯變更可以略過 review。
 
 ## 硬護欄
 
@@ -34,17 +34,19 @@
 - 平行實作：兩件以上互不相依、各自要讀寫多個檔案的工作，同一次派出，寫入範圍不重疊。
 - 複審：需要不受主對話推論影響的獨立判斷，用 `code-reviewer`、`security-reviewer` 兩種唯讀 agent 類型派 subagent。
 
-brief 寫明目標、範圍與要回報的項目；唯讀派工與複審限定只讀取，平行實作限定 Git 只讀、保留他人修改，需要改到範圍外時先回報。subagent 直接完成指派，不再轉派。回報的結論先以實際檔案或指令核對再採用。
+brief 寫明目標、範圍與要回報的項目（複審的 brief 由 `review-mark --prepare` 產生，主 agent 不另寫）；唯讀派工與複審限定只讀取，平行實作限定 Git 只讀、保留他人修改，需要改到範圍外時先回報。subagent 直接完成指派，不再轉派。回報的結論先以實際檔案或指令核對再採用。
 
 ## Code review
 
-每個 finding 標示等級，派 reviewer 時把等級定義寫進 brief。核對成立後依等級處理：
+reviewer 的 brief 由 `review-mark --prepare` 產生（流程見 [review](.agents/skills/workflow/review.md)，等級定義見 [review-checklists](.agents/skills/workflow/review-checklists.md)），不手寫派工內容。每個 finding 標示等級；核對成立後依等級處理：
 
-| 等級 | 定義 | 處理 |
-|---|---|---|
-| P1 | 結果錯誤、資料損壞、安全漏洞、不符確認過的規格或具體例子 | 修正；要保留不修須經使用者同意 |
-| P2 | 特定邊界條件才出錯，或明顯的維護風險 | 預設修正；不修時寫明理由 |
-| P3 | 風格、命名、可讀性建議 | 這一輪有要修正的 P1／P2 時一併修正，否則不處理，也不影響通過 |
+| 等級 | 處理 |
+|---|---|
+| P1 | 修正；要保留不修須經使用者同意 |
+| P2 | 預設修正；不修時寫明理由 |
+| P3 | 這一輪有要修正的 P1／P2 時一併修正，否則不處理，也不影響通過 |
+
+記 `pass` 時，每條不修的 finding 都要用 `--decline` 寫明理由。
 
 ## Pointers
 

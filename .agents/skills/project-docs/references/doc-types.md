@@ -147,6 +147,6 @@ agent-workflow project-doc --action Index [--dry-run]                     # 把�
 |---|---|
 | 規格中確認過的具體例子 | flow 的 `## Business rules` |
 | 規格的取捨與非目標 | decision 的 `## Decision`／`## Alternatives`／`## Consequences` |
-| review 回報的 anchors（入口、呼叫端、共用狀態） | `## Entrypoints`／`## Trigger`／`## Flow`／`## Steps`／`## Shared state`，刪掉行號只留符號骨架 |
+| brief 的檢查項目與上一輪 findings（入口、呼叫端、共用狀態） | `## Entrypoints`／`## Trigger`／`## Flow`／`## Steps`／`## Shared state`，刪掉行號只留符號骨架 |
 | 本次踩到的假設與限制 | `## Invariants and gotchas`／`## Failure modes`，一句話 |
 | 追不完的節點 | `## Unverified` |
