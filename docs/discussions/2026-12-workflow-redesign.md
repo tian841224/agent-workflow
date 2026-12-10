@@ -793,6 +793,10 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 資安修正改走一般流程（取代「資安 review 改由 code reviewer 判斷」列中修正後直接記 security pass、code 通過延續的部分） | security 有 finding 時先記 `--result fail --role security`，修正後做一輪 code 的 delta review，通過後再做一輪 security 的 delta review（brief 帶上一輪 security fail 的 summary）。在 prepare 後改過的程式上記 security pass 一律拒絕；runtime 移除 `code_fingerprint` 延續路徑，資安修正因此有 reviewer 看過 |
 | 開發中的整合測試與 UI 驗證（補充「測試流程」列） | 開發中跑改到套件的單元測試；整合測試只跑本次新寫或能精準對應改動行為的那幾個（TDD 紅綠燈），其餘留到 review 後的 `final-check`。UI 行為獨立驗證：專案有 e2e 時具體例子寫成 e2e；沒有時主 agent 實際用瀏覽器操作，沒驗到的列驗證缺口，不自行加入 e2e 框架 |
 | 歷史文件不進入 Lookup | frontmatter 標記 `status: historical` 的文件（沒有卡片也算）不列進 `related_unindexed`，不會出現在 brief 與編輯時的提示；本文件、v8 開發計畫與 `docs/history.md` 都標記為歷史文件 |
+| brief 的檢查表連結改為完整路徑 | brief 沒有所在目錄，`review-mark --prepare` 把檢查表中的相對連結換成安裝位置的完整路徑，reviewer 才開得到 |
+| formatter 在送 review 前執行 | 會改寫檔案的 formatter 在開發階段、送 review 前執行；`final-check` 仍改寫檔案時，只動空白、換行、引號或 import 排序的改寫以 `--skip-reason` 記錄，改到邏輯時先做 delta review |
+| 小修改跳過動手前的文件評估 | 小修改不做 project-docs 的手動 Lookup 與動手前評估，由 reviewer 的架構檢查涵蓋；文件記錄的事實改變時仍更新文件 |
+| 入口與結束回報精簡 | 移除 `AGENTS.md`「開發任務開始前說明能否平行」；結束回報第 5 項「暫停原因」只在暫停時寫 |
 | commit-context 關鍵字：PR／MR 只認大寫、中文寬鬆比對（補充 git-commit 注入的列） | PR、MR 只認大寫，「Mr.」與英文小寫 pr 不再注入；「提交」「推送」維持任何位置都觸發，另加「推上去」與「推／提交…到遠端」算推送。理由：曾改成只認固定片語，四輪 review 在漏判（「幫我提交並推送」）與誤判（「提交修改後的表單」）之間來回，起因是用正規表示式判斷中文意圖；使用者選擇寬鬆比對（「A」），因為每個 session 每份檔案只注入一次，誤判的代價有上限，漏判則讓 agent 沒讀規範就寫 commit 訊息 |
 
 ---

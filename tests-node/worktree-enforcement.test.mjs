@@ -382,6 +382,8 @@ test("a final-check run that rewrote the code is not recorded; running it again 
   assert.equal(first.json.recorded, false);
   assert.match(first.json.errors[0], /執行期間程式被改寫/);
   assert.match(first.json.errors[0], /src\/app\.js/);
+  assert.match(first.json.errors[0], /--skip-reason/, "a formatter-only rewrite can be recorded as a skip");
+  assert.match(first.json.errors[0], /delta review/, "a rewrite that touches logic is reviewed");
   assert.match(box.stop().reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/, "the unstable run left no record");
   box.review("review of the rewritten code");
   const second = box.cli(["final-check", "--command", "node check.js"], { env: formatter });

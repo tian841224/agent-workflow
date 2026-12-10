@@ -130,6 +130,8 @@ test("a code brief holds the spec verbatim, the changed files with their copies,
   assert.match(brief.text, /diff_hint:/);
   assert.match(brief.text, /讀完.*diff.*上下游|讀完.*diff.*呼叫端/s, "the instruction to read the diff and follow callers");
   assert.match(brief.text, /code-reviewer 檢查表/);
+  assert.doesNotMatch(brief.text, /\]\(\.\.?\//, "a relative link has no base inside a brief");
+  assert.match(brief.text, /\[architecture\]\([^)]*\/\.agents\/skills\/architecture\/SKILL\.md\)/, "skill links point at the installed skill");
   assert.match(brief.text, /P1/);
   assert.match(brief.text, /P3/);
   assert.match(brief.text, /PASS/);

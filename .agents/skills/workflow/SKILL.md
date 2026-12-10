@@ -21,7 +21,7 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 3. **文件同步**：review 前依 [project-docs](../project-docs/SKILL.md) 更新涵蓋改動路徑的文件，reviewer 會核對。
 4. **Review**：依 [review.md](review.md)。
 5. **最後的檢查**：review 全部通過後依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check --command "<專案完整的檢查>"`；失敗時修正、對修正做 delta review 後重跑。
-6. **結束回報**：固定包含下列 5 項，沒有內容的項目寫「無」：
+6. **結束回報**：固定包含第 1～4 項，沒有內容的項目寫「無」；第 5 項只在暫停時寫：
    1. 改了什麼
    2. 跑了哪些檢查指令與結果
    3. review 結果；略過時寫明理由；不是由獨立 agent 執行時標明

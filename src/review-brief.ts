@@ -5,6 +5,7 @@
 // is the code reviewer's closing "資安邊界" line (security-boundary hook), which decides whether a security
 // review follows. Runs inside the hook bundle too, so it imports no scanning code.
 import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { ReviewRole } from "./worktree-state.js";
 import { displayText, reviewChecklistsPath } from "./worktree-state.js";
 
@@ -45,6 +46,11 @@ function section(source: string, title: string): string | undefined {
   return [`### ${title}`, ...(end < 0 ? rest : rest.slice(0, end))].join("\n").trim();
 }
 
+// A brief has no directory of its own, so a relative Markdown link in the checklist is resolved against the checklist file.
+function absoluteLinks(text: string, base: string): string {
+  return text.replace(/\]\((?![a-z][a-z0-9+.-]*:|\/|#)([^)\s]+)\)/gi, (_, target: string) => `](${resolve(base, target).replaceAll("\\", "/")})`);
+}
+
 // The role's checklist and the severity levels, or the reason they are missing. A missing or unreadable file
 // never stops --prepare; the brief says so and the reviewer works from the rest.
 export function readChecklist(role: ReviewRole): { checklist: string; missing?: string } {
@@ -54,7 +60,7 @@ export function readChecklist(role: ReviewRole): { checklist: string; missing?: 
     const source = readFileSync(path, "utf8");
     const parts = [section(source, `${role === "code" ? "code" : "security"}-reviewer 檢查表`), section(source, "P1～P3 定義")];
     if (parts.some((part) => part === undefined)) return { checklist: "", missing: `${path} 缺少「${role}-reviewer 檢查表」或「P1～P3 定義」段落` };
-    return { checklist: parts.join("\n\n") };
+    return { checklist: absoluteLinks(parts.join("\n\n"), dirname(path)) };
   } catch (error) {
     return { checklist: "", missing: `無法讀取 ${path}：${(error as Error).message}` };
   }
