@@ -17,7 +17,7 @@ covers:
 
 ## Responsibility
 
-平台 hook templates 把 runtime 接到三個平台：session 開始時建立或沿用工作樹基準（`session-start`），agent 結束時檢查是否可以結束（`stop-check`），以及在 agent 寫回覆前注入臺灣用詞清單（`locale-context`）與其他平台的原生記憶（`memory-context`）。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）擋下 reviewer subagent 的非唯讀呼叫，在 Claude 把主 agent 派 reviewer 的 prompt 換成系統產生的 brief，並在 Codex 主 agent 第一次編輯某目錄的程式檔案時放行並附上相關文件；`security-boundary`（Claude 的 `PostToolUse`）讀 code reviewer 回報最後一行的資安邊界判斷；`lookup-context`（Claude 的 `PostToolUse`）在 Claude 主 agent 第一次編輯某目錄的程式檔案時，於工具結果旁附上相關文件；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
+平台 hook templates 把 runtime 接到三個平台：session 開始時建立或沿用工作樹基準（`session-start`），agent 結束時檢查是否可以結束（`stop-check`），以及在 agent 寫回覆前注入臺灣用詞清單（`locale-context`）與其他平台的原生記憶（`memory-context`），訊息提到 commit、push、PR／MR 或改寫歷史時另注入 git-commit skill（`commit-context`，Claude 與 Codex）。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）擋下 reviewer subagent 的非唯讀呼叫，在 Claude 把主 agent 派 reviewer 的 prompt 換成系統產生的 brief，並在 Codex 主 agent 第一次編輯某目錄的程式檔案時放行並附上相關文件；`security-boundary`（Claude 的 `PostToolUse`）讀 code reviewer 回報最後一行的資安邊界判斷；`lookup-context`（Claude 的 `PostToolUse`）在 Claude 主 agent 第一次編輯某目錄的程式檔案時，於工具結果旁附上相關文件；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
 
 `review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。reviewer 的唯讀判斷只看 payload，不讀狀態檔、不取鎖、不跑 git；主 agent 其他工具呼叫維持這條快速路徑，只有「主 agent 派 reviewer」這一種呼叫（Claude）與 Codex 編輯程式檔案的提示會讀狀態：`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不對 reviewer 做限制。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
 
@@ -29,13 +29,15 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 | 平台 | 設定檔 | SessionStart | Stop | UserPromptSubmit | PreToolUse |
 |---|---|---|---|---|---|
-| Claude Code | `settings.json`（`adapters/claude/settings.hooks.json`） | `session-start` | `stop-check`（逾時 30 秒） | `locale-context`、`memory-context` | `review-guard`（matcher `*`）；`PostToolUse` 的 `security-boundary`（matcher `Agent\|Task`）與 `lookup-context`（matcher `Edit\|Write\|MultiEdit\|NotebookEdit`），逾時各 15 秒 |
-| Codex | `hooks.json`（`adapters/codex/hooks.json`） | `session-start` | `stop-check`（逾時 15 秒） | `locale-context`、`memory-context` | `review-guard`（matcher `Bash\|apply_patch\|mcp__.*\|spawn_agent`） |
+| Claude Code | `settings.json`（`adapters/claude/settings.hooks.json`） | `session-start` | `stop-check`（逾時 30 秒） | `locale-context`、`memory-context`、`commit-context` | `review-guard`（matcher `*`）；`PostToolUse` 的 `security-boundary`（matcher `Agent\|Task`）與 `lookup-context`（matcher `Edit\|Write\|MultiEdit\|NotebookEdit`），逾時各 15 秒 |
+| Codex | `hooks.json`（`adapters/codex/hooks.json`） | `session-start` | `stop-check`（逾時 15 秒） | `locale-context`、`memory-context`、`commit-context` | `review-guard`（matcher `Bash\|apply_patch\|mcp__.*\|spawn_agent`） |
 | Antigravity | `config/hooks.json`（`adapters/antigravity/hooks.json`） | `session-start`、`locale-context`、`memory-context` | `stop-check`（逾時 30 秒） | 沒有這個事件 | 不註冊 |
 
 `memory-context` 執行完整 CLI `agent-workflow.mjs`，其餘執行輕量的 `agent-workflow-hook.mjs`。payload 的 session id、工作目錄與 `invocationNum` 由 `src/core.ts` 的 `hookSessionId`／`hookCwd`／`hookInvocationNum` 解析。Antigravity 以 `injectSteps` 的 `systemMessage` 注入，`invocationNum` 不是 0 時不重複注入。
 
 `locale-context` 讀取安裝時由 localization-tw 的 `vocabulary.md` 產生的 `runtime/localization-tw-policy.json`，每次提交訊息都注入用詞清單；核心語言規則常駐 `AGENTS.md`，不由 hook 注入。
+
+`commit-context` 依使用者訊息的關鍵字，從安裝後的 `~/.agents/skills/git-commit/` 讀取檔案全文注入：提到 commit 或提交注入 `SKILL.md`；提到 push、PR、MR、pull request、merge request 或推送，另加 `pull-request.md`；提到 rebase、squash、reword、整理 commit 或改寫歷史，另加 `rewrite-history.md`。英文關鍵字不分大小寫、只比對完整單字。commit 與 PR 都要使用者在訊息中授權，所以以訊息作為觸發點；授權給在較早的訊息、之後的回合才執行時不會注入，仍靠 `AGENTS.md` 的指向。沒有安裝 git-commit 時不輸出。Antigravity 沒有每則訊息的 hook，不註冊。
 
 ## Flow
 

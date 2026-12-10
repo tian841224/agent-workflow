@@ -14,9 +14,10 @@ test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, User
     assert.deepEqual(commands(hooks.SessionStart).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["session-start"], platform);
     assert.deepEqual(commands(hooks.Stop).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["stop-check"], platform);
     const prompt = commands(hooks.UserPromptSubmit);
-    assert.equal(prompt.length, 2, platform);
+    assert.equal(prompt.length, 3, platform);
     assert.match(prompt[0], new RegExp(`agent-workflow-hook\\.mjs" locale-context --platform ${platform} `));
     assert.match(prompt[1], new RegExp(`agent-workflow\\.mjs" memory-context --platform ${platform} --event UserPromptSubmit$`));
+    assert.match(prompt[2], new RegExp(`agent-workflow-hook\\.mjs" commit-context --platform ${platform} --state-root `));
   }
 });
 

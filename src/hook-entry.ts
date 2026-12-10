@@ -3,14 +3,16 @@
 // session-start keeps or creates the worktree baseline; stop-check is the single enforcement point for
 // finishing; review-guard denies tool calls made by the two reviewer subagents and hands them their brief;
 // security-boundary reads the code reviewer's closing security-boundary line from its reply; lookup-context
-// attaches the related documents to the first edit of a code directory (Claude; Codex gets the same note from review-guard).
+// attaches the related documents to the first edit of a code directory (Claude; Codex gets the same note from review-guard);
+// commit-context puts the git-commit skill in front of a prompt that asks for a commit, push, PR or history rewrite.
+import { runCommitContext } from "./commit-context.js";
 import { option, parseArgs, stateRoot, stdinJson } from "./core.js";
 import { runLocaleContext } from "./locale-hooks.js";
 import { runLookupContext, runReviewGuard, runSecurityBoundary } from "./review-guard.js";
 import { runSessionStart, runStopCheck } from "./worktree-hooks.js";
 
 const [command, ...rest] = process.argv.slice(2);
-const HOOK_COMMANDS = new Set(["session-start", "stop-check", "locale-context", "review-guard", "security-boundary", "lookup-context"]);
+const HOOK_COMMANDS = new Set(["session-start", "stop-check", "locale-context", "review-guard", "security-boundary", "lookup-context", "commit-context"]);
 if (!HOOK_COMMANDS.has(command)) {
   process.stderr.write(`Unknown command: ${command}\n`);
   process.exitCode = 2;
@@ -31,6 +33,7 @@ if (!HOOK_COMMANDS.has(command)) {
     else if (command === "security-boundary") runSecurityBoundary(payload, platform, root);
     else if (command === "lookup-context") runLookupContext(payload, platform, root);
     else if (command === "locale-context") runLocaleContext(payload, root, platform);
+    else if (command === "commit-context") runCommitContext(payload, platform);
     else if (command === "session-start") runSessionStart(payload, root, platform);
     else runStopCheck(payload, root, platform);
   }

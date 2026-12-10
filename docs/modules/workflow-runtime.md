@@ -41,7 +41,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 | Bundle | 指令 | 用途 |
 |---|---|---|
-| `agent-workflow-hook.mjs` | `session-start`、`stop-check`、`locale-context`、`review-guard`、`security-boundary`、`lookup-context` | 平台 hook；只接受 `--platform` 與 `--state-root`，payload 從 stdin 讀取，讀不到時當成空物件 |
+| `agent-workflow-hook.mjs` | `session-start`、`stop-check`、`locale-context`、`review-guard`、`security-boundary`、`lookup-context`、`commit-context` | 平台 hook；只接受 `--platform` 與 `--state-root`，payload 從 stdin 讀取，讀不到時當成空物件 |
 | `agent-workflow.mjs` | `final-check` | 只在 review 條件已成立時執行：指令由 agent 以 `--command "<指令>"` 給出（可重複），透過 scratch supervisor 與平台 shell 從 repo 根目錄依序執行指令，任一失敗即停止，並以程式碼指紋記錄結果 |
 | | `review-mark` | `--prepare [--role code\|security] [--spec <檔案或文字>]` 輸出 `round`、`scope`、`base_commit` 與該角色的 brief，並記下當時的完整指紋；`--role security` 只在目前的程式與文件已有 code 的 `pass` 時接受；`--result pass\|fail --summary "<…>" [--role code\|security] [--security-boundary yes\|no]` 記錄一輪 review（`--role` 預設 `code`；code 的 `pass` 要有資安邊界判斷：hook 讀到的，或 `--security-boundary`），只在目前的完整指紋與最近一次 `--prepare` 相同時接受（security 的 `pass` 例外，見 Invariants）；`--skip-reason` 記錄純非邏輯變更的略過理由。參數錯誤的訊息最後一行附正確用法範例 |
 | | `pause` | `--reason` 記錄一次性暫停 |

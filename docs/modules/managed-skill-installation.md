@@ -37,7 +37,7 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 
 - `skills.<name>.platforms` 是可選的非空平台清單，值為 `Claude`、`Codex`、`Antigravity`；省略時適用所有平台。無效清單使安裝失敗，避免錯誤設定被當成全平台安裝。
 - 選取的技能保存於 canonical `~/.agents/skills`；建立平台連結時套用清單，不連結整個 skills 根目錄。
-- 目前 catalog 的技能都未設定 `platforms`，適用 Claude Code、Codex 與 Antigravity 全平台；除了 `git-commit` 以外都是必裝。
+- 目前 catalog 的技能都未設定 `platforms`，適用 Claude Code、Codex 與 Antigravity 全平台，全部都是必裝（`git-commit` 也是，`commit-context` hook 會讀它）。
 - Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；另補一條只涵蓋 review 內容副本目錄的 `permissions.allow` Read 規則，讓 Claude reviewer 讀得到副本；細節見 [platform hooks](platform-hooks.md)。
 - `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能，以及 v8 整併或刪除的 8 個技能（併入 `spec`、`architecture`、`testing`、`diagnosing-bugs` 或 `workflow`）；完整名單以 manifest 為準。
 - Repair／Install 只處理選取平台：舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除；舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。canonical 實體保留供回復。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報；dry-run 只回報 `planned`，未選取平台維持原狀。

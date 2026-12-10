@@ -1051,13 +1051,22 @@ test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own
   assert.match(JSON.stringify(repaired["user-own-hook"]), /user's own stop hook/);
 });
 
+test("every skill of the catalog, git-commit included, is required", () => {
+  const skills = JSON.parse(readFileSync("adapters/managed-manifest.json", "utf8")).skills;
+  assert.deepEqual(Object.entries(skills).filter(([, meta]) => meta.required !== true).map(([name]) => name), []);
+  assert.equal(skills["git-commit"].required, true);
+});
+
 test("a fresh non-interactive install with no --skills selects only required skills; --skills all selects every skill", () => {
   const root = fixtureTemp("agent-workflow-install-defaults-");
+  const source = join(root, "source");
+  packageCopy(source, ["git-commit"]);
   const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
-  const run = (args) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", ...args], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
-  const required = Object.entries(JSON.parse(readFileSync("adapters/managed-manifest.json", "utf8")).skills).filter(([, meta]) => meta.required === true).map(([name]) => name).sort();
-  const catalog = Object.keys(JSON.parse(readFileSync("adapters/managed-manifest.json", "utf8")).skills).sort();
-  assert.ok(catalog.length > required.length, "the manifest needs at least one optional skill for this test to mean anything");
+  const run = (args) => spawnSync(process.execPath, [join(source, "dist", "agent-workflow.mjs"), ...args], { cwd: source, encoding: "utf8", env: isolatedHome(root) });
+  const manifest = JSON.parse(readFileSync(join(source, "adapters", "managed-manifest.json"), "utf8")).skills;
+  const required = Object.entries(manifest).filter(([, meta]) => meta.required === true).map(([name]) => name).sort();
+  const catalog = Object.keys(manifest).sort();
+  assert.ok(catalog.length > required.length, "the copy needs at least one optional skill for this test to mean anything");
 
   const defaultInstall = run(["install", "--non-interactive", "--state-root", join(root, "state-default"), ...targets]);
   assert.equal(defaultInstall.status, 0, defaultInstall.stderr);
@@ -1135,13 +1144,23 @@ test("doc-coauthoring is retired from the catalog", () => {
 
 // A sandbox copy of the repository is the install source, so a test can delete a skill file from
 // the source after the first install without touching the real tree.
-function staleCanonicalFixture(label, { skillName = "workflow", relativePath = ["references", "stale.md"], target = "All", installArgs = [] } = {}) {
-  const root = fixtureTemp(`agent-workflow-stale-canonical-${label}-`);
-  const source = join(root, "source");
+// A copy of the package whose manifest marks the named skills optional: every skill of the real catalog is required,
+// so the optional-skill paths of the installer are exercised on a copy.
+function packageCopy(source, optionalSkills = []) {
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));
   for (const folder of ["adapters", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
   copyFileSync("AGENTS.md", join(source, "AGENTS.md"));
+  const manifestPath = join(source, "adapters", "managed-manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  for (const name of optionalSkills) manifest.skills[name].required = false;
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+}
+
+function staleCanonicalFixture(label, { skillName = "workflow", relativePath = ["references", "stale.md"], target = "All", installArgs = [], optionalSkills = [] } = {}) {
+  const root = fixtureTemp(`agent-workflow-stale-canonical-${label}-`);
+  const source = join(root, "source");
+  packageCopy(source, optionalSkills);
   const sourceStale = join(source, ".agents", "skills", skillName, ...relativePath);
   mkdirSync(join(sourceStale, ".."), { recursive: true });
   writeFileSync(sourceStale, "reference removed from the source later\n");
@@ -1189,7 +1208,7 @@ test("removing a source-deleted canonical file stops at the first directory that
 });
 
 test("a canonical skill that is not rewritten in this run keeps its source-deleted file and record", () => {
-  const { run, stale, recorded, removeFromSource } = staleCanonicalFixture("not-rewritten", { skillName: "git-commit", target: "Claude", installArgs: ["--skills", "all"] });
+  const { run, stale, recorded, removeFromSource } = staleCanonicalFixture("not-rewritten", { skillName: "git-commit", target: "Claude", installArgs: ["--skills", "all"], optionalSkills: ["git-commit"] });
   removeFromSource();
   const installed = run("install", ["--skills", "workflow"], "Codex");
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);

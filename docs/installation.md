@@ -45,7 +45,7 @@
 | Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` |
 | Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` |
 
-三個平台都註冊 `session-start`、`stop-check`、`locale-context` 與 `memory-context`，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
+三個平台都註冊 `session-start`、`stop-check`、`locale-context` 與 `memory-context`，Claude Code 與 Codex 另註冊 `commit-context` 等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
 
 安裝器不產生原生 agent 定義，派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，角色、模型與 effort 交由各平台原生能力決定。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 

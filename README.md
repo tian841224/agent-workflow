@@ -60,7 +60,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 
 ```mermaid
 flowchart TD
-    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context"]
+    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context、commit-context"]
     H --> R["共用 Node.js runtime / CLI"]
     S["AGENTS.md 與 Skills：依情境提供工作指引"] --> P
     R --> W["工作樹狀態：基準、最後檢查、review、暫停紀錄"]
