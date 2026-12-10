@@ -88,6 +88,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 | `<state-root>/scratch/<UUID>` 與 `<UUID>.json` | `final-check` 每個指令的 TEMP 目錄與擁有者紀錄 | `src/scratch.ts` |
 | `os.tmpdir()` 的 `agent-workflow-memory-<hash>.json` | 這個 session 已注入過的記憶 | `memory-context`；壓縮時由 `session-start` 刪除 |
 | `os.tmpdir()` 的 `agent-workflow-locale-<hash>` | 這個 session 已注入過用詞清單 | `locale-context`；壓縮時由 `session-start` 刪除 |
+| `os.tmpdir()` 的 `agent-workflow-commit-<hash>.json` | 這個 session 已注入過的 git-commit 檔案 | `commit-context`；壓縮時由 `session-start` 刪除 |
 
 ## Invariants and gotchas
 

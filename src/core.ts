@@ -89,6 +89,11 @@ export function localeMarkerPath(sessionId: string): string {
   return join(tmpdir(), `agent-workflow-locale-${sha256(sessionId).slice(0, 16)}`);
 }
 
+// Per-session record of the git-commit files commit-context already injected; session-start removes it on compaction too.
+export function commitMarkerPath(sessionId: string): string {
+  return join(tmpdir(), `agent-workflow-commit-${sha256(sessionId).slice(0, 16)}.json`);
+}
+
 export function output(value: Json): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
