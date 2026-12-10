@@ -3,7 +3,7 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
-import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -129,6 +129,13 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         return release();
       }
       if (pause) { state.stop_blocks = null; return release(`已依暫停紀錄放行（只對這一次結束有效）：${displayText(pause.reason)}`); }
+      // A reviewer still working is not a skipped review: ending the turn to wait for it is let through without counting,
+      // since a held stop cannot make the reviewer finish sooner.
+      const waiting = reviewsInProgress(state, evaluation);
+      if (waiting.length) {
+        state.stop_blocks = null;
+        return release(`agent-workflow stop-check：${waiting.join("、")} review 進行中（${state.prepared!.at} prepare），結果記錄前任務未完成。reviewer 回報後記錄結果，review 全部通過後執行 final-check 再做結束回報；不要宣告完成。`);
+      }
       const signature = blockSignature(payload, evaluation);
       const previous = state.stop_blocks;
       const count = previous && previous.signature === signature && payload.stop_hook_active !== false ? previous.count + 1 : 1;

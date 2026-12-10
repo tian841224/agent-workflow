@@ -1383,6 +1383,62 @@ test("a pause lets exactly the next stop through and is then spent", (t) => {
   assert.notEqual(box.cli(["pause"]).status, 0, "a pause needs a reason");
 });
 
+test("a review prepared at the current change and not yet recorded lets the stop through as in progress, on every stop until a result is recorded", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.prepare().status, 0);
+  for (let stop = 1; stop <= 10; stop += 1) {
+    const released = box.stop({ stop_hook_active: stop > 1 });
+    assert.equal(blocked(released), false, `stop ${stop} waits for the reviewer instead of being held`);
+    assert.match(released.systemMessage, /code review 進行中/);
+    assert.match(released.systemMessage, /不要宣告完成/);
+  }
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"]).status, 0);
+  const held = box.stop();
+  assert.equal(held.decision, "block", "with the review recorded, only the final check is missing, which is not in progress");
+  assert.match(held.reason, /同一輪第 1 次擋下/);
+});
+
+test("a prepared review no longer counts as in progress once the code or a document changed, or a result was recorded", (t) => {
+  for (const after of [
+    (box) => box.write("src/app.js", "export const value = 3;\n"),
+    (box) => box.write("docs/modules/app.md", `${MODULE_DOC}\nmore\n`),
+    (box) => assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 要修"]).status, 0)
+  ]) {
+    const box = sandbox(t);
+    box.start();
+    box.write("src/app.js", "export const value = 2;\n");
+    assert.equal(box.prepare().status, 0);
+    after(box);
+    const held = box.stop();
+    assert.equal(held.decision, "block");
+    assert.doesNotMatch(held.reason, /進行中/);
+  }
+});
+
+test("a security review prepared after the code review passed lets the stop through as in progress", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.stop().decision, "block", "the security review is missing and not prepared");
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  const released = box.stop();
+  assert.equal(blocked(released), false);
+  assert.match(released.systemMessage, /security review 進行中/);
+});
+
+test("Antigravity releases a stop while the review is in progress and shows the message at the next session start", (t) => {
+  const box = sandbox(t);
+  box.start({}, "Antigravity");
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.prepare().status, 0);
+  assert.deepEqual(box.stop({ terminationReason: "NO_TOOL_CALL" }, "Antigravity"), { decision: "stop" });
+  const start = box.hook("session-start", { conversationId: "c2", workspacePaths: [box.repo] }, "Antigravity").injectSteps[0]?.systemMessage.systemMessage ?? "";
+  assert.match(start, /code review 進行中/);
+});
+
 test("passing condition A advances the baseline so later rounds in the same session start clean", (t) => {
   const box = sandbox(t);
   box.start();
@@ -1483,7 +1539,8 @@ test("an edit after a commit in the same turn is reviewed against the new HEAD",
   const files = box.filesOf(prepared);
   assert.deepEqual(files.map((file) => [file.path, file.status]), [["src/app.js", "modified"]]);
   assert.equal(readFileSync(files[0].base, "utf8"), "export const value = 2;\n", "the comparison point is the committed version");
-  assert.equal(box.stop().decision, "block");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"]).status, 0);
+  assert.equal(box.stop().decision, "block", "the final check before the commit does not cover the new edit");
 });
 
 test("a file the user had modified before the session and did not touch again stays part of the baseline across a commit", (t) => {
@@ -1544,6 +1601,7 @@ test("the second review round lists only what changed since the first review", (
   const files = box.filesOf(second);
   assert.deepEqual(files.map((file) => file.path), ["src/a.js"]);
   assert.equal(readFileSync(files[0].since, "utf8"), "export const a = 1;\n", "since points at the reviewed content");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"]).status, 0);
   assert.equal(box.stop().decision, "block", "the final-check at the earlier code no longer matches");
 });
 

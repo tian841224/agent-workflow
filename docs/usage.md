@@ -43,7 +43,9 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 - **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
 - **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。暫停只對下一次結束有效，理由會寫在結束回報裡。
 
-都不符合時，hook 擋下 agent 並列出缺少的項目與補救指令，agent 會接著補完。同一組缺少項目連續擋下 8 次後放行一次，結束回報會說明還缺什麼。
+缺少的 review 都已經 `review-mark --prepare`、還沒記錄結果時，hook 判為 review 進行中而放行，讓 agent 結束回合等 reviewer 回報；這不算完成。
+
+其他都不符合的情況，hook 擋下 agent 並列出缺少的項目與補救指令，agent 會接著補完。同一組缺少項目連續擋下 8 次後放行一次，結束回報會說明還缺什麼。
 
 基準在 session 開始時建立；前一個 session 留下未完成的變更時沿用舊基準，所以中斷或暫停的工作不會被當成新的起點。使用者 commit、切換分支或 pull 後，以新的 HEAD 重建基準，不要求替這些 commit 補檢查；工作樹裡還沒 review 的修改繼續追蹤，已被 commit 的才不再追蹤，下一次結束時提示一次。
 

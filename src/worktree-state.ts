@@ -422,6 +422,18 @@ export function evaluate(root: string, repo: string, state: WorktreeState): Eval
 }
 
 function freshState(root: string, repo: string, origin: string): WorktreeState {
+// The review roles the stop is waiting on: every role still missing was prepared at the current change and has no result
+// since. The only other item that can be missing is the final check, which needs those results first. Read from the CLI
+// records alone, so it holds on every platform; it cannot tell whether a reviewer was actually dispatched, which leaves the
+// agent no more than the pause it can always take. Empty when the stop is not waiting on a review.
+export function reviewsInProgress(state: WorktreeState, evaluation: Evaluation): ReviewRole[] {
+  const prepared = state.prepared;
+  const roles = evaluation.missingReviewRoles;
+  if (!roles.length || !prepared || prepared.baseline_rebuilt || prepared.fingerprint !== evaluation.reviewFingerprint) return [];
+  const answered = (role: ReviewRole): boolean => state.reviews.some((record) => record.kind === "review" && (record.role ?? "code") === role && record.fingerprint === prepared.fingerprint && record.at >= prepared.at);
+  return roles.every((role) => prepared.roles?.[role] && !answered(role)) ? roles : [];
+}
+
   return { version: 1, worktree: repo, baseline: { ...snapshot(root, repo), created_at: now(), origin }, reviews: [], pause: null, prepared: null, notices: [], stop_blocks: null, updated_at: now() };
 }
 

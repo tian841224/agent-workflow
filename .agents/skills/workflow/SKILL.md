@@ -10,6 +10,8 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 - **開發完畢**：有結果為 `pass` 的 review 紀錄（code reviewer 判斷涉及資安邊界時，另有 `--role security` 的 `pass`），或（僅限純非邏輯變更）略過理由；review 通過後，以目前的程式執行的 `agent-workflow final-check` 通過。
 - **暫停**：已執行 `agent-workflow pause --reason "<理由>"`。
 
+兩者都不符合、但缺少的 review 都已經在目前的程式與文件上 `--prepare`、還沒記錄結果時，hook 判為 review 進行中而放行這次結束：等 reviewer 回報時可以結束回合，但不宣告完成。
+
 「程式」指純文件（`.md`、`.mdx`、`.txt`、`.rst`、`.adoc`）、版控與編輯器設定檔、靜態圖片以外的所有檔案；`AGENTS.md` 開頭列的 agent 指令文件，以及 `CMakeLists.txt`、`requirements*.txt` 這類依賴與建置檔也算。被擋下時，輸出會列出缺少的項目與補救指令。同一組缺少項目連續擋下 8 次後 hook 放行這一次，結束回報要告知使用者哪些未完成。
 
 ## 流程
