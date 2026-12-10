@@ -41,8 +41,8 @@ export function runLocaleContext(payload: JsonObject, root: string, platform = "
   // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
   if (antigravity && invocationNum !== undefined && invocationNum !== 0) { output({ injectSteps: [] }); return; }
   if (!policy || !policy.terms.length) { if (antigravity) output({ injectSteps: [] }); return; }
-  // session-start clears the marker on SessionStart with source "compact". Claude sends it; whether
-  // Codex does is unverified, so a Codex session may not get the list back after compaction.
+  // session-start clears the marker on SessionStart with source "compact", which Claude and Codex both send after a
+  // compaction (Codex queues it in codex-rs/core/src/session/mod.rs, checked at openai/codex 3ce49ef).
   if (!antigravity && !firstInjectionOfSession(hookSessionId(payload))) return;
   const context = localeContext(policy);
   if (antigravity) output({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
