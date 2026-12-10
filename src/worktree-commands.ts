@@ -7,7 +7,7 @@ import { BriefContext, RoleRun, ScopeFile, buildRoleRun, readChecklist } from ".
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, reviewsOf, riskChecklistPath, withWorktreeState, worktreeRoot
+  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, riskChecklistPath, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -231,27 +231,13 @@ export function reviewMark(values: Options): number {
     const reviewed = [...evaluation.code, ...evaluation.docs];
     const warnings: string[] = [];
     let boundary: SecurityAnswer | undefined;
-    let codeFingerprint: string | undefined;
     if (resultMode) {
       const prepared = state.prepared;
       if (!prepared) return { refused: "review-mark --result: run review-mark --prepare first; the result is recorded against the scope --prepare listed" };
       if (prepared.baseline_rebuilt) return { refused: "review-mark --result: the baseline was rebuilt after the last review-mark --prepare (HEAD moved, a new session started on passed changes, or the last round passed), so that scope no longer applies; run review-mark --prepare again and review the new scope before recording a result" };
       const run = prepared.roles?.[role];
-      // A security pass may follow the fix of its own findings, so it is the one record that can be made after the code moved
-      // on from what --prepare listed; the code review that passed at that earlier point carries over to it. Only a security
-      // fail recorded on that prepared code (the reviewer did have findings) opens this: without one, the code is unreviewed.
-      // It opens once: a later security pass carrying the same prepared code would let edits after the fix through unreviewed.
-      if (role === "security" && result === "pass") {
-        if (!run) return { refused: "review-mark --result pass --role security: 沒有 security 的 brief；先執行 review-mark --prepare --role security，派 security-reviewer" };
-        if (!codeReviewPassed(state, prepared.fingerprint)) return { refused: "review-mark --result pass --role security: 這份 security prepare 對應的 code review 沒有通過紀錄；先完成 code review" };
-        if (prepared.fingerprint !== evaluation.reviewFingerprint) {
-          const securityRecords = reviewsOf(state, "security");
-          const foundFindings = securityRecords.some((record) => record.fingerprint === prepared.fingerprint && record.result === "fail");
-          const alreadyCarried = securityRecords.some((record) => record.result === "pass" && record.code_fingerprint === prepared.fingerprint);
-          if (!foundFindings || alreadyCarried) return { refused: `review-mark --result pass --role security: code or documents changed after the last review-mark --prepare, and no security finding was recorded for what the reviewer saw. security reviewer 有 finding 時，先在修正前用 --result fail --role security --summary "<findings>" 記錄；沒有 finding 但程式又改過，重新 --prepare --role security 並重審` };
-          codeFingerprint = prepared.fingerprint;
-        }
-      } else if (prepared.fingerprint !== evaluation.reviewFingerprint) return { refused: "review-mark --result: code or documents changed after the last review-mark --prepare, so the reviewer did not see them; run review-mark --prepare again and review the new scope before recording a result" };
+      if (role === "security" && result === "pass" && !run) return { refused: "review-mark --result pass --role security: 沒有 security 的 brief；先執行 review-mark --prepare --role security，派 security-reviewer" };
+      if (prepared.fingerprint !== evaluation.reviewFingerprint) return { refused: "review-mark --result: code or documents changed after the last review-mark --prepare, so the reviewer did not see them; run review-mark --prepare again and review the new scope before recording a result" };
       if (role === "code") {
         // What the hook read from the reviewer's reply wins over what the main agent says, since the flag is only as honest as its giver.
         const read = run?.security_boundary?.answer;
@@ -261,7 +247,7 @@ export function reviewMark(values: Options): number {
       }
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
-      state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), ...(codeFingerprint ? { code_fingerprint: codeFingerprint } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
+      state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
     } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, check_fingerprint: evaluation.checkFingerprint, at: now() });
     const next = boundary === "yes" && result === "pass" ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;
     return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, ...(boundary ? { security_boundary: boundary } : {}), ...(next ? { next } : {}) };

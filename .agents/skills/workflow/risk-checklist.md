@@ -72,7 +72,7 @@ reviewer 主動推翻：consumer 的相容性。
 
 ## 資安
 
-碰到這些邊界時，review 階段平行派 `security-reviewer`（見 [review.md](review.md)）。
+是否需要 security review 由 code reviewer 判斷，派工時機見 [review.md](review.md) 的「資安 review」。
 
 - 認證與授權邊界、權限繞過
 - 輸入信任邊界與驗證（API、CLI、Webhook）

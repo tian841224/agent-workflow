@@ -784,6 +784,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | 刪減文件比對與格式檢查（取代 `doc_lookup` 的 `removed_mentions` 與結束時的文件格式不退步檢查） | 移除 `removed_mentions`、結束時對改過文件的格式不退步檢查（`documentIssues`）、索引過期與 legacy 提醒，以及專案原有格式的基準判斷；`related_unindexed` 只留前 5 筆；`project-doc --action Check`、`Index` 保留給手動使用。code reviewer 檢查表「文件」一列改成：被改的行為，用關鍵字搜尋 `docs/` 有沒有其他敘述需要同步。理由（使用者決定刪減）：這組比對與基準判斷要處理專案原有格式、重複的 singleton、基準讀不到、HEAD 移動等情況，維護成本高，而文件是否同步，reviewer 用關鍵字搜尋 `docs/` 就能核對 |
 | 等級定義補兩條下限 | `review-checklists.md` 的 P1～P3 定義加上：確認過的具體例子沒有測試，或測試驗不到該行為 → 至少 P2；文件敘述與實作不符 → 至少 P2。理由：bench8 的 review 提出的兩條 P3 正是這兩類：「撤銷測試裡沒有已讀通知，已讀刪除的斷言驗不到刪除行為」（測試驗不到該行為）與「設計文件沒補寫四個通知寫入端點撤銷後的結果」（文件與實作不符），主 agent 因為是 P3 而沒有處理；前者讓規格裡的例子沒有保證，後者讓下一個讀文件的人被誤導，都不該只是風格建議 |
 | `review-mark` 精簡 | 只剩 `--prepare [--role code\|security] [--spec <檔案或文字>]`、`--result pass\|fail --summary "<…>" [--role] [--security-boundary yes\|no]`、`--skip-reason`。`--spec` 不是存在的檔案路徑時當作文字；`--prepare` 的輸出只有 `round`、`scope`、`base_commit`、各角色 brief 與必要時的 `final_check_note`；參數錯誤時訊息附一行正確用法範例。理由：選項與輸出欄位隨涵蓋率機制移除而減少，剩下的三種用法很短；bench8 的 reviewer 回報被退回後要靠 `--report` 交回，這條路徑隨機制移除；參數錯誤時附上範例，不必再回頭讀文件 |
+| 資安修正改走一般流程（取代「資安 review 改由 code reviewer 判斷」列中修正後直接記 security pass、code 通過延續的部分） | security 有 finding 時先記 `--result fail --role security`，修正後做一輪 code 的 delta review，通過後再做一輪 security 的 delta review（brief 帶上一輪 security fail 的 summary）。在 prepare 後改過的程式上記 security pass 一律拒絕；runtime 移除 `code_fingerprint` 延續路徑，資安修正因此有 reviewer 看過 |
 
 ---
 

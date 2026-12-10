@@ -23,11 +23,10 @@ export type SecurityAnswer = "yes" | "no";
 export type ReviewRecord =
   // security_boundary: the code reviewer's judgement of whether the change hits one of the touch points review-checklists.md
   // lists (authorization, secrets or personal data, money, unguarded external input, a loosened check); "yes" makes a
-  // security review necessary once the code review has passed. code_fingerprint: a security pass recorded after the fix
-  // of its own findings, where the code review passed one fingerprint earlier.
+  // security review necessary once the code review has passed.
   // check_fingerprint: the code alone (no documents) when the record was made, so a later change that touched only
   // documents can be matched to it; records from before this field never match.
-  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; code_fingerprint?: string; check_fingerprint?: string; at: string }
+  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; check_fingerprint?: string; at: string }
   | { kind: "skip"; reason: string; fingerprint: string; check_fingerprint?: string; at: string };
 export type ReviewEntry = Extract<ReviewRecord, { kind: "review" }>;
 export type WorktreeState = {
@@ -269,13 +268,9 @@ export type Evaluation = {
 const isReview = (record: ReviewRecord): record is ReviewEntry => record.kind === "review";
 export const reviewsOf = (state: WorktreeState, role: ReviewRole): ReviewEntry[] => state.reviews.filter(isReview).filter((record) => (record.role ?? "code") === role);
 
-// The code role has passed for a fingerprint: its own pass record, or a security pass that was recorded after the fix of its
-// findings and carries the fingerprint the code review passed at.
+// The code role has passed for a fingerprint: its last record there is a pass.
 export function codeReviewPassed(state: WorktreeState, fingerprint: string): boolean {
-  const code = reviewsOf(state, "code").filter((record) => record.fingerprint === fingerprint).at(-1);
-  if (code?.result === "pass") return true;
-  const security = reviewsOf(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1);
-  return security?.result === "pass" && !!security.code_fingerprint && reviewsOf(state, "code").some((record) => record.fingerprint === security.code_fingerprint && record.result === "pass");
+  return reviewsOf(state, "code").filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "pass";
 }
 
 const securityPassedAt = (state: WorktreeState, fingerprint: string): boolean =>
@@ -410,7 +405,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
           detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
           remedy: !codeReviewPassed(state, reviewFingerprint)
             ? `目前的變更只有 --skip-reason、沒有 code review 的 pass 紀錄，而 security 的 prepare 要在 code review 通過後才能執行：先做 code review（${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)}，派 code-reviewer 後記錄 --result pass），再執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`
-            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 把 brief 原封不動交給 reviewer）；有 finding 時修正，沒有 finding 時執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<沒有 finding>\"")}；有 finding 時先用 ${remedyCommand(root, "review-mark", "--result fail --role security --summary \"<findings>\"")} 記錄，修正後再 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<修了什麼>\"")}（security 修正不再做第二階段 review；修正後不必重新 prepare）`
+            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 把 brief 原封不動交給 reviewer）；沒有 finding 時執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<沒有 finding>\"")}；有 finding 時先用 ${remedyCommand(root, "review-mark", "--result fail --role security --summary \"<findings>\"")} 記錄，修正後照一般流程重新 review（code 與 security 各一輪 delta）`
         });
       }
     }

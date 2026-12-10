@@ -1138,7 +1138,7 @@ test("a code review that judges the change to touch the security boundary requir
   assert.equal(held.decision, "block");
   assert.match(held.reason, /--role security/);
   assert.match(held.reason, /code reviewer 判斷這次改動涉及資安邊界/);
-  assert.match(held.reason, /不再做第二階段 review/);
+  assert.match(held.reason, /修正後照一般流程重新 review/);
   const refused = box.pass();
   assert.notEqual(refused.status, 0, "the final check waits for the security review too");
   assert.match(refused.json.errors[0], /缺少：security/);
@@ -1166,19 +1166,30 @@ test("a path that looks like a security boundary asks for nothing when the code 
   assert.equal(blocked(box.stop()), false);
 });
 
-test("a security finding is fixed and recorded with --result pass on the fixed code, without a second review, and the code review's pass carries over", (t) => {
+test("a security finding is fixed through the ordinary flow: a delta code review, then a delta security review of the fix", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   assert.equal(box.review("code ok", "pass", "yes").status, 0);
   assert.equal(box.prepare(["--role", "security"]).status, 0);
   assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1 value 沒有驗證"]).status, 0, "the reviewer's findings are recorded first");
-  box.write("src/app.js", "export const value = 2; // the fix for the security finding\n");
-  const unrecorded = box.stop();
-  assert.equal(unrecorded.decision, "block", "the fix is not recorded yet");
-  const recorded = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "修了 value 的驗證"]);
-  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
-  assert.equal(box.cli(["final-check", "--command", "node check.js"]).status, 0, "no new code review is asked for the fix");
+  box.write("src/app.js", "export const value = 3; // the fix for the security finding\n");
+  const unreviewed = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "修了 value 的驗證"]);
+  assert.notEqual(unreviewed.status, 0, "the fix has not been seen by any reviewer");
+  assert.match(unreviewed.json.errors[0], /code or documents changed after the last review-mark --prepare/);
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /- review：/);
+  const codeRound = box.prepare();
+  assert.equal(codeRound.json.scope, "delta");
+  assert.deepEqual(box.filesOf(codeRound).map((file) => file.path), ["src/app.js"]);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "fix ok", "--security-boundary", "no"]).status, 0);
+  const securityRound = box.prepare(["--role", "security"]);
+  assert.equal(securityRound.status, 0);
+  assert.equal(securityRound.json.scope, "delta");
+  assert.match(securityRound.json.briefs[0].text, /F1 value 沒有驗證/, "the security reviewer checks its own findings against the fix");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "F1 已修正"]).status, 0);
+  assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
 });
 
@@ -1195,38 +1206,6 @@ test("a security pass on code that changed after the security prepare is refused
   assert.notEqual(box.pass().status, 0, "the unreviewed code still has no review");
   const retried = box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "late"]);
   assert.notEqual(retried.status, 0, "a fail record is bound to what was prepared too");
-});
-
-test("a security pass after the fix is accepted once the security reviewer's findings were recorded as a fail on the prepared code", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("src/app.js", "export const value = 2;\n");
-  assert.equal(box.review("code ok", "pass", "yes").status, 0);
-  assert.equal(box.prepare(["--role", "security"]).status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
-  box.write("src/app.js", "export const value = 3;\n");
-  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "修了 F1"]).status, 0);
-  assert.equal(box.pass().status, 0);
-});
-
-test("code changed after a recorded security fix is reviewed by the ordinary rules again", (t) => {
-  const box = sandbox(t);
-  box.start();
-  box.write("src/app.js", "export const value = 2;\n");
-  assert.equal(box.review("code ok", "pass", "yes").status, 0);
-  assert.equal(box.prepare(["--role", "security"]).status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
-  box.write("src/app.js", "export const value = 3;\n");
-  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "fixed"]).status, 0);
-  box.write("src/app.js", "export const value = 4;\n");
-  const refused = box.pass();
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.json.errors[0], /缺少：code/);
-  assert.match(box.stop().reason, /- review：/);
-  // The carry-over is spent: another security pass over these edits cannot carry the old code review again.
-  const again = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "fixed again"]);
-  assert.notEqual(again.status, 0, "a second carry-over would let unreviewed edits through");
-  assert.notEqual(box.pass().status, 0);
 });
 
 test("a security pass needs the security prepare of a passed code review, and a security prepare needs that pass first", (t) => {
