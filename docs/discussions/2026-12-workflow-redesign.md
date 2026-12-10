@@ -786,6 +786,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | `review-mark` 精簡 | 只剩 `--prepare [--role code\|security] [--spec <檔案或文字>]`、`--result pass\|fail --summary "<…>" [--role] [--security-boundary yes\|no]`、`--skip-reason`。`--spec` 不是存在的檔案路徑時當作文字；`--prepare` 的輸出只有 `round`、`scope`、`base_commit`、各角色 brief 與必要時的 `final_check_note`；參數錯誤時訊息附一行正確用法範例。理由：選項與輸出欄位隨涵蓋率機制移除而減少，剩下的三種用法很短；bench8 的 reviewer 回報被退回後要靠 `--report` 交回，這條路徑隨機制移除；參數錯誤時附上範例，不必再回頭讀文件 |
 | git-commit skill 每個 session 每份檔案只注入一次（補充上面的 commit-context 列） | 注入過的檔案留在對話紀錄裡，之後的訊息只補還沒注入的檔案；壓縮後重新注入；沒有 session id 或標記寫不進去時每次都注入 |
 | 資安修正改走一般流程（取代「資安 review 改由 code reviewer 判斷」列中修正後直接記 security pass、code 通過延續的部分） | security 有 finding 時先記 `--result fail --role security`，修正後做一輪 code 的 delta review，通過後再做一輪 security 的 delta review（brief 帶上一輪 security fail 的 summary）。在 prepare 後改過的程式上記 security pass 一律拒絕；runtime 移除 `code_fingerprint` 延續路徑，資安修正因此有 reviewer 看過 |
+| 開發中的整合測試與 UI 驗證（補充「測試流程」列） | 開發中跑改到套件的單元測試；整合測試只跑本次新寫或能精準對應改動行為的那幾個（TDD 紅綠燈），其餘留到 review 後的 `final-check`。UI 行為獨立驗證：專案有 e2e 時具體例子寫成 e2e；沒有時主 agent 實際用瀏覽器操作，沒驗到的列驗證缺口，不自行加入 e2e 框架 |
 
 ---
 
