@@ -593,6 +593,60 @@ test("a waiter that judged a lock left over does not remove the lock another wai
   assert.equal(JSON.parse(readFileSync(owner, "utf8")).token, "successor");
 });
 
+// Windows keeps a deleted directory "delete pending" while another process still holds a handle inside it (a waiter
+// reading the owner record), and creating the same name meanwhile fails with EPERM or EACCES instead of EEXIST.
+async function withWindowsFaults(t, faults, run) {
+  const { withFileLock } = await sourceModule("src/core.ts");
+  const base = mkdtempSync(join(tmpdir(), "agent-workflow-lock-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const lock = join(base, "state.json.lock");
+  const originals = { mkdirSync: fs.mkdirSync, writeFileSync: fs.writeFileSync };
+  const left = { ...faults };
+  fs.mkdirSync = function (path, ...rest) {
+    if (String(path) === lock && left.mkdir?.length) { const code = left.mkdir.shift(); throw Object.assign(new Error(`${code}: simulated`), { code }); }
+    return originals.mkdirSync.call(this, path, ...rest);
+  };
+  fs.writeFileSync = function (path, ...rest) {
+    if (String(path).startsWith(join(lock, "owner")) && left.owner?.length) { const code = left.owner.shift(); throw Object.assign(new Error(`${code}: simulated`), { code }); }
+    return originals.writeFileSync.call(this, path, ...rest);
+  };
+  syncBuiltinESMExports();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...platform, value: faults.platform ?? "win32" });
+  try { return run(withFileLock, lock, left); }
+  finally {
+    Object.defineProperty(process, "platform", platform);
+    Object.assign(fs, originals);
+    syncBuiltinESMExports();
+  }
+}
+
+test("on Windows a lock directory that cannot be created yet (EPERM, EACCES, EBUSY while the last one is still being deleted) is waited for, not an error", async (t) => {
+  await withWindowsFaults(t, { mkdir: ["EPERM", "EACCES", "EBUSY"] }, (withFileLock, lock, left) => {
+    assert.equal(withFileLock(lock, () => "entered", { waitMs: 2000 }), "entered");
+    assert.deepEqual(left.mkdir, [], "every simulated failure was retried");
+    assert.equal(existsSync(lock), false, "the lock is released afterwards");
+  });
+});
+
+test("on Windows an owner record that cannot be written right after the lock directory was created is retried, and no ownerless lock is left behind", async (t) => {
+  await withWindowsFaults(t, { owner: ["EPERM"] }, (withFileLock, lock, left) => {
+    const started = Date.now();
+    assert.equal(withFileLock(lock, () => JSON.parse(readFileSync(join(lock, "owner"), "utf8")).pid, { waitMs: 2000 }), process.pid);
+    assert.deepEqual(left.owner, []);
+    assert.ok(Date.now() - started < 1500, "the retry did not wait for an ownerless lock to age out");
+    assert.equal(existsSync(lock), false);
+  });
+});
+
+test("elsewhere a lock directory that cannot be created for lack of permission fails at once, as before", async (t) => {
+  await withWindowsFaults(t, { mkdir: ["EACCES"], platform: "linux" }, (withFileLock, lock) => {
+    const started = Date.now();
+    assert.throws(() => withFileLock(lock, () => "entered", { waitMs: 2000 }), (error) => error.code === "EACCES");
+    assert.ok(Date.now() - started < 1000, "a permanent permission error is not waited out");
+  });
+});
+
 test("a lock whose pid now belongs to a process started later, or to an earlier boot, is reclaimed", { skip: process.platform !== "linux" && "process start time and boot id are read from Linux /proc" }, async (t) => {
   const { withFileLock } = await sourceModule("src/core.ts");
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-lock-"));
@@ -1490,10 +1544,14 @@ test("concurrent recorders do not lose each other's records", async (t) => {
   box.write("src/app.js", "export const value = 2;\n");
   const env = { ...process.env, ...GIT_ENV, AGENT_WORKFLOW_STATE_ROOT: box.state };
   const runs = Array.from({ length: 8 }, (_, index) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [cliBundle, "review-mark", "--skip-reason", `reason ${index}`], { cwd: box.repo, env, stdio: "ignore" });
-    child.on("close", resolve);
+    const child = spawn(process.execPath, [cliBundle, "review-mark", "--skip-reason", `reason ${index}`], { cwd: box.repo, env, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("close", (code) => resolve({ code, stderr }));
   }));
-  assert.deepEqual(await Promise.all(runs), Array(8).fill(0));
+  const results = await Promise.all(runs);
+  // A failing recorder's own error is the evidence of which race it lost, so it is part of the failure message.
+  assert.deepEqual(results.map((result) => result.code), Array(8).fill(0), results.filter((result) => result.code !== 0).map((result) => result.stderr).join("\n---\n"));
   const reasons = JSON.parse(readFileSync(box.stateFile(), "utf8")).reviews.map((record) => record.reason).sort();
   assert.deepEqual(reasons, Array.from({ length: 8 }, (_, index) => `reason ${index}`).sort());
 });

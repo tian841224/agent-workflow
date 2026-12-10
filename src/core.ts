@@ -390,6 +390,12 @@ function reclaimStaleLock(lockPath: string, ownerFile: string, staleMs: number):
   } finally { if (guardToken() === token) rmSync(guard, { recursive: true, force: true }); }
 }
 
+// Windows keeps a removed directory "delete pending" while any process still has a handle inside it (a waiter reading
+// the owner record as the holder releases), and creating or writing under that name meanwhile fails with EPERM, EACCES
+// or EBUSY rather than EEXIST. There it is the lock being handed over, so it is waited for like a held lock; elsewhere
+// those codes are a real permission problem and fail at once.
+const windowsBusy = (code: string | undefined): boolean => process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY");
+
 // waitMs bounds how long a caller waits for a live holder before LockBusyError; a hook passes a
 // value well inside its platform timeout so it can answer instead of being killed.
 export function withFileLock<T>(lockPath: string, fn: () => T, options: { waitMs?: number; staleMs?: number } = {}): T {
@@ -403,10 +409,15 @@ export function withFileLock<T>(lockPath: string, fn: () => T, options: { waitMs
   const namespace = pidNamespace();
   const identity = { ...(start ? { start_time: start } : {}), ...(boot ? { boot_id: boot } : {}), ...(namespace ? { pid_ns: namespace } : {}) };
   for (;;) {
-    try { mkdirSync(lockPath); writeJson(ownerFile, { token: owner, pid: process.pid, hostname: hostname(), ...identity, acquired_at: now() }); break; }
+    let created = false;
+    try { mkdirSync(lockPath); created = true; writeJson(ownerFile, { token: owner, pid: process.pid, hostname: hostname(), ...identity, acquired_at: now() }); break; }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try {
+      const code = (error as NodeJS.ErrnoException).code;
+      // A directory this call just made without an owner record is nobody's lock; leaving it would make every waiter
+      // wait for it to age out as an orphan.
+      if (created) try { rmSync(lockPath, { recursive: true, force: true }); } catch { /* left for the orphan rule */ }
+      if (code !== "EEXIST" && !windowsBusy(code)) throw error;
+      if (code === "EEXIST") try {
         if (lockIsStale(lockPath, ownerFile, staleMs) && reclaimStaleLock(lockPath, ownerFile, staleMs)) continue;
       } catch { /* another process cleared, reclaimed, or re-acquired it first */ }
       if (Date.now() - started >= waitMs) throw new LockBusyError(lockPath, Date.now() - started);
