@@ -83,6 +83,12 @@ export function memoryMarkerPath(sessionId: string): string {
   return join(tmpdir(), `agent-workflow-memory-${sha256(sessionId).slice(0, 16)}.json`);
 }
 
+// Per-session record that locale-context already injected the vocabulary; session-start removes it
+// on compaction, when the context that held the list is gone.
+export function localeMarkerPath(sessionId: string): string {
+  return join(tmpdir(), `agent-workflow-locale-${sha256(sessionId).slice(0, 16)}`);
+}
+
 export function output(value: Json): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }

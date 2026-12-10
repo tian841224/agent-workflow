@@ -24,11 +24,11 @@ function assertPolicy(context) {
   assert.doesNotMatch(context, /使用臺灣慣用繁體中文|全形標點/, "core rules are not injected");
 }
 
-function hookContext(root, platform, payload, command = "locale-context") {
-  return spawnSync(process.execPath, [join(process.cwd(), "dist", "agent-workflow-hook.mjs"), command, "--platform", platform, "--state-root", join(root, "state")], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(payload) });
+function hookContext(root, platform, payload, command = "locale-context", env = process.env) {
+  return spawnSync(process.execPath, [join(process.cwd(), "dist", "agent-workflow-hook.mjs"), command, "--platform", platform, "--state-root", join(root, "state")], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(payload), env });
 }
 
-test("locale-context injects the installed policy with each submitted prompt", () => {
+test("locale-context injects the installed policy on a submitted prompt", () => {
   const claude = hookContext(installedRoot, "Claude", { hook_event_name: "UserPromptSubmit", prompt: "改一下 README" });
   assert.equal(claude.status, 0, claude.stderr);
   const output = JSON.parse(claude.stdout).hookSpecificOutput;
@@ -37,12 +37,49 @@ test("locale-context injects the installed policy with each submitted prompt", (
   assert.equal(JSON.parse(hookContext(installedRoot, "Codex", {}).stdout).hookSpecificOutput.hookEventName, "UserPromptSubmit");
 });
 
-test("locale-context injects only the vocabulary, the same on every prompt of a session", () => {
-  const session = `locale-every-${process.pid}-${Date.now()}`;
-  const context = () => JSON.parse(hookContext(installedRoot, "Claude", { hook_event_name: "UserPromptSubmit", session_id: session }).stdout).hookSpecificOutput.additionalContext;
-  const first = context();
-  assertPolicy(first);
-  assert.equal(context(), first);
+const uniqueSession = (label) => `locale-${label}-${process.pid}-${Date.now()}`;
+const promptOf = (session) => ({ hook_event_name: "UserPromptSubmit", ...(session ? { session_id: session } : {}) });
+
+test("locale-context injects only the vocabulary, and only on the first prompt of a session", () => {
+  const session = uniqueSession("once");
+  const first = hookContext(installedRoot, "Claude", promptOf(session));
+  assert.equal(first.status, 0, first.stderr);
+  assertPolicy(JSON.parse(first.stdout).hookSpecificOutput.additionalContext);
+  const second = hookContext(installedRoot, "Claude", promptOf(session));
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout.trim(), "");
+  assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf(uniqueSession("other"))).stdout).hookSpecificOutput.additionalContext);
+});
+
+test("locale-context keeps injecting when the payload carries no session id", () => {
+  for (let i = 0; i < 2; i += 1) assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf()).stdout).hookSpecificOutput.additionalContext);
+});
+
+test("locale-context on Codex also injects only on the first prompt of a session", () => {
+  const session = uniqueSession("codex");
+  assertPolicy(JSON.parse(hookContext(installedRoot, "Codex", promptOf(session)).stdout).hookSpecificOutput.additionalContext);
+  assert.equal(hookContext(installedRoot, "Codex", promptOf(session)).stdout.trim(), "");
+});
+
+test("locale-context keeps injecting when the session marker cannot be written", () => {
+  const missing = join(fixtureTemp("agent-workflow-locale-notmp-"), "missing");
+  const env = { ...process.env, TEMP: missing, TMP: missing, TMPDIR: missing };
+  const session = uniqueSession("nomarker");
+  for (let i = 0; i < 2; i += 1) {
+    const result = hookContext(installedRoot, "Claude", promptOf(session), "locale-context", env);
+    assert.equal(result.status, 0, result.stderr);
+    assertPolicy(JSON.parse(result.stdout).hookSpecificOutput.additionalContext);
+  }
+});
+
+test("a compaction session-start makes the next prompt inject the vocabulary again", () => {
+  const session = uniqueSession("compact");
+  const noRepo = fixtureTemp("agent-workflow-locale-compact-cwd-");
+  assert.notEqual(hookContext(installedRoot, "Claude", promptOf(session)).stdout.trim(), "");
+  assert.equal(hookContext(installedRoot, "Claude", promptOf(session)).stdout.trim(), "");
+  const start = hookContext(installedRoot, "Claude", { hook_event_name: "SessionStart", source: "compact", session_id: session, cwd: noRepo }, "session-start");
+  assert.equal(start.status, 0, start.stderr);
+  assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf(session)).stdout).hookSpecificOutput.additionalContext);
 });
 
 test("locale-context on Antigravity injects systemMessage on SessionStart and skips later invocations", () => {

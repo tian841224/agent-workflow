@@ -2,7 +2,7 @@
 // what an earlier session left unfinished; the stop hook is the single enforcement point that lets
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
-import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
+import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
 import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
@@ -37,9 +37,10 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
   if (antigravity && invocationNum !== undefined && invocationNum !== 0) { output({ injectSteps: [] }); return; }
   const cwd = hookCwd(payload);
   const lines: string[] = [];
-  // Compaction drops the memory memory-context already injected, so this session may receive it again.
+  // Compaction drops the memory and the vocabulary list the prompt hooks already injected, so this
+  // session may receive them again.
   const sessionId = hookSessionId(payload);
-  if (payload.source === "compact" && sessionId) try { rmSync(memoryMarkerPath(sessionId), { force: true }); } catch { /* scratch only */ }
+  if (payload.source === "compact" && sessionId) for (const marker of [memoryMarkerPath(sessionId), localeMarkerPath(sessionId)]) try { rmSync(marker, { force: true }); } catch { /* scratch only */ }
   try {
     const repo = worktreeRoot(cwd);
     // A worktree whose changes have not passed keeps its baseline, so work left by an interrupted or

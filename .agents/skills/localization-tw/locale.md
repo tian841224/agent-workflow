@@ -4,7 +4,7 @@
 
 ## Core rules
 
-本節展開 `AGENTS.md` 的語言核心規則，供用詞、語氣或標點有疑義時查閱；用詞清單由 hook 在每次提交訊息時注入。
+本節展開 `AGENTS.md` 的語言核心規則，供用詞、語氣或標點有疑義時查閱；用詞清單由 hook 注入。
 
 - 使用臺灣慣用繁體中文，不使用簡體字或中國特有技術詞彙。
 - 技術名詞以臺灣業界常用譯法為主；沒有自然譯名時保留英文。
@@ -14,6 +14,6 @@
 
 ## 高頻用詞
 
-唯一來源在 [references/vocabulary.md](references/vocabulary.md) 的 `<!-- lint:start -->` block（每次提交訊息時注入的清單），不在此重複維護第二份對照表。
+唯一來源在 [references/vocabulary.md](references/vocabulary.md) 的 `<!-- lint:start -->` block（hook 注入的清單），不在此重複維護第二份對照表。
 
 如果特定詞彙仍不確定，搜尋 `references/vocabulary.md` 或 `references/linguipedia-cross-strait.md` 的該詞；不要為一個詞載入整份大型 reference。

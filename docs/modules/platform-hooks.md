@@ -35,7 +35,7 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 `memory-context` 執行完整 CLI `agent-workflow.mjs`，其餘執行輕量的 `agent-workflow-hook.mjs`。payload 的 session id、工作目錄與 `invocationNum` 由 `src/core.ts` 的 `hookSessionId`／`hookCwd`／`hookInvocationNum` 解析。Antigravity 以 `injectSteps` 的 `systemMessage` 注入，`invocationNum` 不是 0 時不重複注入。
 
-`locale-context` 讀取安裝時由 localization-tw 的 `vocabulary.md` 產生的 `runtime/localization-tw-policy.json`，每次提交訊息都注入用詞清單；核心語言規則常駐 `AGENTS.md`，不由 hook 注入。
+`locale-context` 讀取安裝時由 localization-tw 的 `vocabulary.md` 產生的 `runtime/localization-tw-policy.json`，注入用詞清單：Claude 與 Codex 只在每個 session 第一次提交訊息時注入，已注入的 session 以暫存目錄的標記檔記錄（`localeMarkerPath`），payload 沒有 session id 或標記檔寫不進去時每次都注入；壓縮後的 `session-start`（`source: compact`）移除標記，下一則訊息再注入一次。Codex 壓縮後是否送 `source: compact` 未查證，沒送時該 session 壓縮後不會再注入；Antigravity 在 session 開始時注入一次。核心語言規則常駐 `AGENTS.md`，不由 hook 注入。
 
 `commit-context` 依使用者訊息的關鍵字，從安裝後的 `~/.agents/skills/git-commit/` 讀取檔案全文注入：提到 commit 或提交注入 `SKILL.md`；提到 push、PR、MR、pull request、merge request 或推送，另加 `pull-request.md`；提到 rebase、squash、reword、整理 commit 或改寫歷史，另加 `rewrite-history.md`。英文關鍵字不分大小寫、只比對完整單字。commit 與 PR 都要使用者在訊息中授權，所以以訊息作為觸發點；授權給在較早的訊息、之後的回合才執行時不會注入，仍靠 `AGENTS.md` 的指向。沒有安裝 git-commit 時不輸出。Antigravity 沒有每則訊息的 hook，不註冊。
 
