@@ -21,9 +21,10 @@ export type ReviewResult = "pass" | "fail";
 export type ReviewRole = "code" | "security";
 export type SecurityAnswer = "yes" | "no";
 export type ReviewRecord =
-  // security_boundary: the code reviewer's judgement of whether the change touches authentication, authorization, money,
-  // secrets or external input; "yes" makes a security review necessary once the code review has passed. code_fingerprint:
-  // a security pass recorded after the fix of its own findings, where the code review passed one fingerprint earlier.
+  // security_boundary: the code reviewer's judgement of whether the change hits one of the touch points review-checklists.md
+  // lists (authorization, secrets or personal data, money, unguarded external input, a loosened check); "yes" makes a
+  // security review necessary once the code review has passed. code_fingerprint: a security pass recorded after the fix
+  // of its own findings, where the code review passed one fingerprint earlier.
   // check_fingerprint: the code alone (no documents) when the record was made, so a later change that touched only
   // documents can be matched to it; records from before this field never match.
   | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; code_fingerprint?: string; check_fingerprint?: string; at: string }
@@ -421,7 +422,6 @@ export function evaluate(root: string, repo: string, state: WorktreeState): Eval
   return evaluateChanges(root, state, diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)));
 }
 
-function freshState(root: string, repo: string, origin: string): WorktreeState {
 // The review roles the stop is waiting on: every role still missing was prepared at the current change and has no result
 // since. The only other item that can be missing is the final check, which needs those results first. Read from the CLI
 // records alone, so it holds on every platform; it cannot tell whether a reviewer was actually dispatched, which leaves the
@@ -434,6 +434,7 @@ export function reviewsInProgress(state: WorktreeState, evaluation: Evaluation):
   return roles.every((role) => prepared.roles?.[role] && !answered(role)) ? roles : [];
 }
 
+function freshState(root: string, repo: string, origin: string): WorktreeState {
   return { version: 1, worktree: repo, baseline: { ...snapshot(root, repo), created_at: now(), origin }, reviews: [], pause: null, prepared: null, notices: [], stop_blocks: null, updated_at: now() };
 }
 

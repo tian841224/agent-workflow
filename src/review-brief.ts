@@ -70,7 +70,7 @@ const docLine = (doc: DocRef): string => doc.kind === "covers" ? `- ${displayTex
 
 const READ_INSTRUCTION = "讀完每個改動檔案的 diff（用 files 的 base／since 副本與目前的檔案比對），再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
 
-const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依據」：這次改動是否涉及認證授權、金流、密鑰或外部輸入，例如「資安邊界：是，改動權限檢查」或「資安邊界：否，只改文件說明」；沒有 finding 時寫 PASS，其後仍要有這一行。";
+const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依據」：依檢查表「資安邊界」列出的觸及點判斷，「是」的依據點名項目與檔案，例如「資安邊界：是，(1) src/auth.ts 改動權限檢查」或「資安邊界：否，只改文件說明」；沒有 finding 時寫 PASS，其後仍要有這一行。";
 
 export function renderBrief(context: BriefContext): string {
   const lines = [

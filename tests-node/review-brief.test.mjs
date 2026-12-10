@@ -135,6 +135,9 @@ test("a code brief holds the spec verbatim, the changed files with their copies,
   assert.match(brief.text, /PASS/);
   assert.match(brief.text, /- F1 \[P2\] 路徑:行 — 依據；影響；最小修正方向/);
   assert.match(brief.text, /資安邊界：是／否/, "the code brief asks for the closing security-boundary line");
+  for (const point of ["認證或授權判斷", "密鑰、憑證或個資", "金流", "沒有既有驗證或參數化保護", "移除或放寬"]) assert.ok(brief.text.includes(point), `the boundary is judged by the concrete touch point: ${point}`);
+  assert.match(brief.text, /寫不出具體觸及點就寫「否」/);
+  assert.ok(!brief.text.includes("拿不準"), "uncertainty alone no longer asks for a security review");
   for (const gone of ["## 涵蓋", "H1", "doc_lookup", "removed_mentions", "補看", "檢查項目"]) assert.ok(!brief.text.includes(gone), `${gone} belongs to the removed coverage mechanism`);
 });
 
