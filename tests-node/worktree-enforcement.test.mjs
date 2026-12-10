@@ -743,7 +743,7 @@ test("stop-check blocks with an explanation when the state stays locked, and cou
   assert.doesNotMatch(free.reason, /占用/);
 });
 
-test("switching branches does not report the other branch's files as the agent's unfinished changes", (t) => {
+test("switching branches does not count the other branch's files, and the agent's unreviewed file carried over stays tracked", (t) => {
   const box = sandbox(t);
   box.git("checkout", "-q", "-b", "feature");
   box.write("src/app.js", "export const value = 42;\n");
@@ -755,12 +755,11 @@ test("switching branches does not report the other branch's files as the agent's
   box.write("src/mine.js", "export const mine = 1;\n");
   box.git("checkout", "-q", "feature");
   const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /src\/mine\.js/);
-  assert.doesNotMatch(result.systemMessage, /src\/app\.js|src\/feature\.js/);
+  assert.equal(result.decision, "block", "the agent's file is still unreviewed after the switch");
+  assert.match(result.reason, /src\/mine\.js/);
+  assert.doesNotMatch(result.reason, /src\/app\.js|src\/feature\.js/);
 });
-
-test("a fast-forward pull does not report the pulled files as the agent's unfinished changes", (t) => {
+test("a fast-forward pull does not count the pulled files as the agent's changes, and the agent's own unreviewed file stays tracked", (t) => {
   const box = sandbox(t);
   const upstream = join(box.base, "upstream");
   const env = { ...process.env, ...GIT_ENV };
@@ -780,9 +779,9 @@ test("a fast-forward pull does not report the pulled files as the agent's unfini
   run(upstream, "commit", "-q", "-m", "more upstream work");
   run(box.repo, "pull", "-q", "--ff-only", upstream, "main");
   const result = box.stop();
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /src\/mine\.js/);
-  assert.doesNotMatch(result.systemMessage, /src\/more\.js|src\/pulled\.js|src\/app\.js/);
+  assert.equal(result.decision, "block", "the agent's unreviewed file is still tracked after the pull");
+  assert.match(result.reason, /src\/mine\.js/);
+  assert.doesNotMatch(result.reason, /src\/more\.js|src\/pulled\.js|src\/app\.js/);
 });
 
 test("Antigravity keeps messages it cannot show on a release for the next session start or block", (t) => {
@@ -1303,40 +1302,37 @@ test("a new session keeps a baseline whose changes have not passed, and rebuilds
   assert.doesNotMatch(result.reason, /src\/app\.js/, "a passed change becomes part of the next session's baseline");
 });
 
-test("a HEAD move over changes that already passed produces no notice", (t) => {
+test("a HEAD move over changes that already passed produces no notice, even when only part of them was committed", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
+  box.write("src/other.js", "export const other = 1;\n");
   box.review();
   box.pass();
-  box.git("commit", "-q", "-am", "commit reviewed work");
+  box.git("commit", "-q", "-m", "commit part of the reviewed work", "--", "src/app.js");
   const result = box.stop();
   assert.equal(blocked(result), false);
   assert.equal(result.systemMessage, undefined);
+  assert.equal(blocked(box.stop()), false, "the uncommitted reviewed file is part of the new baseline");
 });
-
-test("a HEAD move rebuilds the baseline and reports the unpassed changes it absorbed exactly once", (t) => {
+test("a HEAD move keeps tracking the unpassed changes still in the worktree and reports, once, the ones that were committed", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.write("src/left.js", "export const left = 1;\n");
-  // A committed path is reported only when a review record names it; the still-dirty file always is.
+  // A committed path is reported only when a review record names it.
   box.review("P1 left open", "fail");
   box.git("add", "src/app.js");
   box.git("commit", "-q", "-m", "user commit");
   const first = box.stop();
-  assert.equal(blocked(first), false, "the user's commit is not the agent's change to check");
-  assert.match(first.systemMessage, /HEAD 已從 .* 移動到/);
-  assert.match(first.systemMessage, /src\/app\.js/);
-  assert.match(first.systemMessage, /src\/left\.js/);
-  assert.equal(box.stop().systemMessage, undefined, "the notice is shown once");
-  box.write("src/after.js", "export const after = 1;\n");
-  const next = box.stop();
-  assert.equal(next.decision, "block");
-  assert.doesNotMatch(next.reason, /src\/left\.js/, "changes present at the rebuild are part of the new baseline");
+  assert.equal(first.decision, "block", "the uncommitted unreviewed file is still the agent's change");
+  assert.match(first.reason, /相對基準改了程式（程式 1 個、文件 0 個：src\/left\.js）/);
+  assert.match(first.reason, /HEAD 已從 .* 移動到/);
+  assert.match(first.reason, /已被 commit.*src\/app\.js/);
+  assert.doesNotMatch(first.reason, /已被 commit[^\n]*src\/left\.js/, "a file still tracked is not reported as dropped");
+  assert.doesNotMatch(box.stop().reason, /HEAD 已從/, "the notice is shown once");
 });
-
-test("a HEAD move seen at session start is reported at the next stop", (t) => {
+test("a HEAD move seen at session start keeps the unreviewed file in the worktree tracked", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
@@ -1344,10 +1340,47 @@ test("a HEAD move seen at session start is reported at the next stop", (t) => {
   box.git("commit", "-q", "-m", "user commit", "--", "src/app.js");
   box.start({ session_id: "s2" });
   const result = box.stop({ session_id: "s2" });
-  assert.equal(blocked(result), false);
-  assert.match(result.systemMessage, /src\/left\.js/);
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /src\/left\.js/);
 });
 
+test("a file the agent adds after the user's commit, before any hook saw the commit, is still the agent's change", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("README.md", "# Fixture\n\nuser notes\n");
+  box.git("commit", "-q", "-am", "user commit between turns");
+  box.write("src/new.js", "export const added = 1;\n");
+  const result = box.stop();
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /src\/new\.js/);
+});
+
+test("an edit after a commit in the same turn is reviewed against the new HEAD", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.review();
+  assert.equal(box.pass().status, 0);
+  box.git("commit", "-q", "-am", "reviewed work");
+  box.write("src/app.js", "export const value = 3;\n");
+  const prepared = box.prepare();
+  assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+  const files = box.filesOf(prepared);
+  assert.deepEqual(files.map((file) => [file.path, file.status]), [["src/app.js", "modified"]]);
+  assert.equal(readFileSync(files[0].base, "utf8"), "export const value = 2;\n", "the comparison point is the committed version");
+  assert.equal(box.stop().decision, "block");
+});
+
+test("a file the user had modified before the session and did not touch again stays part of the baseline across a commit", (t) => {
+  const box = sandbox(t);
+  box.write("src/draft.js", "export const draft = 1;\n");
+  box.start();
+  box.write("README.md", "# Fixture\n\nuser notes\n");
+  box.git("commit", "-q", "-m", "user commit", "--", "README.md");
+  const result = box.stop();
+  assert.equal(blocked(result), false);
+  assert.doesNotMatch(JSON.stringify(result), /src\/draft\.js/);
+});
 test("review scope covers only the agent's edits to a file the user had already modified", (t) => {
   const box = sandbox(t);
   box.write("src/app.js", "export const value = 1;\nexport const user = true;\n");

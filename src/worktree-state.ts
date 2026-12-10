@@ -399,9 +399,12 @@ function freshState(root: string, repo: string, origin: string): WorktreeState {
 }
 
 // Replaces the baseline with the current worktree and drops the records bound to the old one, and
-// the content copies only those records referenced.
-export function rebaseline(root: string, repo: string, state: WorktreeState, origin: string): void {
-  state.baseline = { ...snapshot(root, repo), created_at: now(), origin };
+// the content copies only those records referenced. A path in `tracked` is left out of the new baseline, so its
+// comparison point is HEAD and its current content stays a change to review.
+export function rebaseline(root: string, repo: string, state: WorktreeState, origin: string, tracked: ReadonlySet<string> = new Set()): void {
+  const taken = snapshot(root, repo);
+  for (const path of tracked) delete taken.file_digests[path];
+  state.baseline = { ...taken, created_at: now(), origin };
   state.lookup_dirs = [];
   state.review_spec = undefined;
   state.final_check = undefined;
@@ -486,11 +489,14 @@ export function digestsAtCommit(repo: string, commit: string, paths: string[]): 
   return result;
 }
 
-// When HEAD moved (commit, branch switch, pull) the baseline is rebuilt at the new HEAD. Changes
-// that had not passed condition A by then are reported once, at the next stop. Only paths the
-// agent's round can own are judged: ones dirty now, dirty at the baseline, or named by a review.
-// Files a branch switch or pull brought in are none of these; an unreviewed agent edit the user
-// committed is not either, which is the price of not mistaking a pull for the agent's work.
+// When HEAD moved (commit, branch switch, pull) the baseline is rebuilt at the new HEAD. Only paths the agent's round
+// can own are judged: ones dirty now, dirty at the baseline, or named by a review. Files a branch switch or pull brought
+// in are none of these. When the old round had not passed, a path still dirty whose content differs from the old
+// baseline was edited after that baseline, possibly after the move itself, before any hook saw it: it stays a tracked
+// change, compared with HEAD, rather than becoming part of the new starting point. A dirty path the old baseline
+// recorded with the same content was already there (the user's own edit) and is absorbed. Unpassed changes that left
+// the worktree (committed) are dropped and reported once, at the next stop: an unreviewed agent edit the user
+// committed cannot be told from a pull, which is the price of not mistaking a pull for the agent's work.
 export function syncHead(root: string, repo: string, state: WorktreeState): boolean {
   const head = headSha(repo);
   const previous = state.baseline.head_sha;
@@ -508,11 +514,14 @@ export function syncHead(root: string, repo: string, state: WorktreeState): bool
     if (before !== after) changes.push({ path, class: classify(repo, path, skills), status: after === DELETED ? "deleted" : before === DELETED ? "added" : "modified", digest: after });
   }
   const pending = evaluateChanges(root, state, changes);
-  if (pending.code.length && pending.missing.length) {
-    const listed = pending.code.slice(0, 20).map((change) => displayText(change.path)).join("、");
-    state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 和目前的工作樹重建基準。重建前仍有未完成檢查或 review 的程式變更：${listed}${pending.code.length > 20 ? ` 等 ${pending.code.length} 個檔案` : ""}；這些變更不再由結束檢查追蹤，請在結束回報中告知使用者。`);
+  const unpassed = pending.code.length > 0 && pending.missing.length > 0;
+  const tracked = new Set(unpassed ? changes.filter((change) => dirty.has(change.path) && dirty.get(change.path)!.digest !== state.baseline.file_digests[change.path]).map((change) => change.path) : []);
+  const dropped = unpassed ? pending.code.filter((change) => !tracked.has(change.path)) : [];
+  if (dropped.length) {
+    const listed = dropped.slice(0, 20).map((change) => displayText(change.path)).join("、");
+    state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 重建基準。下列未完成檢查或 review 的程式變更已被 commit，不再由結束檢查追蹤，請在結束回報中告知使用者：${listed}${dropped.length > 20 ? ` 等 ${dropped.length} 個檔案` : ""}。工作樹中仍未提交的變更照常追蹤。`);
   }
-  rebaseline(root, repo, state, "head-moved");
+  rebaseline(root, repo, state, "head-moved", tracked);
   return true;
 }
 
