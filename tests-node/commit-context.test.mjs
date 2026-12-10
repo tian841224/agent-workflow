@@ -30,7 +30,7 @@ const uniqueSession = (label) => `commit-${label}-${process.pid}-${Date.now()}`;
 const has = (context, file) => context.includes(source(file));
 
 test("a prompt that asks for a commit gets the git-commit skill, and only that", () => {
-  for (const prompt of ["幫我 commit", "Commit this", "提交這次修改"]) {
+  for (const prompt of ["幫我 commit", "Commit this", "提交這次修改", "幫我提交", "提交變更", "提交這個修改", "幫我提交。", "提交變更。再同步到遠端"]) {
     const output = commitContext(prompt);
     assert.equal(output?.hookEventName, "UserPromptSubmit", prompt);
     assert.ok(has(output.additionalContext, "SKILL.md"), prompt);
@@ -40,7 +40,7 @@ test("a prompt that asks for a commit gets the git-commit skill, and only that",
 });
 
 test("a prompt that asks to push or for a PR or MR gets the skill and the PR rules", () => {
-  for (const prompt of ["commit push", "開 PR", "open a pull request", "建立 MR", "merge request 的內文", "push 到遠端"]) {
+  for (const prompt of ["commit push", "開 PR", "open a pull request", "建立 MR", "merge request 的內文", "push 到遠端", "推到遠端", "幫我推送", "推上去", "推送變更", "提交到 GitHub", "推送分支", "推上 GitHub", "推送修改", "推送這個 commit", "推送分支到 GitHub", "提交變更到遠端。", "推變更到遠端", "推上去了", "推 v1.2 到遠端", "提交並推到 origin"]) {
     const output = commitContext(prompt);
     assert.ok(output && has(output.additionalContext, "SKILL.md") && has(output.additionalContext, "pull-request.md"), prompt);
   }
@@ -54,7 +54,12 @@ test("a prompt that asks to reorganize commits gets the skill and the history re
 });
 
 test("a prompt about anything else, or a word that only contains a keyword, gets nothing", () => {
-  for (const prompt of ["修正這個 bug", "the committee meeting", "print the report", "pushover", "expression"]) assert.equal(commitContext(prompt), undefined, prompt);
+  for (const prompt of ["修正這個 bug", "the committee meeting", "print the report", "pushover", "expression", "請 Mr. Wang 看一下這段", "the pr value", "mr smith"]) assert.equal(commitContext(prompt), undefined, prompt);
+});
+
+test("提交 or 推送 anywhere counts, form and notification wording included: missing a request costs more than one extra injection a session", () => {
+  for (const prompt of ["修正表單提交", "幫我提交並推送"]) assert.ok(has(commitContext(prompt)?.additionalContext ?? "", "SKILL.md"), prompt);
+  for (const prompt of ["實作通知推送", "推送變更吧"]) assert.ok(has(commitContext(prompt)?.additionalContext ?? "", "pull-request.md"), prompt);
 });
 
 test("within a session each file is injected once: a later prompt gets only the files not injected yet", () => {

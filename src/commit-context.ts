@@ -9,14 +9,20 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { commitMarkerPath, hookSessionId, JsonObject, output } from "./core.js";
 
-// Whole words for the English keywords, so "committee", "print" or "pushover" do not count.
+// Whole words for the English keywords, so "committee", "print" or "pushover" do not count. PR and MR count only in
+// capitals, so "Mr." or a lowercase "pr" in prose does not count. 提交 and 推送 count anywhere, though they also name
+// parts of form and notification features: no rule on Chinese text tells the Git request apart without missing common
+// wording (幫我提交並推送), and a miss leaves the commit rules unread while a false match costs one injection a session.
+// 推 or 提交 with a remote later in the same sentence (提交變更到 GitHub) is a push; a halfwidth period does not end the
+// sentence, so a version such as v1.2 in between does not cut it.
 const COMMIT = /\bcommits?\b|提交/i;
-const PULL_REQUEST = /\bpush\b|\bprs?\b|\bmrs?\b|pull request|merge request|推送/i;
+const PULL_REQUEST = /\bpush\b|pull request|merge request|推送|(?:推|提交)[^，。；！？,;!?\n]*(?:到|上)\s*(?:遠端|remote|origin|github|gitlab)|推上去/i;
+const PR_OR_MR = /\b(?:PR|MR)s?\b/;
 const REWRITE = /\brebase\b|\bsquash\b|\breword\b|(?:整理|重整)\s*commit|改寫歷史/i;
 
 export function commitFiles(prompt: string): string[] {
   const files: string[] = [];
-  const pullRequest = PULL_REQUEST.test(prompt);
+  const pullRequest = PULL_REQUEST.test(prompt) || PR_OR_MR.test(prompt);
   const rewrite = REWRITE.test(prompt);
   if (COMMIT.test(prompt) || pullRequest || rewrite) files.push("SKILL.md");
   if (pullRequest) files.push("pull-request.md");

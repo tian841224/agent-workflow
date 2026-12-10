@@ -788,6 +788,7 @@ agent 要結束工作時，只要相對快照改過程式，**每次都檢查**�
 | git-commit skill 每個 session 每份檔案只注入一次（補充上面的 commit-context 列） | 注入過的檔案留在對話紀錄裡，之後的訊息只補還沒注入的檔案；壓縮後重新注入；沒有 session id 或標記寫不進去時每次都注入 |
 | 資安修正改走一般流程（取代「資安 review 改由 code reviewer 判斷」列中修正後直接記 security pass、code 通過延續的部分） | security 有 finding 時先記 `--result fail --role security`，修正後做一輪 code 的 delta review，通過後再做一輪 security 的 delta review（brief 帶上一輪 security fail 的 summary）。在 prepare 後改過的程式上記 security pass 一律拒絕；runtime 移除 `code_fingerprint` 延續路徑，資安修正因此有 reviewer 看過 |
 | 開發中的整合測試與 UI 驗證（補充「測試流程」列） | 開發中跑改到套件的單元測試；整合測試只跑本次新寫或能精準對應改動行為的那幾個（TDD 紅綠燈），其餘留到 review 後的 `final-check`。UI 行為獨立驗證：專案有 e2e 時具體例子寫成 e2e；沒有時主 agent 實際用瀏覽器操作，沒驗到的列驗證缺口，不自行加入 e2e 框架 |
+| commit-context 關鍵字：PR／MR 只認大寫、中文寬鬆比對（補充 git-commit 注入的列） | PR、MR 只認大寫，「Mr.」與英文小寫 pr 不再注入；「提交」「推送」維持任何位置都觸發，另加「推上去」與「推／提交…到遠端」算推送。理由：曾改成只認固定片語，四輪 review 在漏判（「幫我提交並推送」）與誤判（「提交修改後的表單」）之間來回，起因是用正規表示式判斷中文意圖；使用者選擇寬鬆比對（「A」），因為每個 session 每份檔案只注入一次，誤判的代價有上限，漏判則讓 agent 沒讀規範就寫 commit 訊息 |
 
 ---
 
