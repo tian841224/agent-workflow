@@ -174,6 +174,15 @@ test("Lookup ignores generic directory names", () => {
   assert.deepEqual(lookup(root, "src/a.go,lib/b.go,internal/c.go,cmd/d.go,test/e.go").related_unindexed, []);
 });
 
+test("Lookup leaves out a document marked status: historical even when it has no card", () => {
+  const root = fixture("unindexed-historical", {
+    "internal/party/service.go": "package party\n",
+    "docs/plan.md": "---\nstatus: historical\n---\n# Old plan\n\nEdit internal/party/service.go first.\n",
+    "docs/current.md": "# Current\n\nSee internal/party/service.go.\n"
+  });
+  assert.deepEqual(lookup(root, "internal/party/service.go").related_unindexed.map((doc) => doc.path), ["docs/current.md"]);
+});
+
 test("Lookup caps related_unindexed at 5 and reports how many were left out", () => {
   const files = {};
   for (let index = 10; index < 35; index += 1) files[`docs/design/${index}.md`] = `# Doc ${index}\n\ninternal/party/\n`;

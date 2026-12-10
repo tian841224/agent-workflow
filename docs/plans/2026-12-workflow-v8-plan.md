@@ -1,3 +1,7 @@
+---
+status: historical
+---
+
 # agent-workflow v8 開發計畫
 
 > 這是 v8 動工時的計畫，保留作為紀錄。之後的設計變更（例如以 `final-check` 取代 `check-run`、HEAD 移動後繼續追蹤工作樹中未通過的修改）記在 [討論紀錄](../discussions/2026-12-workflow-redesign.md) 的決定表，與本文件不同時以決定表為準；現行行為見 [workflow runtime](../modules/workflow-runtime.md)。

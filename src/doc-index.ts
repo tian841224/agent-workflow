@@ -52,8 +52,13 @@ export function cardOf(content: string): Card | undefined {
   return {
     docType: header.match(/^doc_type:\s*(.+)$/m)?.[1].trim().replace(/^['"]|['"]$/g, "") || undefined,
     description: descriptionOf(header), covers: coversOf(header), title: titleOf(content.split(/\r?\n/)),
-    historical: /^status:\s*['"]?historical['"]?\s*$/m.test(header)
+    historical: isHistorical(header)
   };
+}
+
+// `status: historical` in the frontmatter header marks a record kept as evidence, not current context.
+function isHistorical(header: string): boolean {
+  return /^status:\s*['"]?historical['"]?\s*$/m.test(header);
 }
 
 // The frontmatter doc_type that opts a file in to the workflow's section format; undefined otherwise.
@@ -253,7 +258,8 @@ export function relatedUnindexed(root: string, docRoot: string, requested: strin
   for (const file of scan.files) {
     let body: string;
     try { if (statSync(file).size > UNINDEXED_FILE_LIMIT_BYTES) continue; body = readFileSync(file, "utf8"); } catch { continue; }
-    if (cardOf(body)) continue;
+    // A card routes through covers instead, and `status: historical` marks a record kept as evidence, card or not.
+    if (cardOf(body) || isHistorical(body.match(FRONTMATTER)?.[1] ?? "")) continue;
     for (let tier = 0; tier < patterns.length; tier += 1) {
       const found = patterns[tier]?.exec(body);
       if (!found) continue;
