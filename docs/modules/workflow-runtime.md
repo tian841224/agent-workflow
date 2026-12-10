@@ -73,7 +73,8 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 條件 A（開發完畢）需要同時成立：
 
 - 以目前的程式碼指紋，最近一筆 `final-check` 紀錄通過；缺少或過期（程式在上次檢查後又改過）時補救文字是「review 通過後執行 `agent-workflow final-check`」，目前指紋下已失敗時分兩種：程式沒改就直接重跑 `final-check`，改了程式要先對修正做 delta review，通過後再重跑。檢查的範圍與時機由 testing skill 規定。
-- 以目前的 review 指紋，code 的最後一筆紀錄是 `pass` 的 review 或略過理由（security 的 `pass` 帶 `code_fingerprint` 時，指紋與它相同的 code `pass` 也算）；這個基準下任何一筆 code 紀錄（`pass` 或 `fail`）的 `security_boundary` 是 `yes`（code reviewer 判斷涉及資安邊界）時，還要有 `--role security` 的最新 `pass`，略過理由不能代替。security 的要求在 code 通過之後才列出。
+- 以目前的 review 指紋，code 的最後一筆紀錄是 `pass` 的 review 或略過理由（security 的 `pass` 帶 `code_fingerprint` 時，指紋與它相同的 code `pass` 也算）；這個基準下任何一筆 code 紀錄（`pass` 或 `fail`）的 `security_boundary` 是 `yes`（code reviewer 判斷涉及資安邊界）時，還要有 `--role security` 的最新 `pass`；略過理由只在這個基準下已有一個指紋同時通過 code 與 security review 時沿用那次 security 的通過，否則不能代替。security 的要求在 code 通過之後才列出。
+- 只改文件的沿用：review 與略過紀錄另存當時只算程式的指紋 `check_fingerprint`。目前的程式指紋與某筆紀錄相同、而那筆紀錄的完整指紋上所有需要的 review 都已通過時，目前的變更視為已 review，只差文件。沒有 `check_fingerprint` 的舊紀錄不沿用。
 
 暫停（條件 B）只讓下一次結束放行一次，用過即清除。
 
@@ -81,11 +82,12 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 | 位置 | 內容 | 寫入者 |
 |---|---|---|
-| `<state-root>/worktrees/<工作樹路徑雜湊>.json` | 基準快照 `{ head_sha, file_digests }`、最近一次 `final_check` 紀錄、review 紀錄（結果、summary、檔案 digest，code 的資安邊界判斷 `security_boundary`、security pass 的 `code_fingerprint`）、基準下的需求與規格原文 `review_spec`、最近一次 `--prepare` 的完整指紋與各角色的 brief、hook 讀到的資安邊界判斷 `prepared.roles`、暫停、一次性通知、連續擋下計數 | `session-start`、`stop-check`、`final-check`、`review-mark`、`pause`，以及 `review-guard`（主 agent 派 reviewer 時）、`security-boundary` 與 `lookup-context`，都經同一個檔案鎖（同名 `.lock` 目錄） |
+| `<state-root>/worktrees/<工作樹路徑雜湊>.json` | 基準快照 `{ head_sha, file_digests }`、最近一次 `final_check` 紀錄、review 紀錄（結果、summary、檔案 digest，code 的資安邊界判斷 `security_boundary`、security pass 的 `code_fingerprint`、只算程式的 `check_fingerprint`）、基準下的需求與規格原文 `review_spec`、最近一次 `--prepare` 的完整指紋與各角色的 brief、hook 讀到的資安邊界判斷 `prepared.roles`、暫停、一次性通知、連續擋下計數 | `session-start`、`stop-check`、`final-check`、`review-mark`、`pause`，以及 `review-guard`（主 agent 派 reviewer 時）、`security-boundary` 與 `lookup-context`，都經同一個檔案鎖（同名 `.lock` 目錄） |
 | `<state-root>/worktrees/<工作樹路徑雜湊>.json.busy` | 狀態檔鎖被占用時 `stop-check` 連續擋下的次數 | `stop-check`；取得鎖時刪除 |
 | `<state-root>/worktrees/<工作樹路徑雜湊>/blobs/<sha256>` | 已有未提交修改的檔案在基準當下的內容副本、每輪 review 時的內容，以及 `--prepare` 為基準時乾淨的檔案從基準 commit 取出的內容；依內容雜湊存放 | 同上；條件 A 放行或其他原因重建基準時，刪除不再被基準或 review 紀錄引用的副本 |
 | `<state-root>/scratch/<UUID>` 與 `<UUID>.json` | `final-check` 每個指令的 TEMP 目錄與擁有者紀錄 | `src/scratch.ts` |
 | `os.tmpdir()` 的 `agent-workflow-memory-<hash>.json` | 這個 session 已注入過的記憶 | `memory-context`；壓縮時由 `session-start` 刪除 |
+| `os.tmpdir()` 的 `agent-workflow-locale-<hash>` | 這個 session 已注入過用詞清單 | `locale-context`；壓縮時由 `session-start` 刪除 |
 
 ## Invariants and gotchas
 
@@ -95,7 +97,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - **兩個指紋**：檢查指紋只算程式變更，改文件不會讓檢查失效；review 指紋涵蓋程式與文件。指紋一律由 runtime 依目前工作樹重算，不接受外部輸入。
 - **基準只在條件 A 放行時推進**，所以同一個 session 之後只改文件或純問答的回合不會被上一輪的程式變更誤擋。新 session 遇到未通過的變更時沿用舊基準，暫停或中斷留下的修改不會變成新基準。
 - **HEAD 移動**（commit、切換分支、pull）時以新 HEAD 與目前工作樹重建基準，舊紀錄一併清除。只判斷目前 dirty、基準當下 dirty 或出現在 review 紀錄中的路徑：切換分支或 pull 帶進來的檔案不會被當成 agent 的變更。舊基準下的改動已全部通過時，目前的工作樹整個成為新起點。沒有通過時，逐一看目前 dirty 的路徑：內容和舊基準記錄的相同，代表 HEAD 移動前就存在（例如使用者原有的修改），納入新基準；不同，代表是舊基準之後才改的（包括 commit 之後、hook 還沒察覺 HEAD 移動前的修改），不納入新基準，以 HEAD 為比對點繼續追蹤。已被 commit、不再 dirty 的未通過變更不再追蹤，下一次結束附一次通知；代價是 agent 改過、還沒有任何 review 紀錄就被使用者 commit 的檔案不會出現在通知中，也分不出是不是 pull 帶進來的。使用者在 HEAD 移動後自己改的檔案也會被當成要 review 的變更；上一輪已通過的檔案與之後的新修改同時存在時，已通過的檔案會一起重審。
-- **final-check 的指紋**在計畫的指令執行前後各算一次（程式與文件都比對，改寫文件會讓已通過的 review 失效），兩者相同才記錄結果。formatter 這類改檔指令第一次會被判定為「執行期間程式被改寫」而不記錄，重跑一次（已無可改）就會穩定；review 紀錄綁在被改寫前的內容，改寫後要先對改寫做 delta review。例外是每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log 等）：重跑永遠不穩定，所以不記錄時輸出會列出前後 digest 不同的路徑（跳脫方式與 hook 輸出相同），提示加進 `.gitignore` 或告知使用者。
+- **final-check 的指紋**在計畫的指令執行前後各算一次（程式與文件都比對，執行前後的工作樹相同才記錄），兩者相同才記錄結果。formatter 這類改檔指令第一次會被判定為「執行期間程式被改寫」而不記錄，重跑一次（已無可改）就會穩定；review 紀錄綁在被改寫前的內容，改寫後要先對改寫做 delta review。例外是每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log 等）：重跑永遠不穩定，所以不記錄時輸出會列出前後 digest 不同的路徑（跳脫方式與 hook 輸出相同），提示加進 `.gitignore` 或告知使用者。
 - **review 的範圍**：`--prepare` 記下當時的完整指紋（程式＋文件），`--result` 只在目前的完整指紋與它相同時接受，所以 `pass` 只能涵蓋 reviewer 看過的內容；`--prepare` 之後再改，或基準在那之後重建（HEAD 移動、條件 A 放行、新 session 重建），都要重新 `--prepare`；基準重建的情況以不同的拒絕訊息說明。指紋一律由 runtime 計算，不接受外部傳入。`--skip-reason` 不需要 `--prepare`。
 - **review 的輸入與資安判斷**：reviewer 只看系統產生的 brief（需求與規格原文、範圍與改動檔案、前 5 筆相關文件、檢查表、回報格式），主 agent 不能加入自己的實作說明；系統不讀 reviewer 回報的 findings，也不檢查它有沒有看完，唯一讀回的是 code reviewer 回報的資安邊界那一行。規格原文是主 agent 用 `--spec` 提供的，系統不驗證它是不是使用者的原文。brief 中的檔名與上一輪 summary 一律跳脫控制字元與換行，檔名無法插入偽造的段落。資安邊界的判斷綁定當下的 prepare：存在 `prepared.roles.code` 裡，`--prepare` 之後的程式有任何變動就要重新 prepare；判斷「是」會留到這個基準結束（後續只看 delta 的 code review 回報「否」不會取消）。Claude 上 hook 讀到的判斷優先；hook 沒讀到時（包含 Codex 與 Antigravity 沒有 hook）仍接受主 agent 的 `--security-boundary`，系統無法驗證，兩者衝突時以 hook 讀到的為準。security 的 `pass` 是唯一可以記在 `--prepare` 之後又修改過的程式上的紀錄，而且只在 prepare 當時的指紋上已有 security 的 `fail`（reviewer 真的有 finding）時：流程是 reviewer 有 finding → 記 `--result fail --role security` → 修正 → 記 `--result pass --role security`，不必重新 prepare、不再做第二階段 review，code 的通過延續到修正後的指紋；沒有 `fail` 紀錄就改了程式，`pass` 被拒絕，要重新 prepare 並審查。修正之後再改其他程式，則 code 要依一般規則重新 review。
 - 同一個指紋有多筆 review 紀錄時以最後一筆為準，之後記的 `fail` 會蓋過先前的 `pass`。

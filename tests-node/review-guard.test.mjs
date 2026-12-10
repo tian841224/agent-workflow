@@ -22,7 +22,7 @@ const claude = (agent_type, tool_name, tool_input = {}) => guard("Claude", { hoo
 const codexBash = (command, agent_type = "code-reviewer") => guard("Codex", { hook_event_name: "PreToolUse", agent_type, tool_name: "Bash", tool_input: { command } });
 const codex = (tool_name, agent_type = "code-reviewer", tool_input = {}) => guard("Codex", { hook_event_name: "PreToolUse", agent_type, tool_name, tool_input });
 
-test("Claude reviewers may only Read, Grep and Glob", () => {
+test("Claude reviewers may only Read, Grep, Glob and hand back their report", () => {
   for (const agent of ["code-reviewer", "security-reviewer"]) {
     assertDenied(claude(agent, "Edit", { file_path: "a.ts" }), /Edit/);
     assertDenied(claude(agent, "Write"));
@@ -30,6 +30,7 @@ test("Claude reviewers may only Read, Grep and Glob", () => {
     assertDenied(claude(agent, "Task"));
     assertDenied(claude(agent, "mcp__fs__write"));
     for (const tool of ["Read", "Grep", "Glob"]) assert.equal(claude(agent, tool), undefined, tool);
+    assert.equal(claude(agent, "SubagentHandback", { message: "PASS\n資安邊界：否，只改文案" }), undefined, "a background reviewer delivers its report only through SubagentHandback");
   }
 });
 

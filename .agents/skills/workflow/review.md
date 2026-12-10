@@ -2,6 +2,8 @@
 
 凡涉及執行邏輯的程式修改都要 review，包含邏輯類小修改（條件判斷、控制流）。只有純非邏輯變更（文案、註解、log 文字、排版）可以略過：`agent-workflow review-mark --skip-reason "<理由>"`，理由寫進結束回報。
 
+review（與需要時的 security review）都通過之後的修正：只改文件時沿用通過紀錄，不必重審；只改程式註解等非邏輯內容時用 `--skip-reason` 記錄，security review 的通過也一併沿用。改到邏輯照常 review。
+
 文件同步後做一次，時機與檢查的先後依 [testing](../testing/SKILL.md) 的測試流程。範圍只有本次開發產生的變更（含文件），不含使用者原有的修改或其他人的 commit；reviewer 可以讀任何需要的程式判斷影響，沒改到的呼叫端因本次修改而出錯，仍算本次的 finding。順帶看到的既有問題附帶一提，不算 finding。
 
 reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修改前副本、前 5 筆相關文件、檢查表（[review-checklists.md](review-checklists.md)）、回報格式。派工時不寫實作說明、不轉述需求，也不替 reviewer 預先判斷。

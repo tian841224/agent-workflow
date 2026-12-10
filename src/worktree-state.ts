@@ -24,8 +24,10 @@ export type ReviewRecord =
   // security_boundary: the code reviewer's judgement of whether the change touches authentication, authorization, money,
   // secrets or external input; "yes" makes a security review necessary once the code review has passed. code_fingerprint:
   // a security pass recorded after the fix of its own findings, where the code review passed one fingerprint earlier.
-  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; code_fingerprint?: string; at: string }
-  | { kind: "skip"; reason: string; fingerprint: string; at: string };
+  // check_fingerprint: the code alone (no documents) when the record was made, so a later change that touched only
+  // documents can be matched to it; records from before this field never match.
+  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; code_fingerprint?: string; check_fingerprint?: string; at: string }
+  | { kind: "skip"; reason: string; fingerprint: string; check_fingerprint?: string; at: string };
 export type ReviewEntry = Extract<ReviewRecord, { kind: "review" }>;
 export type WorktreeState = {
   version: 1;
@@ -275,6 +277,26 @@ export function codeReviewPassed(state: WorktreeState, fingerprint: string): boo
   return security?.result === "pass" && !!security.code_fingerprint && reviewsOf(state, "code").some((record) => record.fingerprint === security.code_fingerprint && record.result === "pass");
 }
 
+const securityPassedAt = (state: WorktreeState, fingerprint: string): boolean =>
+  reviewsOf(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "pass";
+
+// A --skip-reason (a non-logic fix, such as a comment, by the agent's own word) keeps the security pass only when it follows
+// one directly: the last review recorded before the skip sits where both the code and the security review passed. A code
+// pass or a security fail in between means logic changed after the security review, so the skip carries nothing.
+function skipCarriesSecurity(state: WorktreeState, fingerprint: string): boolean {
+  const at = state.reviews.findLastIndex((record) => record.fingerprint === fingerprint);
+  if (at < 0 || state.reviews[at].kind !== "skip") return false;
+  const before = state.reviews.slice(0, at).filter(isReview).at(-1);
+  return !!before && codeReviewPassed(state, before.fingerprint) && securityPassedAt(state, before.fingerprint);
+}
+
+// Every review the change needs has passed at this fingerprint: the code review (or a skip) and, when required, the security review.
+function reviewsSatisfied(state: WorktreeState, fingerprint: string, securityRequired: boolean): boolean {
+  const latest = state.reviews.filter((record) => record.fingerprint === fingerprint).at(-1);
+  if (latest?.kind !== "skip" && !codeReviewPassed(state, fingerprint)) return false;
+  return !securityRequired || securityPassedAt(state, fingerprint) || skipCarriesSecurity(state, fingerprint);
+}
+
 // File names come from the repository, so control characters and line breaks are escaped before a
 // name is shown in hook output, where a raw newline could forge an instruction line.
 export function displayText(value: string): string {
@@ -359,11 +381,16 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
   // Whether a security review follows is the code reviewer's judgement, recorded with its result; one "yes" in this
   // baseline's rounds keeps it required, since a later round that only sees a delta may not repeat it.
   const securityRequired = code.length > 0 && reviewsOf(state, "code").some((record) => record.security_boundary === "yes");
+  // A change that touched only documents after every required review passed keeps those passes: the last record was made on
+  // the same code, every review it needs had passed there, and documents carry no logic. A record at the current fingerprint
+  // (a fail recorded after the document edit, say) is the latest one, so it is judged by the ordinary rules instead.
+  const last = state.reviews.at(-1);
+  const carried = code.length > 0 && !!last && last.fingerprint !== reviewFingerprint && last.check_fingerprint === checkFingerprint && reviewsSatisfied(state, last.fingerprint, securityRequired);
   // The latest record at the current fingerprint decides.
-  const currentReviews = code.length ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint) : [];
+  const currentReviews = code.length && !carried ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint) : [];
   const latest = currentReviews.at(-1);
   const missingReviewRoles: ReviewRole[] = [];
-  if (code.length) {
+  if (code.length && !carried) {
     const codeOk = latest?.kind === "skip" || codeReviewPassed(state, reviewFingerprint);
     if (!codeOk) {
       const codeReview = currentReviews.filter(isReview).filter((record) => (record.role ?? "code") === "code").at(-1);
@@ -375,7 +402,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
       });
     } else if (securityRequired) {
       const securityReview = currentReviews.filter(isReview).filter((record) => record.role === "security").at(-1);
-      if (securityReview?.result !== "pass") {
+      if (securityReview?.result !== "pass" && !skipCarriesSecurity(state, reviewFingerprint)) {
         missingReviewRoles.push("security");
         missing.push({
           item: "review",

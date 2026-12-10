@@ -47,7 +47,7 @@ function rewritten(before: Change[], after: Change[]): string[] {
 // is asked for. The whole plan is printed before the first command, so the person watching sees what is about to run with
 // their rights. One short lock reads the evaluation, confirms the review has passed and takes the change list; the code and
 // document fingerprints are taken again after the run: a result is recorded only when both agree, because a run that
-// rewrote the code (a formatter, a generator) or a reviewed document checked something other than what is left behind. A
+// rewrote the code (a formatter, a generator) or a document checked something other than what is left behind. A
 // refused result names the rewritten paths, since a file every run rewrites keeps it from ever counting.
 export function finalCheck(values: Options): number {
   const { root, cwd, repo } = context(values);
@@ -89,7 +89,7 @@ export function finalCheck(values: Options): number {
     return { fingerprint, stable: true, changed };
   });
   const listed = `${recorded.changed.slice(0, LIST_LIMIT).map(displayText).join(", ")}${recorded.changed.length > LIST_LIMIT ? ` and ${recorded.changed.length - LIST_LIMIT} more` : ""}`;
-  if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（改寫文件會讓已通過的 review 失效）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
+  if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（結果只在執行前後的工作樹相同時記錄）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
   output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}) });
   if (passed && recorded.stable) return 0;
   return commands.find((entry) => entry.exit_code !== 0)?.exit_code || 1;
@@ -261,8 +261,8 @@ export function reviewMark(values: Options): number {
       }
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
-      state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), ...(codeFingerprint ? { code_fingerprint: codeFingerprint } : {}), at: now() });
-    } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, at: now() });
+      state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), ...(codeFingerprint ? { code_fingerprint: codeFingerprint } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
+    } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, check_fingerprint: evaluation.checkFingerprint, at: now() });
     const next = boundary === "yes" && result === "pass" ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;
     return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, ...(boundary ? { security_boundary: boundary } : {}), ...(next ? { next } : {}) };
   });

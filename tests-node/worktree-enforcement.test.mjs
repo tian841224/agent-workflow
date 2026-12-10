@@ -917,12 +917,7 @@ test("block wording names only what is actually missing", (t) => {
   assert.doesNotMatch(failing, /又改過/, "nothing changed since the failing check");
   assert.equal(box.pass().status, 0);
   box.write("docs/modules/app.md", MODULE_DOC.replace("## Shared state\nx\n", ""));
-  const unreviewed = box.stop().reason;
-  assert.match(unreviewed, /- review：/);
-  assert.doesNotMatch(unreviewed, /- 檢查：/, "the check is at the same code, only the review is stale");
-  assert.doesNotMatch(unreviewed, /檢查尚未通過/);
-  box.review();
-  assert.equal(blocked(box.stop()), false, "a document that breaks its format blocks nothing once the change is reviewed");
+  assert.equal(blocked(box.stop()), false, "a document edit after the passes keeps the review and the check, and its format blocks nothing");
 });
 
 test("review-mark --prepare gives a clean tracked file's pre-edit content as a copy, so a reader without git can compare", (t) => {
@@ -1280,6 +1275,72 @@ test("--skip-reason does not bypass a security review the code reviewer asked fo
   assert.match(held.reason, /--role security/);
   assert.match(held.reason, /沒有 code review 的 pass 紀錄/, "the security prepare would be refused, so the hint sends to the code review first");
   assert.match(held.reason, /--result pass/);
+});
+
+test("a document-only fix after the code and security reviews passed keeps both passes: no second review", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n補上登入失敗的說明。\n`);
+  const checked = box.pass();
+  assert.equal(checked.status, 0, "the documents changed after the passes, the code did not: " + checked.stdout + checked.stderr);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a code change after the passes is reviewed again even when documents changed too", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n補上說明。\n`);
+  box.write("src/auth.js", "export const login = () => null;\n");
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /上次 review 之後程式或文件又改過/);
+});
+
+test("a comment-only fix after the passes is recorded with --skip-reason and keeps the security pass", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  box.write("src/auth.js", "// 登入一律失敗，直到驗證服務上線\nexport const login = () => false;\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補註解"]).status, 0);
+  const checked = box.pass();
+  assert.equal(checked.status, 0, "the skip carries the earlier security pass: " + checked.stdout + checked.stderr);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a skip after a later code pass that the security review never saw keeps the security review missing", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  box.write("src/auth.js", "export const login = () => null;\n");
+  assert.equal(box.review("logic changed", "pass", "yes").status, 0);
+  box.write("src/auth.js", "// 尚未驗證\nexport const login = () => null;\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補註解"]).status, 0);
+  const refused = box.pass();
+  assert.notEqual(refused.status, 0, "the logic change after the security pass was never security reviewed");
+  assert.match(refused.json.errors[0], /缺少：security/);
+});
+
+test("a fail recorded after a document-only edit is not covered by the earlier passes", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("code ok", "pass", "no").status, 0);
+  assert.equal(box.pass().status, 0);
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n與實作不符的說明。\n`);
+  assert.equal(box.review("the document contradicts the code", "fail").status, 0);
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /最近一次 review 結果是 fail/);
 });
 
 test("stop-check does not ask for a Lookup: a passed check and review release without one, on every platform", (t) => {
@@ -1681,19 +1742,14 @@ test("the hook bundle accepts only session-start, stop-check, locale-context, re
   }
 });
 
-test("editing a document after review keeps the check but invalidates the review", (t) => {
+test("editing a document after review and final-check keeps both: the stop is let through", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.review();
   assert.equal(box.pass().status, 0);
   box.write("README.md", "# Fixture\n\nUpdated after review.\n");
-  const result = box.stop();
-  assert.equal(result.decision, "block");
-  assert.doesNotMatch(result.reason, /- 檢查：/, "a document edit must not invalidate the final-check");
-  assert.match(result.reason, /- review：上次 review 之後程式或文件又改過/);
-  box.review("re-reviewed the README");
-  assert.equal(blocked(box.stop()), false);
+  assert.equal(blocked(box.stop()), false, "a document edit invalidates neither the final-check nor the review");
 });
 
 test("a final-check run through a symlinked --cwd uses the real repository root and its remedy needs no --cwd", (t) => {

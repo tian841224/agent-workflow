@@ -1,6 +1,7 @@
 // Hooks around the code-reviewer and security-reviewer subagents and the first edit of a code directory. The agent
 // definition files already limit Claude reviewers to Read, Grep and Glob; the read-only check below is the
-// second layer, and the only one Codex has. That check (reviewGuardReason) answers from the payload alone, with
+// second layer, and the only one Codex has. It also lets through SubagentHandback, which the desktop app gives
+// every background subagent to deliver its report. That check (reviewGuardReason) answers from the payload alone, with
 // no state file, lock or git call, because it runs before every tool call of the main agent too.
 //
 // The rest of this file does read state or take the worktree lock, each only for its own tool call: a reviewer
@@ -19,7 +20,9 @@ import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
 import { WorktreeState, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, recordLookupDirs, relatedDocs, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
-const CLAUDE_TOOLS = new Set(["Read", "Grep", "Glob"]);
+// SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
+// reviewer that cannot call it ends with its report undelivered.
+const CLAUDE_TOOLS = new Set(["Read", "Grep", "Glob", "SubagentHandback"]);
 const READ_ONLY_COMMANDS = "git --no-pager diff／show／log／blame／status／ls-files、cat、ls、rg、grep、head、tail、wc、sed -n、find";
 // Without --no-pager a terminal pager can open, and a pager lets `!cmd` run a command that no hook sees.
 const GIT_SUBCOMMANDS = new Set(["diff", "show", "log", "blame", "status", "ls-files"]);
@@ -68,7 +71,7 @@ export function reviewGuardReason(payload: JsonObject, platform: string): string
   const tool = payload.tool_name;
   if (typeof tool !== "string" || !tool) return undefined;
   const lower = platform.toLowerCase();
-  if (lower === "claude") return CLAUDE_TOOLS.has(tool) ? undefined : denyReason(`只能用 Read、Grep、Glob 讀取，不能使用 ${tool}`);
+  if (lower === "claude") return CLAUDE_TOOLS.has(tool) ? undefined : denyReason(`只能用 Read、Grep、Glob 讀取、用 SubagentHandback 交回報告，不能使用 ${tool}`);
   if (lower !== "codex") return undefined;
   if (tool === "apply_patch" || tool === "spawn_agent" || tool.startsWith("mcp__")) return denyReason(`不能使用 ${tool}`);
   if (tool !== "Bash") return undefined;
@@ -79,8 +82,9 @@ export function reviewGuardReason(payload: JsonObject, platform: string): string
 }
 
 // Claude's Agent tool runs in the background unless run_in_background is false, and a reviewer left in the
-// background makes the main agent end its turn while it waits, which stop-check blocks. Returns the
-// updated input for a reviewer dispatch from a non-reviewer caller.
+// background makes the main agent end its turn while it waits, which stop-check blocks. The flag only asks for
+// the foreground: the desktop app still runs the reviewer in the background. Returns the updated input for a
+// reviewer dispatch from a non-reviewer caller.
 function foregroundReviewerInput(payload: JsonObject): JsonObject | undefined {
   if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return undefined;
   if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") return undefined;
