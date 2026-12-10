@@ -41,7 +41,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | Skill | 用途 |
 | --- | --- |
 | [workflow](.agents/skills/workflow/SKILL.md) | 修改程式、測試、設定或 agent 指令文件時的流程：規格確認、最後的檢查、文件同步、review、結束回報與暫停。 |
-| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：原始需求、具體例子、假設與非目標，經使用者確認後才動手。 |
+| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：Goal、具體例子、假設與非目標，經使用者確認後才動手。 |
 | [architecture](.agents/skills/architecture/SKILL.md) | 實作前的設計檢查與 reviewer 的架構診斷：檔案放置、依賴方向、分層與避免多餘的包裝層。 |
 | [testing](.agents/skills/testing/SKILL.md) | 測試分層、各階段跑哪些測試與最後的檢查、一次性測試環境、mock 範圍與預期值來源，並依 TDD 先紅後綠。 |
 | [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小範圍，修好後補上能擋住它的測試。 |
