@@ -20,7 +20,7 @@ covers:
 - `npm run test:node -- --profile affected tests-node/<name>.test.mjs`：執行指定的測試檔或目錄。
 - `npm run ci`：型別檢查、ESLint、建置與測試、`npm pack --dry-run`。
 - `npm run lint:contract`：檢查文件與 skills 引用的指令、選項、本機連結與已移除名稱；修改文件、skills 或 CLI 選項時執行。
-- `.github/workflows/ci.yml`：Windows、Ubuntu、macOS 與 Node 20、22 執行 `npm run ci`，另以打包後的套件執行 `--help` 與 `contract-lint`。
+- `.github/workflows/ci.yml`：Windows、Ubuntu、macOS 與 Node 20、22 執行 `npm run ci`，另以打包後的套件執行 `--help` 與 `contract-lint`。只在推送到 `main` 與 pull request 時觸發，PR 分支上的推送只由 `pull_request` 跑一輪；沒有開 PR 的分支不跑 CI。
 
 ## Flow
 
