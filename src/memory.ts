@@ -2,7 +2,7 @@
 // (--event) injects a bounded two-tier selection; the query form (--query) returns every match.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { Json, JsonObject, hookCwd, hookInvocationNum, hookSessionId, memoryMarkerPath, output } from "./core.js";
+import { Json, JsonObject, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, memoryMarkerPath, output } from "./core.js";
 import { MemoryEntry, PLATFORM_OF, nativeMemoryEntries, singleLine } from "./native-memory.js";
 
 // Limits are counted in characters (code points), the same for Chinese and English, and cover the
@@ -132,6 +132,7 @@ export function memoryContext(options: MemoryOptions): number {
   // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
   if (antigravity && invocationNum !== undefined && invocationNum !== 0) { output({ injectSteps: [] }); return 0; }
   const prompt = options.event === "UserPromptSubmit" ? (typeof payload.prompt === "string" ? payload.prompt : "") : undefined;
+  if (prompt !== undefined && isSubagentNotification(prompt)) return 0;
   let context = "";
   try {
     const marker = sessionMarker(hookSessionId(payload));

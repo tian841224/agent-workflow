@@ -103,3 +103,13 @@ test("Codex gets the same context on its UserPromptSubmit event", () => {
 test("without an installed git-commit skill the hook answers with nothing and no error", () => {
   assert.equal(commitContext("commit push", { root: fixtureTemp("agent-workflow-commit-context-empty-") }), undefined);
 });
+
+// Claude delivers a subagent's completion as a prompt; a report that quotes commits or PRs is not a request for them.
+test("a subagent completion notification injects nothing and leaves the session free to inject on the next real prompt", () => {
+  const session = uniqueSession("notification");
+  for (const prompt of ["<task-notification>\n<task-id>a1</task-id>\n<result>commit a288a05 and PR #8; push and rebase</result>\n</task-notification>", "\n  <task-notification><result>開 PR 並推送</result></task-notification>"]) {
+    assert.equal(commitContext(prompt, { session }), undefined, prompt);
+  }
+  const output = commitContext("開 PR", { session });
+  assert.ok(output && has(output.additionalContext, "SKILL.md") && has(output.additionalContext, "pull-request.md"));
+});

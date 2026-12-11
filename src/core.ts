@@ -63,6 +63,11 @@ export function stdinJson(): JsonObject {
 
 // Hook payload fields differ by platform: Claude and Codex send `session_id` and `cwd`; Antigravity
 // sends `conversationId`, `workspacePaths` and a per-conversation `invocationNum`.
+// Claude Code delivers a background subagent's completion as a prompt that opens with <task-notification>. It is the
+// harness reporting, not the user asking, so the per-prompt hooks that react to the user's words skip it.
+export function isSubagentNotification(prompt: string): boolean {
+  return prompt.trimStart().startsWith("<task-notification>");
+}
 export function hookSessionId(payload: JsonObject): string | undefined {
   for (const value of [payload.session_id, payload.conversationId]) if (typeof value === "string" && value) return value;
   return undefined;
