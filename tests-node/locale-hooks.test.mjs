@@ -15,20 +15,20 @@ test.before(() => {
   const install = spawnSync(process.execPath, [cli, "install", "--non-interactive", "--state-root", join(installedRoot, "state"), "--claude-target", join(installedRoot, "claude"), "--codex-target", join(installedRoot, "codex"), "--antigravity-target", join(installedRoot, "gemini")], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(installedRoot) });
   assert.equal(install.status, 0, install.stderr);
   policy = JSON.parse(readFileSync(join(installedRoot, "state", "runtime", "localization-tw-policy.json"), "utf8"));
-  assert.ok(policy.rules.length > 0);
+  assert.deepEqual(Object.keys(policy), ["terms"], "the core rules stay in AGENTS.md; the policy carries only the vocabulary");
   assert.ok(policy.terms.length > 0);
 });
 
-function assertPolicy(context, includeRules = true) {
-  for (const rule of policy.rules) assert.equal(context.includes(`- ${rule}`), includeRules);
+function assertPolicy(context) {
   for (const term of policy.terms) assert.ok(context.includes(`${term.avoid}→${term.use}`));
+  assert.doesNotMatch(context, /使用臺灣慣用繁體中文|全形標點/, "core rules are not injected");
 }
 
-function hookContext(root, platform, payload, command = "locale-context") {
-  return spawnSync(process.execPath, [join(process.cwd(), "dist", "agent-workflow-hook.mjs"), command, "--platform", platform, "--state-root", join(root, "state")], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(payload) });
+function hookContext(root, platform, payload, command = "locale-context", env = process.env) {
+  return spawnSync(process.execPath, [join(process.cwd(), "dist", "agent-workflow-hook.mjs"), command, "--platform", platform, "--state-root", join(root, "state")], { cwd: process.cwd(), encoding: "utf8", input: JSON.stringify(payload), env });
 }
 
-test("locale-context injects the installed policy with each submitted prompt", () => {
+test("locale-context injects the installed policy on a submitted prompt", () => {
   const claude = hookContext(installedRoot, "Claude", { hook_event_name: "UserPromptSubmit", prompt: "改一下 README" });
   assert.equal(claude.status, 0, claude.stderr);
   const output = JSON.parse(claude.stdout).hookSpecificOutput;
@@ -37,16 +37,49 @@ test("locale-context injects the installed policy with each submitted prompt", (
   assert.equal(JSON.parse(hookContext(installedRoot, "Codex", {}).stdout).hookSpecificOutput.hookEventName, "UserPromptSubmit");
 });
 
-test("locale-context injects the core rules once per session and the vocabulary every time", () => {
-  const session = `locale-once-${process.pid}-${Date.now()}`;
-  const context = (payload) => JSON.parse(hookContext(installedRoot, "Claude", { hook_event_name: "UserPromptSubmit", ...payload }).stdout).hookSpecificOutput.additionalContext;
-  const first = context({ session_id: session });
-  assertPolicy(first);
-  const second = context({ session_id: session });
-  assertPolicy(second, false);
-  assertPolicy(context({ session_id: `${session}-other` }));
-  // Without a session id there is nothing to remember against, so every call carries the rules.
-  for (let call = 0; call < 2; call++) assertPolicy(context({}));
+const uniqueSession = (label) => `locale-${label}-${process.pid}-${Date.now()}`;
+const promptOf = (session) => ({ hook_event_name: "UserPromptSubmit", ...(session ? { session_id: session } : {}) });
+
+test("locale-context injects only the vocabulary, and only on the first prompt of a session", () => {
+  const session = uniqueSession("once");
+  const first = hookContext(installedRoot, "Claude", promptOf(session));
+  assert.equal(first.status, 0, first.stderr);
+  assertPolicy(JSON.parse(first.stdout).hookSpecificOutput.additionalContext);
+  const second = hookContext(installedRoot, "Claude", promptOf(session));
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout.trim(), "");
+  assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf(uniqueSession("other"))).stdout).hookSpecificOutput.additionalContext);
+});
+
+test("locale-context keeps injecting when the payload carries no session id", () => {
+  for (let i = 0; i < 2; i += 1) assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf()).stdout).hookSpecificOutput.additionalContext);
+});
+
+test("locale-context on Codex also injects only on the first prompt of a session", () => {
+  const session = uniqueSession("codex");
+  assertPolicy(JSON.parse(hookContext(installedRoot, "Codex", promptOf(session)).stdout).hookSpecificOutput.additionalContext);
+  assert.equal(hookContext(installedRoot, "Codex", promptOf(session)).stdout.trim(), "");
+});
+
+test("locale-context keeps injecting when the session marker cannot be written", () => {
+  const missing = join(fixtureTemp("agent-workflow-locale-notmp-"), "missing");
+  const env = { ...process.env, TEMP: missing, TMP: missing, TMPDIR: missing };
+  const session = uniqueSession("nomarker");
+  for (let i = 0; i < 2; i += 1) {
+    const result = hookContext(installedRoot, "Claude", promptOf(session), "locale-context", env);
+    assert.equal(result.status, 0, result.stderr);
+    assertPolicy(JSON.parse(result.stdout).hookSpecificOutput.additionalContext);
+  }
+});
+
+test("a compaction session-start makes the next prompt inject the vocabulary again", () => {
+  const session = uniqueSession("compact");
+  const noRepo = fixtureTemp("agent-workflow-locale-compact-cwd-");
+  assert.notEqual(hookContext(installedRoot, "Claude", promptOf(session)).stdout.trim(), "");
+  assert.equal(hookContext(installedRoot, "Claude", promptOf(session)).stdout.trim(), "");
+  const start = hookContext(installedRoot, "Claude", { hook_event_name: "SessionStart", source: "compact", session_id: session, cwd: noRepo }, "session-start");
+  assert.equal(start.status, 0, start.stderr);
+  assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf(session)).stdout).hookSpecificOutput.additionalContext);
 });
 
 test("locale-context on Antigravity injects systemMessage on SessionStart and skips later invocations", () => {

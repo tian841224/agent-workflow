@@ -1,58 +1,27 @@
-import { PRODUCT_VERSION, JsonObject, flag, hookCwd, hookInvocationNum, hookSessionId, option, optionList, parseArgs, runCommand, stateRoot, stdinJson } from "./core.js";
+import { PRODUCT_VERSION, JsonObject, flag, option, parseArgs, stateRoot, stdinJson } from "./core.js";
+import { COMMAND_USAGE } from "./usage.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// The option each command accepts, declared here rather than discovered by reading every module's
+// The options each command accepts, declared here rather than discovered by reading every module's
 // inline reads. This is the registry contract-lint validates documented invocations against, so a
 // documented flag that no command reads is a finding instead of a silently ignored argument.
 // Shorthand for --integration <name>; any other entry of adapters/upstream-manifest.json is reached through --integration.
 const INTEGRATION_FLAGS = ["ponytail", "design-and-refine", "hallmark"];
 const INSTALL_OPTIONS = ["target-agent", "agent", "state-root", "skills", "integration", "ponytail", "design-and-refine", "hallmark", "non-interactive", "dry-run", "claude-target", "codex-target", "antigravity-target"];
-const TASK_TARGET_OPTIONS = ["task-path", "task"];
 export const commandOptions: Record<string, string[]> = {
   install: INSTALL_OPTIONS, repair: INSTALL_OPTIONS, verify: INSTALL_OPTIONS, uninstall: INSTALL_OPTIONS,
-  "migrate-state": ["state-root", "dry-run"],
-  "scratch-run": [...TASK_TARGET_OPTIONS, "cwd"],
-  "memory-context": ["platform", "state-root", "query", "cwd", "auto", "event"],
-  "task-init": [...TASK_TARGET_OPTIONS, "slug", "task-md", "actor", "state-root", "repo-root", "adopt-current-diff", "ignore-preexisting", "paths", "confirmed-by", "as-user"],
-  "task-write": [...TASK_TARGET_OPTIONS, "state-root", "repo-root", "adopt-current-diff", "ignore-preexisting"],
-  reclassify: [...TASK_TARGET_OPTIONS, "confirmed-by-user", "reason", "actor", "state-root", "repo-root"],
-  "task-report": [...TASK_TARGET_OPTIONS, "repo-root"],
-  "close-task": [...TASK_TARGET_OPTIONS, "actor", "confirmed-by-user", "repo-root"],
-  pause: ["task", "actor"], block: ["task", "actor"], resume: ["task", "actor"], supersede: ["task", "actor"],
-  waive: ["task", "actor", "confirmed-by-user", "requirement-id"],
-  "approve-intent": [...TASK_TARGET_OPTIONS, "confirmed-by", "as-user"],
-  "evidence-run": [...TASK_TARGET_OPTIONS, "requirement-id", "summary", "actor", "cwd", "timeout"],
-  "review-record": [...TASK_TARGET_OPTIONS, "role", "result", "summary", "repo-root", "state-root", "expected-workspace-sha256", "cause", "cause-evidence", "cause-round", "cause-paths", "cause-miss-category", "cause-introduced-by", "cause-proposed-change"],
-  learn: ["action", "state-root", "scope", "project-id", "cwd", "kind", "topic", "content", "source-event", "supersedes", "forget", "id", "reason", "approved-by-user", "tags", "paths"],
-  knowledge: ["action", "state-root", "scope", "project-id", "cwd", "query", "limit", "topic", "content", "id", "approved-by-user"],
-  "skill-draft": ["action", "state-root", "name", "status", "project-id", "cwd", "min-occurrences", "description", "content", "cluster-id", "source-entry", "note", "approved-by-user"],
-  "memory-review": ["action", "state-root", "decision"],
-  "review-cause": ["action", "state-root", "cause", "status", "id", "task-path", "evidence", "round", "paths", "min-occurrences", "miss-category", "introduced-by", "proposed-change"],
-  "project-resolver": ["path", "state-root"],
-  "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "task-path"],
-  "pre-review": ["path", ...TASK_TARGET_OPTIONS],
-  "contract-lint": ["root"],
-  "policy-matrix": ["policy-path", "mode", "task-type"]
+  "final-check": ["cwd", "command", "state-root"],
+  "review-mark": ["cwd", "prepare", "spec", "result", "role", "summary", "security-boundary", "skip-reason", "state-root"],
+  pause: ["cwd", "reason", "state-root"],
+  "project-doc": ["action", "paths", "doc", "doc-root", "repo-root", "dry-run", "state-root"],
+  "memory-context": ["platform", "event", "query", "cwd"],
+  "contract-lint": ["root"]
 };
 const commands = Object.keys(commandOptions);
 
-async function commandHelp(command: string, options: Set<string>): Promise<string> {
-  const lines = [`Usage: agent-workflow ${command} [options]`, "", "Options:", ...[...options].map((name) => `  --${name}`)];
-  if (command === "task-init" || command === "task-write") {
-    const { classificationHelp } = await import("./lifecycle/task-schema.js");
-    lines.push(
-      "",
-      "Input: pipe one JSON object on stdin.",
-      command === "task-init"
-        ? 'Example: {"code_change":true,"managed_change":true,"task_type":"fix","impact_scope":"file","impact_effect":"local_behavior","impact_confidence":"high"}'
-        : 'Example: {"impact_confidence":"high"}',
-      "",
-      "Classification values (from schemas/task.schema.json):",
-      classificationHelp()
-    );
-  }
-  return `${lines.join("\n")}\n`;
+function commandHelp(command: string, options: Set<string>): string {
+  return `${[`Usage: agent-workflow ${command} [options]`, "", "Options:", ...[...options].map((name) => `  --${name}`)].join("\n")}\n`;
 }
 
 function usage(): void {
@@ -73,18 +42,15 @@ async function main(): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  // Everything after a bare `--` is the command evidence-run executes, not this CLI's own options.
-  const separator = rest.indexOf("--");
-  const trailing = separator === -1 ? [] : rest.slice(separator + 1);
-  const parsed = parseArgs(separator === -1 ? rest : rest.slice(0, separator));
+  const parsed = parseArgs(rest);
   const allowedOptions = new Set(commandOptions[command]);
   if (parsed.values.has("help") || rest.includes("-h")) {
-    process.stdout.write(await commandHelp(command, allowedOptions));
+    process.stdout.write(commandHelp(command, allowedOptions));
     return;
   }
   const unknown = [...parsed.values.keys()].filter((key) => !allowedOptions.has(key));
   if (unknown.length) {
-    process.stderr.write(`Unknown option(s) for ${command}: ${unknown.map((key) => `--${key}`).join(", ")}; allowed: ${[...allowedOptions].map((key) => `--${key}`).join(", ") || "(none)"}\n`);
+    process.stderr.write(`Unknown option(s) for ${command}: ${unknown.map((key) => `--${key}`).join(", ")}; allowed: ${[...allowedOptions].map((key) => `--${key}`).join(", ") || "(none)"}${COMMAND_USAGE[command] ? `\n用法範例：${COMMAND_USAGE[command]}` : ""}\n`);
     process.exitCode = 2;
     return;
   }
@@ -104,88 +70,19 @@ async function main(): Promise<void> {
   else if (command === "repair") process.exitCode = await (await import("./installer.js")).install(installOptions("Repair"));
   else if (command === "verify") process.exitCode = await (await import("./installer.js")).install(installOptions("Verify"));
   else if (command === "uninstall") process.exitCode = await (await import("./installer.js")).install(installOptions("Uninstall"));
-  else if (command === "migrate-state") { process.stdout.write(`${JSON.stringify((await import("./installer.js")).migrateState(option(parsed.values, "state-root", stateRoot()), flag(parsed.values, "dry-run")))}\n`); }
-  else if (command === "memory-context") {
-    const platform = option(parsed.values, "platform", "Codex");
-    const requestedEvent = option(parsed.values, "event");
-    const event: "SessionStart" | "UserPromptSubmit" | undefined = requestedEvent === "SessionStart" || requestedEvent === "UserPromptSubmit" ? requestedEvent : undefined;
-    if (requestedEvent && !event) throw new Error("memory-context: --event must be SessionStart or UserPromptSubmit");
-    let payload: JsonObject = {};
-    if (event || platform.toLowerCase() === "antigravity") { try { payload = stdinJson(); } catch { payload = {}; } }
-    const invocationNum = platform.toLowerCase() === "antigravity" ? hookInvocationNum(payload) : undefined;
-    if (platform.toLowerCase() === "antigravity" && invocationNum !== undefined && invocationNum !== 0) { process.stdout.write(`${JSON.stringify({ injectSteps: [] })}\n`); return; }
-    const sessionId = hookSessionId(payload);
-    (await import("./knowledge.js")).memoryContext(
-      platform,
-      option(parsed.values, "state-root", stateRoot()),
-      option(parsed.values, "query"),
-      option(parsed.values, "cwd", hookCwd(payload)),
-      invocationNum,
-      flag(parsed.values, "auto"),
-      event ? { event, prompt: typeof payload.prompt === "string" ? payload.prompt : undefined, sessionId } : undefined
-    );
-  }
-  else if (command === "knowledge") process.exitCode = (await import("./knowledge.js")).knowledge(option(parsed.values, "action", "Search"), parsed.values);
-  else if (command === "project-resolver") process.exitCode = (await import("./misc.js")).projectResolver(option(parsed.values, "path", parsed.positionals[0] || process.cwd()), option(parsed.values, "state-root", stateRoot()));
-  else if (command === "policy-matrix") process.exitCode = (await import("./policy-matrix.js")).policyMatrixCommand(option(parsed.values, "policy-path") || undefined, option(parsed.values, "mode", "digests"), option(parsed.values, "task-type"));
-  else if (command === "contract-lint") process.exitCode = (await import("./contract-lint.js")).contractLint(option(parsed.values, "root", parsed.positionals[0] || process.cwd()), commandOptions);
-  else if (command === "pre-review") process.exitCode = (await import("./misc.js")).preReview(option(parsed.values, "path", parsed.positionals[0] || process.cwd()), option(parsed.values, "task-path", option(parsed.values, "task")));
-  else if (command === "review-cause") process.exitCode = (await import("./records.js")).reviewCause(parsed.values);
-  else if (command === "learn") process.exitCode = (await import("./learning.js")).learn(parsed.values);
-  else if (command === "skill-draft") process.exitCode = (await import("./learning.js")).skillDraft(parsed.values);
+  else if (command === "final-check") process.exitCode = (await import("./worktree-commands.js")).finalCheck(parsed.values);
+  else if (command === "review-mark") process.exitCode = (await import("./worktree-commands.js")).reviewMark(parsed.values);
+  else if (command === "pause") process.exitCode = (await import("./worktree-commands.js")).pause(parsed.values);
   else if (command === "project-doc") process.exitCode = (await import("./project-doc.js")).projectDoc(parsed.values);
-  else if (command === "task-init") {
-    const slug = option(parsed.values, "slug");
-    const explicitTask = option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ""));
-    if (slug && explicitTask) {
-      process.stdout.write(`${JSON.stringify({ valid: false, errors: ["task-init: pass either --task-path or --slug, not both"] })}\n`);
-      process.exitCode = 1;
-    } else {
-      process.exitCode = (await import("./lifecycle/index.js")).taskInit(explicitTask || ".", stdinJson(), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"), true, {}, optionList(parsed.values, "paths"), { confirmedBy: option(parsed.values, "confirmed-by"), asUser: flag(parsed.values, "as-user") }, flag(parsed.values, "ignore-preexisting"), slug, option(parsed.values, "task-md"));
-    }
-  }
-  else if (command === "task-write") process.exitCode = (await import("./lifecycle/index.js")).taskWrite(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()), flag(parsed.values, "adopt-current-diff"), undefined, true, false, flag(parsed.values, "ignore-preexisting"));
-  else if (command === "task-report") process.exitCode = (await import("./task-report.js")).taskReport(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "repo-root", process.cwd()));
-  else if (command === "close-task") process.exitCode = (await import("./lifecycle/index.js")).closeTask(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "actor", "cli"), option(parsed.values, "confirmed-by-user"), option(parsed.values, "repo-root", process.cwd()));
-  else if (command === "approve-intent") process.exitCode = (await import("./lifecycle/index.js")).approveIntent(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "confirmed-by"), flag(parsed.values, "as-user"));
-  else if (command === "scratch-run") {
-    if (!trailing.length) throw new Error("scratch-run requires a command after --");
-    const requested = option(parsed.values, "task-path", option(parsed.values, "task"));
-    let ownedTask: string | undefined;
-    if (requested) {
-      const store = await import("./lifecycle/task-store.js");
-      ownedTask = store.taskPath(requested);
-      store.assertMutable(store.task(ownedTask), "scratch-run", store.RUNNING_STATUSES);
-    }
-    const result = runCommand(trailing, option(parsed.values, "cwd", process.cwd()), { taskPath: ownedTask });
-    process.stdout.write(`${JSON.stringify({ valid: !result.error && result.status === 0, exit_code: result.status ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString(), ...(result.error ? { errors: [result.error.message] } : {}) })}\n`);
-    process.exitCode = result.error ? 1 : result.status ?? 1;
-  }
-  else if (command === "evidence-run") {
-    const rawTimeout = parsed.values.has("timeout") ? option(parsed.values, "timeout") : undefined;
-    const timeoutSeconds = rawTimeout !== undefined ? (rawTimeout ? Number(rawTimeout) : Number.NaN) : undefined;
-    process.exitCode = (await import("./lifecycle/index.js")).evidenceRun(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), optionList(parsed.values, "requirement-id"), option(parsed.values, "summary"), option(parsed.values, "actor", "agent"), trailing, option(parsed.values, "cwd", process.cwd()), timeoutSeconds);
-  }
-  else if (command === "reclassify") process.exitCode = (await import("./lifecycle/index.js")).reclassify(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), stdinJson(), option(parsed.values, "confirmed-by-user"), option(parsed.values, "reason"), option(parsed.values, "actor", "cli"), option(parsed.values, "state-root") || undefined, option(parsed.values, "repo-root", process.cwd()));
-  else if (command === "review-record") {
-    const cause = option(parsed.values, "cause"); const causeEvidence = option(parsed.values, "cause-evidence"); const causeRound = option(parsed.values, "cause-round"); const causePaths = optionList(parsed.values, "cause-paths");
-    const causeMissCategory = option(parsed.values, "cause-miss-category"); const causeIntroducedBy = option(parsed.values, "cause-introduced-by"); const causeProposedChange = option(parsed.values, "cause-proposed-change");
-    const causeInput = cause || causeEvidence || causeRound || causePaths.length
-      ? { round: Number(causeRound), cause, evidence: causeEvidence, paths: causePaths, missCategory: causeMissCategory || undefined, introducedBy: causeIntroducedBy || undefined, proposedChange: causeProposedChange || undefined }
-      : undefined;
-    process.exitCode = (await import("./lifecycle/index.js")).reviewRecord(option(parsed.values, "task-path", option(parsed.values, "task", parsed.positionals[0] || ".")), option(parsed.values, "role"), option(parsed.values, "result"), option(parsed.values, "summary"), option(parsed.values, "repo-root", process.cwd()), causeInput, option(parsed.values, "state-root") || undefined, option(parsed.values, "expected-workspace-sha256"));
-  }
-  else if (command === "memory-review") process.exitCode = (await import("./memory-review.js")).memoryReview(parsed.values);
-  else if (["pause", "block", "resume", "supersede", "waive"].includes(command)) {
-    const lifecycleModule = await import("./lifecycle/index.js");
-    const target = option(parsed.values, "task", parsed.positionals[0] || ".");
-    const state = lifecycleModule.transitionTask(target, command as "pause" | "block" | "resume" | "supersede" | "waive", option(parsed.values, "actor", "cli"), option(parsed.values, "confirmed-by-user"), option(parsed.values, "requirement-id"));
-    const lifecycle = state.lifecycle as JsonObject | undefined;
-    process.stdout.write(`${JSON.stringify({ valid: true, task: state.id, status: lifecycle?.status, state_revision: state.state_revision, ...(["in_progress", "paused", "blocked"].includes(String(lifecycle?.status || "")) ? { next: lifecycleModule.nextForState(state, lifecycleModule.taskPath(target), process.cwd()) } : {}) })}\n`);
-  }
+  else if (command === "contract-lint") process.exitCode = (await import("./contract-lint.js")).contractLint(option(parsed.values, "root", parsed.positionals[0] || process.cwd()), commandOptions);
   else {
-    process.stderr.write(`Node runtime command is not implemented yet: ${command}\n`);
-    process.exitCode = 1;
+    const requested = option(parsed.values, "event");
+    if (requested && requested !== "SessionStart" && requested !== "UserPromptSubmit") throw new Error("memory-context: --event must be SessionStart or UserPromptSubmit");
+    const event = requested ? requested as "SessionStart" | "UserPromptSubmit" : undefined;
+    // A hook that cannot read its payload still answers (with nothing) instead of failing the prompt.
+    let payload: JsonObject = {};
+    if (event) { try { payload = stdinJson(); } catch { payload = {}; } }
+    process.exitCode = (await import("./memory.js")).memoryContext({ platform: option(parsed.values, "platform") || undefined, event, query: option(parsed.values, "query"), cwd: option(parsed.values, "cwd") || undefined, payload });
   }
 }
 

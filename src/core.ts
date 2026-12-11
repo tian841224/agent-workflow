@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { homedir, hostname } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { homedir, hostname, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createScratch, releaseScratch, runScratchCommand, sweepScratch } from "./scratch.js";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
 
-export const PRODUCT_VERSION = "7.0.0-dev.0";
+export const PRODUCT_VERSION = "8.0.0";
 
 export function stateRoot(value?: string): string {
   return resolve(value || process.env.AGENT_WORKFLOW_STATE_ROOT || join(homedir(), ".agent-workflow"));
@@ -78,6 +77,23 @@ export function hookInvocationNum(payload: JsonObject): number | undefined {
   return undefined;
 }
 
+// Per-session record of the memory memory-context already injected. It lives in the OS temp
+// directory because it only matters while the session's context still holds that memory.
+export function memoryMarkerPath(sessionId: string): string {
+  return join(tmpdir(), `agent-workflow-memory-${sha256(sessionId).slice(0, 16)}.json`);
+}
+
+// Per-session record that locale-context already injected the vocabulary; session-start removes it
+// on compaction, when the context that held the list is gone.
+export function localeMarkerPath(sessionId: string): string {
+  return join(tmpdir(), `agent-workflow-locale-${sha256(sessionId).slice(0, 16)}`);
+}
+
+// Per-session record of the git-commit files commit-context already injected; session-start removes it on compaction too.
+export function commitMarkerPath(sessionId: string): string {
+  return join(tmpdir(), `agent-workflow-commit-${sha256(sessionId).slice(0, 16)}.json`);
+}
+
 export function output(value: Json): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
@@ -90,8 +106,8 @@ export type ProjectIdentity = { projectId: string; worktreeId: string; root: str
 
 // Matches the pre-Node project_id formula exactly (git-common-dir + remote + root-commit
 // fingerprint) so existing ~/.agent-workflow/projects/<id> directories keep resolving.
-// The CLI is a short-lived process and one command asks for the same path several times (plan,
-// gate and evidence each resolve it), so the three git calls below run once per path.
+// A short-lived process can ask for the same path more than once, so the three git calls below run
+// once per path.
 const identityCache = new Map<string, ProjectIdentity>();
 export function projectIdentity(path: string): ProjectIdentity {
   const resolvedPath = resolve(path);
@@ -123,6 +139,19 @@ export function normal(path: string): string {
   const normalized = resolve(path).replaceAll("\\", "/").replace(/\/+$/, "");
   // Case-sensitive filesystems (ext4, APFS) treat two spellings as distinct files; folding there would merge real identities
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+// The path with every symbolic link resolved. A path that does not exist yet (a file about to be created)
+// takes the real path of its nearest existing ancestor and keeps the rest as written, so it compares
+// equal to the real paths git reports (macOS reaches /var through /private/var).
+export function realPathOf(path: string): string {
+  const absolute = resolve(path);
+  const rest: string[] = [];
+  for (let current = absolute; ; current = dirname(current)) {
+    try { return join(realpathSync.native(current), ...rest); } catch { /* not there yet: try the parent */ }
+    if (dirname(current) === current) return absolute;
+    rest.unshift(basename(current));
+  }
 }
 
 export function isWithin(path: string, parent: string): boolean {
@@ -172,32 +201,38 @@ export function windowsShim(argv: string[], cwd: string): { file: string; args: 
   return { file: process.env.ComSpec || "cmd.exe", args: ["/d", "/v:off", "/s", "/c", `"${[launcher, ...argv.slice(1).map(quote)].join(" ")}"`], verbatim: true };
 }
 
-// Runs a recorded command for evidence-run. Its output is hashed, never parsed, so the
-// buffer cap only has to be large enough that a verbose test run is not misreported as a failure.
-export function runCommand(argv: string[], cwd: string, context: { taskPath?: string; root?: string; timeoutMs?: number } = {}): { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error } {
-  let shim: ReturnType<typeof windowsShim>;
-  try { shim = windowsShim(argv, cwd); }
-  catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String((error as Error).message)), error: error as Error }; }
+// Runs a command in its own scratch (isolated TEMP). Its output is streamed or discarded, never parsed, so the buffer cap only has to be
+// large enough that a verbose run is not misreported as a failure. With inherit, the command writes
+// straight to this process's stdout/stderr and the returned buffers are empty. env is added to this process's environment.
+type RunContext = { root?: string; inherit?: boolean; env?: Record<string, string> };
+type RunResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
+
+function runInScratch(shim: { file: string; args: string[]; verbatim: boolean }, cwd: string, context: RunContext): RunResult {
   const { file, args, verbatim } = shim;
   const root = stateRoot(context.root || process.env.AGENT_WORKFLOW_SCRATCH_ROOT);
   sweepScratch(root, { deadline: Date.now() + 100 });
-  const scratch = createScratch({ root, kind: context.taskPath ? "task" : "run", owner: context.taskPath || `command:${process.pid}`, taskPath: context.taskPath });
+  const scratch = createScratch({ root, owner: `command:${process.pid}` });
   try {
-    return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim, ...(context.timeoutMs ? { timeoutMs: context.timeoutMs } : {}) });
-    } finally {
-      releaseScratch(scratch, !context.taskPath);
-      if (context.taskPath) sweepScratch(root, { taskPath: context.taskPath });
-    }
+    return runScratchCommand(scratch, { file, args, cwd, maxBuffer: GIT_MAX_BUFFER, verbatim, ...(context.env ? { env: { ...process.env, ...context.env } } : {}), ...(context.inherit ? { inherit: true } : {}) });
+  } finally {
+    releaseScratch(scratch);
+  }
 }
 
-export function mustGit(cwd: string, args: string[]): string {
-  return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER });
+export function runCommand(argv: string[], cwd: string, context: RunContext = {}): RunResult {
+  let shim: ReturnType<typeof windowsShim>;
+  try { shim = windowsShim(argv, cwd); }
+  catch (error) { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.from(String((error as Error).message)), error: error as Error }; }
+  return runInScratch(shim, cwd, context);
 }
 
-export function removeIfUnmodified(path: string, digest: string): boolean {
-  if (!existsSync(path) || sha256(readFileSync(path)) !== digest) return false;
-  rmSync(path, { force: true });
-  return true;
+// A command line as the project wrote it, run by the platform shell the way Node's `shell: true` does
+// (cmd.exe /d /s /c "..." on Windows, sh -c elsewhere), so pipes, && and environment expansion work.
+export function runShell(command: string, cwd: string, context: RunContext = {}): RunResult {
+  const shim = process.platform === "win32"
+    ? { file: process.env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `"${command}"`], verbatim: true }
+    : { file: "/bin/sh", args: ["-c", command], verbatim: false };
+  return runInScratch(shim, cwd, context);
 }
 
 export type Frontmatter = Record<string, string | boolean | string[]>;
@@ -229,23 +264,18 @@ export function frontmatterBody(content: string): string {
   return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 }
 
-export function setFrontmatter(content: string, name: string, value: string): string {
-  const line = `${name}: ${value}`;
-  const expression = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:.*$`, "m");
-  if (expression.test(content)) return content.replace(expression, line);
-  return content.replace(/^---\r?\n/, (header) => `${header}${line}\n`);
-}
+export type OptionValue = string | boolean | (string | boolean)[];
 
-// A repeated flag accumulates instead of overwriting. `--id a --id b` used to keep only "b", which
-// is the shape an agent naturally writes for a multi-value option and silently lost half its input.
-export function parseArgs(argv: string[]): { positionals: string[]; values: Map<string, string | boolean | string[]> } {
+// A repeated flag is collected into an array instead of overwriting, so `option` can refuse the
+// repetition rather than silently keep only the last value. A bare flag stays `true` inside the array, so a repeated
+// option that takes text can tell a missing value from the text "true".
+export function parseArgs(argv: string[]): { positionals: string[]; values: Map<string, OptionValue> } {
   const positionals: string[] = [];
-  const values = new Map<string, string | boolean | string[]>();
+  const values = new Map<string, OptionValue>();
   const add = (key: string, value: string | boolean): void => {
     const existing = values.get(key);
     if (existing === undefined) values.set(key, value);
-    else if (Array.isArray(existing)) values.set(key, [...existing, String(value)]);
-    else values.set(key, [String(existing), String(value)]);
+    else values.set(key, [...(Array.isArray(existing) ? existing : [existing]), value]);
   };
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index];
@@ -253,13 +283,17 @@ export function parseArgs(argv: string[]): { positionals: string[]; values: Map<
       positionals.push(item);
       continue;
     }
-    const [key, inline] = item.slice(2).split("=", 2);
-    if (inline !== undefined) {
-      add(key, inline);
+    // Only the first "=" separates the name: a value such as `--command=go test -run=X ./...` keeps the rest whole.
+    const body = item.slice(2);
+    const equals = body.indexOf("=");
+    if (equals !== -1) {
+      add(body.slice(0, equals), body.slice(equals + 1));
       continue;
     }
+    const key = body;
+    // An empty argument ("") is a value, so `--summary ""` is an empty summary rather than a bare flag.
     const next = argv[index + 1];
-    if (!next || next.startsWith("--")) {
+    if (next === undefined || next.startsWith("--")) {
       add(key, true);
     } else {
       add(key, next);
@@ -270,34 +304,14 @@ export function parseArgs(argv: string[]): { positionals: string[]; values: Map<
 }
 
 // A single-value option refuses to guess which repetition was meant, rather than picking one.
-export function option(values: Map<string, string | boolean | string[]>, name: string, fallback = ""): string {
+export function option(values: Map<string, OptionValue>, name: string, fallback = ""): string {
   const value = values.get(name);
   if (Array.isArray(value)) throw new Error(`duplicate option --${name} (given ${value.length} times); --${name} takes a single value`);
   return typeof value === "string" ? value : fallback;
 }
 
-// The multi-value read: accepts repeated flags, a comma-separated value, or any mix of the two.
-export function optionList(values: Map<string, string | boolean | string[]>, name: string): string[] {
-  const value = values.get(name);
-  const raw = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-  return raw.flatMap((item) => item.split(",")).map((item) => item.trim()).filter(Boolean);
-}
-
-export function flag(values: Map<string, string | boolean | string[]>, name: string): boolean {
+export function flag(values: Map<string, OptionValue>, name: string): boolean {
   return values.get(name) === true;
-}
-
-// Resolves a schemas/<name> path next to the running module: a package bundle keeps schemas/
-// beside dist/, while an installed bundle keeps it one directory up from the runtime module.
-export function schemaPath(name: string): string {
-  const bundleDirectory = dirname(fileURLToPath(import.meta.url));
-  const packageCandidate = join(bundleDirectory, "..", "schemas", name);
-  if (existsSync(packageCandidate)) return packageCandidate;
-  const bundleCandidate = join(bundleDirectory, "schemas", name);
-  if (existsSync(bundleCandidate)) return bundleCandidate;
-  // The PATH copy of the bundle sits on its own, away from the schemas the install laid down, so a
-  // bundle that cannot find them beside itself falls back to the installed runtime.
-  return join(stateRoot(), "runtime", "schemas", name);
 }
 
 export function canonicalJson(value: Json): string {
@@ -308,39 +322,116 @@ export function canonicalJson(value: Json): string {
 
 // Lock dir create is atomic on NTFS and POSIX alike (mkdirSync throws EEXIST if held), so this
 // needs no extra dependency. Atomics.wait gives a real synchronous sleep between retries.
-// The lock dir carries an "owner" record file (token, pid, hostname): a stale reclaim renames the whole dir aside
-// (atomic) before removing it, and release only unlinks the dir if its owner token still matches —
-// this stops a just-finished slow owner from deleting a newer claimant's lock (both were racing
-// unconditional rmSync of the same path before this).
-// A timeout alone cannot tell a crashed holder from a slow one, so a same-machine lock is reclaimed
-// only once its pid is confirmed dead; another host's liveness is unknowable here, so it falls back
-// to the timeout on its own.
-function ownerIsGone(ownerFile: string): boolean {
-  let record: JsonObject;
-  try { record = readJson(ownerFile); } catch { return true; } // no readable owner record left to protect
-  if (String(record.hostname || "") !== hostname()) return true;
-  const pid = Number(record.pid);
-  if (!Number.isInteger(pid) || pid <= 0) return true;
-  try { process.kill(pid, 0); return false; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "EPERM"; } // EPERM: alive, just not ours to signal
+// The lock dir carries an "owner" record file (token, pid, hostname, and on Linux the process start
+// time, boot id and pid namespace). Release only removes the dir while its token is still ours, so a slow owner
+// whose lock was reclaimed cannot delete a newer claimant's lock.
+export class LockBusyError extends Error {
+  constructor(readonly lockPath: string, waitedMs: number) {
+    super(`${lockPath} is held by another agent-workflow process (waited ${Math.round(waitedMs / 1000)}s)`);
+  }
 }
 
-export function withFileLock<T>(lockPath: string, fn: () => T, staleMs = 5 * 60 * 1000): T {
+// The owner record is written right after mkdir, so a lock without one for this long was left by a
+// process that died in between.
+const ORPHAN_LOCK_MS = 3000;
+// A reclaim holds its guard only between two reads and a rename, so a guard this old was left by a
+// waiter that died mid-reclaim. Kept below the hooks' 5-second wait so a leftover guard expires
+// before they give up.
+const RECLAIM_GUARD_MS = 2000;
+
+// Identifies one run of a process beyond its pid, which the OS reuses. Linux only: field 22 of
+// /proc/<pid>/stat is the start time in clock ticks since boot, and boot_id changes on every boot.
+// Elsewhere both are undefined and a live pid counts as the owner.
+function processStat(pid: number): string[] | undefined {
+  try { return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\)\s+/s, "").split(" "); } catch { return undefined; }
+}
+function processStart(pid: number): string | undefined { return processStat(pid)?.[19] || undefined; }
+// Field 3 of /proc/<pid>/stat: Z (zombie) and X (dead) mean the process has ended and only awaits reaping.
+function processEnded(pid: number): boolean { return /^[ZX]$/.test(processStat(pid)?.[0] ?? ""); }
+// The same pid names different processes in different pid namespaces (containers sharing a state root
+// and hostname), so a pid is only meaningful where the namespace matches.
+function pidNamespace(): string | undefined {
+  try { return readlinkSync("/proc/self/ns/pid") || undefined; } catch { return undefined; }
+}
+function bootId(): string | undefined {
+  try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined; } catch { return undefined; }
+}
+
+// A same-machine lock is reclaimed as soon as its owner process is confirmed gone: the pid no longer
+// exists or is a zombie, or on Linux it now belongs to a process with another start time or the
+// record is from an earlier boot. A record from another pid namespace cannot be checked by pid, so it
+// is judged by age like another host's. A live owner is never reclaimed, however old: a timeout cannot tell a slow holder
+// from a crashed one. Another host's liveness is unknowable here, so only there does age alone decide.
+function lockIsStale(lockPath: string, ownerFile: string, staleMs: number): boolean {
+  const age = Date.now() - statSync(lockPath).mtimeMs;
+  let record: JsonObject;
+  try { record = readJson(ownerFile); } catch { return age > ORPHAN_LOCK_MS; }
+  if (String(record.hostname || "") !== hostname()) return age > staleMs;
+  const namespace = pidNamespace();
+  if (typeof record.pid_ns === "string" && record.pid_ns !== namespace) return age > staleMs;
+  const pid = Number(record.pid);
+  if (!Number.isInteger(pid) || pid <= 0) return age > ORPHAN_LOCK_MS;
+  try { process.kill(pid, 0); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") return true; } // EPERM: alive, just not ours to signal
+  const differs = (recorded: Json | undefined, current: string | undefined): boolean => typeof recorded === "string" && current !== undefined && recorded !== current;
+  return processEnded(pid) || differs(record.boot_id, bootId()) || differs(record.start_time, processStart(pid));
+}
+
+// Two waiters can judge the same lock left over at once; without a guard the slower one would move
+// away the lock the faster one has just taken. The guard serialises reclaims, and the lock is judged
+// again inside it before it is moved aside. The guard carries its creator's token so a waiter that
+// judged it left over removes it only while it is still the same guard, and only its creator removes
+// it afterwards. A guard replaced between the final token read and the removal is not detectable.
+function reclaimStaleLock(lockPath: string, ownerFile: string, staleMs: number): boolean {
+  const guard = `${lockPath}.reclaim`, tokenFile = join(guard, "token"), token = randomUUID();
+  const guardToken = (): string => { try { return readFileSync(tokenFile, "utf8"); } catch { return ""; } };
+  try { mkdirSync(guard); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const seen = guardToken();
+    if (Date.now() - statSync(guard).mtimeMs > RECLAIM_GUARD_MS && guardToken() === seen) rmSync(guard, { recursive: true, force: true });
+    return false;
+  }
+  try {
+    writeFileSync(tokenFile, token);
+    if (!lockIsStale(lockPath, ownerFile, staleMs)) return false;
+    const stale = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+    renameSync(lockPath, stale); // atomic hand-off: any late original owner now targets an orphaned path
+    rmSync(stale, { recursive: true, force: true });
+    return true;
+  } finally { if (guardToken() === token) rmSync(guard, { recursive: true, force: true }); }
+}
+
+// Windows keeps a removed directory "delete pending" while any process still has a handle inside it (a waiter reading
+// the owner record as the holder releases), and creating or writing under that name meanwhile fails with EPERM, EACCES
+// or EBUSY rather than EEXIST. There it is the lock being handed over, so it is waited for like a held lock; elsewhere
+// those codes are a real permission problem and fail at once.
+const windowsBusy = (code: string | undefined): boolean => process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY");
+
+// waitMs bounds how long a caller waits for a live holder before LockBusyError; a hook passes a
+// value well inside its platform timeout so it can answer instead of being killed.
+export function withFileLock<T>(lockPath: string, fn: () => T, options: { waitMs?: number; staleMs?: number } = {}): T {
+  const waitMs = options.waitMs ?? 30 * 1000;
+  const staleMs = options.staleMs ?? 5 * 60 * 1000;
   const owner = randomUUID();
   const ownerFile = join(lockPath, "owner");
   mkdirSync(dirname(lockPath), { recursive: true }); // the lock can be the first thing ever written under a fresh state root
-
+  const started = Date.now();
+  const start = processStart(process.pid), boot = bootId();
+  const namespace = pidNamespace();
+  const identity = { ...(start ? { start_time: start } : {}), ...(boot ? { boot_id: boot } : {}), ...(namespace ? { pid_ns: namespace } : {}) };
   for (;;) {
-    try { mkdirSync(lockPath); writeJson(ownerFile, { token: owner, pid: process.pid, hostname: hostname(), acquired_at: now() }); break; }
+    let created = false;
+    try { mkdirSync(lockPath); created = true; writeJson(ownerFile, { token: owner, pid: process.pid, hostname: hostname(), ...identity, acquired_at: now() }); break; }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > staleMs && ownerIsGone(ownerFile)) {
-          const stale = `${lockPath}.stale.${process.pid}.${Date.now()}`;
-          renameSync(lockPath, stale); // atomic hand-off: any late original owner now targets an orphaned path
-          rmSync(stale, { recursive: true, force: true });
-        }
+      const code = (error as NodeJS.ErrnoException).code;
+      // A directory this call just made without an owner record is nobody's lock; leaving it would make every waiter
+      // wait for it to age out as an orphan.
+      if (created) try { rmSync(lockPath, { recursive: true, force: true }); } catch { /* left for the orphan rule */ }
+      if (code !== "EEXIST" && !windowsBusy(code)) throw error;
+      if (code === "EEXIST") try {
+        if (lockIsStale(lockPath, ownerFile, staleMs) && reclaimStaleLock(lockPath, ownerFile, staleMs)) continue;
       } catch { /* another process cleared, reclaimed, or re-acquired it first */ }
+      if (Date.now() - started >= waitMs) throw new LockBusyError(lockPath, Date.now() - started);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.floor(Math.random() * 20));
     }
   }
@@ -351,86 +442,7 @@ export function withFileLock<T>(lockPath: string, fn: () => T, staleMs = 5 * 60 
   }
 }
 
-// The one blessed read-modify-write for a shared JSON file: lock, read, mutate in place, bump
-// revision, write. A mutex under one function beats optimistic CAS since every writer routes here.
-// Generic across every JSON state file this runtime owns (task.json, orchestration index,
-// review-cause/retro records) — not task.json-specific despite the historical name pressure.
-export function mutateJsonState<T extends JsonObject>(path: string, mutator: (state: T) => void): T {
-  return withFileLock(`${path}.lock`, () => {
-    const state = (existsSync(path) ? readJson(path) : {}) as T;
-    mutator(state);
-    (state as JsonObject).state_revision = Number((state as JsonObject).state_revision || 0) + 1;
-    writeJson(path, state);
-    return state;
-  });
-}
-
-export function workspaceFingerprint(cwd: string): string {
-  const head = git(cwd, ["rev-parse", "HEAD"]);
-  const diffSha = sha256(git(cwd, ["diff", "--binary", "HEAD"]).stdout);
-  const untracked = git(cwd, ["status", "--porcelain=v1", "--untracked-files=all"]).stdout
-    .split(/\r?\n/).filter((line) => line.startsWith("?? ")).map((line) => line.slice(3).trim()).sort();
-  const manifest = untracked.map((relPath) => {
-    try { return `${relPath}:${sha256(readFileSync(resolve(cwd, relPath)))}`; }
-    catch { return `${relPath}:missing`; }
-  }).join("\n");
-  return sha256(`${head.status === 0 ? head.stdout.trim() : ""}|${diffSha}|${manifest}`);
-}
-
-// Scoped counterpart to workspaceFingerprint: hashes only the diff of the paths a role actually
-// reviewed against the base it reviewed them at. An unrelated edit elsewhere in the repo no longer
-// invalidates the review, while any change inside the reviewed scope still does.
-export function diffFingerprint(cwd: string, base: string, paths: string[]): string {
-  const scope = [...new Set(paths.map((value) => value.trim()).filter(Boolean))].sort();
-  // An empty pathspec makes `git diff base --` and `git ls-files --` scan the whole repository.
-  if (!scope.length) return sha256(`${base}||${sha256("")}|`);
-  const diff = git(cwd, ["diff", "--binary", base, "--", ...scope]);
-  if (diff.status !== 0) throw new Error(`diff-fingerprint: git diff failed for base ${base}: ${diff.stderr.trim()}`);
-  // An untracked-file listing this runtime cannot complete must never be read as "there are none":
-  // a reviewer's/task's delivery fingerprint would then silently omit whatever untracked files this
-  // failed enumeration was actually going to report.
-  const untrackedProbe = git(cwd, ["ls-files", "--others", "--exclude-standard", "--", ...scope]);
-  if (untrackedProbe.status !== 0) throw new Error(`diff-fingerprint: git ls-files failed for base ${base}: ${untrackedProbe.stderr.trim()}`);
-  const untracked = untrackedProbe.stdout
-    .split(/\r?\n/).map((line) => line.trim()).filter(Boolean).sort();
-  const manifest = untracked.map((relPath) => {
-    try { return `${relPath}:${sha256(readFileSync(resolve(cwd, relPath)))}`; }
-    catch { return `${relPath}:missing`; }
-  }).join("\n");
-  return sha256(`${base}|${scope.join("\n")}|${sha256(diff.stdout)}|${manifest}`);
-}
-
-// Every repo-relative path this working tree touches relative to `base`, tracked or not. Pairs with
-// diffFingerprint: the fingerprint says "did my scope change", this says "was my scope the right one".
-//
-// --name-status, not --name-only, because a rename reports both sides and a delete reports a path
-// that no longer exists on disk; a scope check that only sees files still present would let a moved
-// or removed file out of the reviewed set entirely.
-// The whole-delivery counterpart to diffFingerprint: every path changed since base, not a
-// reviewer-chosen subset. Used for the task-level delivery_hash rather than role-evidence's
-// deliberately narrower reviewed_paths scoping.
-export function deliveryHash(cwd: string, base: string, paths: string[] = changedPaths(cwd, base)): string {
-  return diffFingerprint(cwd, base, paths);
-}
-
 export function normalizeRepoPath(value: string): string {
   const normalized = value.replaceAll("\\", "/");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-export function changedPaths(cwd: string, base: string): string[] {
-  const tracked = git(cwd, ["diff", "--name-status", base]);
-  if (tracked.status !== 0) throw new Error(`changed-paths: git diff failed for base ${base}: ${tracked.stderr.trim()}`);
-  const result: string[] = [];
-  for (const line of tracked.stdout.split(/\r?\n/)) {
-    const parts = line.split("\t").map((part) => part.trim()).filter(Boolean);
-    if (parts.length < 2) continue;
-    result.push(...parts.slice(1)); // R/C carry both the old and the new path; every other status carries one
-  }
-  // Same fail-closed rule as diffFingerprint: an untracked-listing failure must not collapse to "no
-  // untracked files", or a reviewer/gate would see a narrower delivery than actually exists.
-  const untrackedProbe = git(cwd, ["ls-files", "--others", "--exclude-standard"]);
-  if (untrackedProbe.status !== 0) throw new Error(`changed-paths: git ls-files failed for base ${base}: ${untrackedProbe.stderr.trim()}`);
-  result.push(...untrackedProbe.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
-  return [...new Set(result)].sort();
 }

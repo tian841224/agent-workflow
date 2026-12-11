@@ -1,191 +1,139 @@
 ---
 doc_type: architecture
+description: agents、skills、hooks、runtime 與 workflow contract 的架構原則與模組文件索引；修改這些之前先讀
 covers:
   - AGENTS.md
   - .agents/
   - src/
-  - dist/
   - adapters/
-  - schemas/
 ---
 
 # Agent workflow architecture
 
-本文件是 agents、skills、hooks、runtime 與 workflow contract 的穩定架構原則唯一 owner。實作細節、欄位定義與操作步驟仍以其個別 schema、skill 或 runtime module 為 authority。
+本文件是 agents、skills、hooks、runtime 與 workflow contract 的穩定架構原則唯一 owner。指令的行為、欄位與操作步驟以各自的 skill 與 module 文件為準。
 
 ## Contract owner
 
-每一份 machine contract 只有一個 owner。`schemas/task.schema.json` 是目前唯一的 task-state contract，evidence、transition、waiver 與 `workflow_facts` 的結構都在其中定義，runtime 不另外持有隱性 schema；退役 schema 版本不另存副本，`src/installer.ts` 的 migration 邏輯直接內含各版本轉換規則，需要查退役版本原貌時查 git history。
+每一份 machine contract 只有一個 owner：
 
-`schemas/cli-output.schema.json` 擁有各指令 stdout 的形狀，`src/cli.ts` 的 option registry 擁有各指令接受的參數。
+| Contract | Owner |
+|---|---|
+| CLI 指令與各指令接受的選項 | `src/cli.ts` 的 `commandOptions` |
+| hook 指令 | `src/hook-entry.ts` 的 `HOOK_COMMANDS` |
+| 工作樹狀態、檔案分類、指紋與放行條件 | `src/worktree-state.ts` |
+| 專案文件的類型、必要區塊與 Lookup | `src/doc-index.ts` |
+| 最後檢查的 CI 設定檔清單 | `src/test-plan.ts` |
+| 技能 catalog、必裝與退役清單 | `adapters/managed-manifest.json` |
+| 各平台 hook 註冊 | `adapters/<platform>/` 的 templates |
+| 給 agent 讀的流程 | `.agents/skills/` 與 `AGENTS.md` |
 
-`contract-lint` 以這四者（task schema、workflow policy、CLI 指令與 option registry、cli-output schema）為真相來源，檢查 templates、`.agents/`、`adapters/` 與 docs 引用的 command、option、欄位名、capability 與 step id 是否都仍存在。
+`contract-lint` 以 `commandOptions` 為真相來源，檢查 `.agents/`、`adapters/`、`docs/`、`README.md` 與 `AGENTS.md` 引用的指令與選項是否存在、本機連結是否有目標，以及是否還提到已移除的指令、hook 或 skill。日期化的歷史、討論與計畫文件（`docs/history.md`、`docs/discussions/`、`docs/plans/`）描述的是當時的契約，不在檢查範圍。
 
-`policy-matrix` 則把 policy 的選取結果對 classification 組合展開成 digest，讓「少跑一個該跑的 gate」這種不會 crash 的 regression 變成可比對的差異。
+Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒有 runtime 相依套件。`src/` 是 TypeScript 原始碼，建置成兩個 ESM bundle：`dist/agent-workflow.mjs` 是完整 CLI，`dist/agent-workflow-hook.mjs` 只含 `session-start`、`stop-check`、`locale-context`、`review-guard`、`security-boundary`、`lookup-context` 需要的程式，讓每次 session 開始、結束與提交訊息不必載入安裝器或記憶讀取器。完整 CLI 在確認指令與選項後才動態載入對應模組。
 
-`src/lifecycle/` 擁有 lifecycle 與 task-state runtime；其中 `transitions.ts` 擁有 lifecycle transition，`task-gate.ts` 擁有 contract evaluation，`evidence.ts` 擁有 evidence freshness，其他 module 分別處理 task store、schema、intent、ownership 與 worktree lease；`src/lifecycle/readiness.ts` 只做環境、intent 與驗收案例的前置檢查，結果隨 `task-init` 的 `readiness` 回傳，不寫入 task state；`src/lifecycle/next.ts` 把 gate 的缺口轉成各指令輸出的 `next`；`src/task-context.ts` 為 `task-init --paths` 組出相關的專案文件、記憶與已結案 task。
-
-`.agents/` 擁有給 agent 讀取的 procedure；`adapters/` 只保留平台設定與 hook template。Adapter 不重新解釋 workflow 語意，也不複製 schema 規則。
-
-Node.js 20 以上版本是唯一 runtime family（對應 `package.json` 的 `engines.node: ">=20"`）。`src/` 是 TypeScript source，`dist/` 有 CLI 與 hook 兩個可部署 ESM bundle，另有供測試 runner／fixture 使用的 `agent-workflow-scratch.mjs` 共用 library：`agent-workflow.mjs` 是完整 CLI，`agent-workflow-hook.mjs` 只含 hook 所需的程式：`locale-hooks.ts`、`session-cleanup.ts`、`work-reminders.ts`、`core.ts` 與 `lifecycle/task-store.ts` 的常數。
-
-完整 CLI 在確認 command 與 options 後才動態載入該 subsystem；esbuild 仍輸出單一 CLI bundle，延後的是 module initialization，不需要部署額外 chunks。輕量 hook 事件執行 `agent-workflow-hook.mjs`，`memory-context` 等其餘指令執行 `agent-workflow.mjs`，避免每次 prompt hook 載入不相關的 CLI subsystem。
-
-已安裝的 hooks 只執行記錄在 managed state 的 Node 絕對路徑與這兩個 bundle，不依賴 repo、`node_modules` 或 npx cache。
-
-安裝另外把 `agent-workflow.mjs` 原封不動複製到 npm global prefix 成為無副檔名的 `agent-workflow`（Windows 另加 `.cmd` 包裝），讓 CLI 在任何專案都可執行。這份副本必須與 runtime bundle 位元組相同，安裝紀錄與 Verify 以 SHA-256 核對。
+已安裝的 hooks 只執行 managed state 記錄的 Node 絕對路徑與這兩個 bundle，不依賴 repo、`node_modules` 或 npx cache。安裝另把 `agent-workflow.mjs` 原封不動複製到 npm 全域目錄成為 `agent-workflow`（Windows 另加 `.cmd` 包裝），安裝紀錄與 Verify 以 SHA-256 核對。
 
 ## 架構設計方向
 
-在不降低輸出品質、正確性、必要安全邊界與可驗證性的前提下，選擇 token 與執行時間最少的完整路徑。流程、角色、skill 與驗證必須由任務的實際風險與影響決定；沒有改變決策或增加證據的步驟不執行。
+以「可機械判定的交給程式、需要理解的交給 agent、需要決策的交給使用者」為分界線：
 
-Task-level Reviewer 的啟動時機由 [workflow review procedure](../.agents/skills/workflow/review.md) 統一管理；其他 workflow 文件只描述切片回饋與指向該規則。
+- **程式**只做能機械判定的事：決定最後檢查的時機（review 通過後才執行），親自執行 agent 給的檢查指令並記錄結果與程式碼指紋、review 與暫停紀錄，並在結束時以這些紀錄決定放行。結束 hook（`stop-check`）是唯一的程式強制點。
+- **agent** 判斷規格要寫多深、開發中與最後要跑哪些測試、改哪些文件、碰到哪些風險；判斷類規則寫成原則，由獨立 reviewer 檢查結果。
+- **使用者**確認規格與具體例子、授權 Git 操作、在結束回報中看到驗證缺口與暫停理由。
 
-採用漸進式設計與揭露。所有場景共用的短規則留在入口；只適用於特定場景的流程、reference 與 skill，使用明確 trigger 指向並在需要時讀取。不得為少數場景把不相關內容放進每次 session 的常駐 context。
+在不降低輸出品質、正確性、必要安全邊界與可驗證性的前提下，選擇 token 與執行時間最少的完整路徑；沒有改變決策或增加證據的步驟不執行。
+
+不為了滿足某條需求而做高成本、低效益的設計。一個機制花費的時間、token 或維護成本過高時，先找成本較低、能達到相近效果的替代做法；找不到時，明確做出取捨並寫下犧牲了什麼，不為了完整而保留。
+
+採用漸進式揭露：所有場景共用的短規則留在 `AGENTS.md`；只適用於特定場景的流程放進 skill，由明確的 trigger 指向並在需要時讀取。不為少數場景把不相關內容放進每次 session 的常駐 context。
 
 ## 責任邊界
 
 ### Subagent 與責任範圍
 
-唯讀派工只蒐集與呈現可查證的事實。實作 worker 接受主 agent 直接指派的目標、檔案責任範圍、workspace 與驗收條件；隔離方式由主 agent 決定。實作 worker 保留其他人的修改，回報實際驗證結果、缺口與 blocker。分類、task lifecycle、整合與最終證據由主 agent 持有。
+主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。何時派、怎麼派只有該段落一個 owner，三個平台採用同一套規則；角色、模型與 effort 交由各平台原生能力決定，runtime 不記錄也不檢查是否委派。
 
-主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。
+唯讀派工只蒐集可查證的事實。實作 worker 接受主 agent 指派的目標、檔案範圍與驗證方式，保留其他人的修改，回報實際驗證結果與 blocker；整合、檢查紀錄與 review 由主 agent 負責。沒有可用原生 subagent 的平台循序執行。
 
-何時派與怎麼派都只有該段落一個 owner，三個平台採用同一套規則與流程；角色、模型與 effort 交由各平台原生能力決定；runtime 不記錄也不檢查是否委派。
+`code-reviewer` 與 `security-reviewer` 是 Claude Code 與 Codex 的原生 agent 類型，Installer 只安裝這兩個 reviewer 定義檔，由 `review-guard` 的 `PreToolUse` hook 強制唯讀，見 [platform hooks](modules/platform-hooks.md)。Antigravity 沒有定義檔與強制，以 brief 的唯讀要求約束。
 
-平行開發的責任分配依 [workflow](../.agents/skills/workflow/SKILL.md)。一般指派不要求獨立 worktree 或固定結果檔格式。
+### 工作樹狀態
 
-`task-init` 與 `task-write` 共用 procedure resolver，依已安裝技能、探索 profile 與 `doc_gap` 加入指引。`procedure` 是工作指引；`evidence` 是完成步驟的可驗證紀錄，兩者不可互換。
+工作樹狀態放在 `~/.agent-workflow/worktrees/`，以工作樹為單位而不是以 session 為單位：`final-check`、`review-mark`、`pause` 是 agent 從 shell 呼叫的 CLI，拿不到 hook payload 的 session id，只能依工作樹找到狀態。狀態只能經由 runtime 寫入；指紋與變更範圍一律由 runtime 依目前工作樹重算，不接受呼叫端傳入。欄位與放行條件見 [workflow runtime](modules/workflow-runtime.md)。
 
-### task.md 與 task.json 的分工
+只適用單一平台的設定放在 `adapters/<platform>/`，只安裝到該平台自己的目錄；共用位置（`~/.agents/`、`~/.agent-workflow/runtime/`）只放跨平台共用的內容，見 [managed skill installation](modules/managed-skill-installation.md)。
 
-`task.md` 保存 human-readable intent 與任務規格；managed 開發任務的規格撰寫與章節取捨依 [implementation-spec](../.agents/skills/implementation-spec/SKILL.md)。
+## 判斷與確認的 trust boundary
 
-Runtime 保護的 intent 是 Goal、Scope、Completion criteria（`code_change: true` 時包含 Given／When／Then 與 Verify 指令構成的 Acceptance cases），以及 freeze-required 任務的 Non-goals and compatibility。驗收案例在開發前寫進 intent，所以「什麼算完成」在動手前就已固定，並受 `intent_hash` 保護。
+三件事本框架明確不保證：
 
-`task.json` 是 classification、lifecycle、transition、waiver、project_docs、machine evidence 與 gate evaluation 的 machine authority，並保存版本化 lifecycle、transition、waiver 與 evidence，並以 `state_revision`／`plan_revision` 追蹤狀態與計畫版本、以 `intent_approval` 記錄高風險任務 intent 的核准（預設由 agent 自行 attest）。
+- **規格是否經使用者確認**：規格確認留在對話裡，runtime 不記錄核准。「非小修改未確認前不動手」是 `AGENTS.md` 的規則。`review-mark --prepare --spec` 的檔案或文字由主 agent 提供，系統不驗證它是不是使用者的原文；reviewer 拿到的需求與規格，可信度就是主 agent 抄錄的誠實程度。
+- **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交，runtime 不檢查這一輪是否真的派了獨立 subagent，也不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief），Claude 的 hook 在派工時把 prompt 換成 brief。唯一讀回 reviewer 回報的是 code reviewer 的最後一行「資安邊界：是／否＋依據」，它決定結束前是否要多一次 security review：Claude 上 `security-boundary` hook 從回報讀到的判斷優先（只收自 hook 換入的 brief 的那次派工）；hook 沒讀到時仍接受主 agent 在 `--result pass` 帶的 `--security-boundary yes|no`（Codex 與 Antigravity 一律如此），這條路徑要相信主 agent 照實填，兩者衝突時以 hook 讀到的為準。犧牲一處：漏派 security review 取決於 code reviewer 的判斷。security 有 finding 時，修正照一般流程再做 code 與 security 各一輪 delta review，資安修正同樣有 reviewer 看過。沒有 subagent 的平台由主 agent 執行並在結束回報標明。
+- **暫停理由是否合理**：`pause` 只記錄理由並讓下一次結束放行一次，不過濾內容。哪些不算暫停寫在 workflow skill，理由寫進結束回報由使用者判斷。agent 在開發完畢時宣告暫停是已知的漏洞，百分之百的保證要靠提交時的 CI。
 
-`agent-workflow task-report` 從兩者產生一次性的 Markdown 檢視，不形成第三個 authority。
-
-### task.json 的寫入路徑
-
-`task.json` 只能經由 runtime CLI 寫入。這是 agent 的約定，hook 不攔截直接編輯；gate 信任檔案內容，所以這條約定由指令卡、review 與 CLI 的 schema 驗證維持。
-
-寫入依欄位分工到不同 command，各自經同一檔案鎖並在寫入前對照 `task.schema.json` 驗證：建立與初始分類用 `task-init`，後續分類用 `task-write`（allowlist，非允許欄位一律拒絕，`workflow_facts` 按鍵合併、傳 `null` 移除單鍵）；文件完成紀錄只用 `task-write` 更新 `project_docs.updated`、`project_docs.unchanged` 與 `project_docs.not_warranted`（三者皆與既有值合併），且會保留既有 read／digest 證據；讀完 project doc 後用 `project-doc --action Remember --task-path` 寫入 `project_docs.read` 與 `project_docs.digests`（同時保留既有 `updated`、`unchanged` 與 `not_warranted`），這兩個欄位不能由 task-write 自行填入，Lookup 只有 digest 和 read 路徑都相符才回報 `reusable`；`task-write` 另外拒絕兩種降級（`managed_change` true→false、移除既有 `risk_flags`），唯一入口是 `reclassify`，它要求 `--confirmed-by-user` 與 `--reason` 並把該決定記進 `workflow_decision`；`impact_confidence` 不屬於受保護的降級，調低它只會讓 gate 要求更多而非更少，屬於 agent 自己的分析狀態，可直接用 `task-write` 更新，不需要使用者確認，也不必走 `reclassify`；`intent_approval` 用 `approve-intent`，或在 `task-init` 以 `--confirmed-by` 隨 task 建立一併寫入；evidence 只有 `evidence-run` 一種寫入者（`trust_level: runtime`——runtime 實際執行該指令並記下 command、cwd、exit code、輸出 digest 與 delivery fingerprint），接受重複或逗號分隔的 `--requirement-id`（`acceptance.<ID>` 或 plan 的 `proofs`），一次執行可在同一鎖內建立多筆同批 evidence；agent 自述的分析不是 evidence，而是 plan 的 `checklist`，由實作與 Reviewer 涵蓋；`review-record`（role）可接受 transient `--expected-workspace-sha256` 來綁定 reviewer 開始時的工作樹，但 persisted reviewed scope／digest 仍由 runtime 現算；policy 上宣告 `runtime_execution` 的 step 只接受 runtime evidence，`evidence_kind: execution` 且 exit code 非 0 一律不算通過；lifecycle 轉換用 `TaskLifecycle` 指令。
-
-persisted hash／record timestamp／diff 範圍一律由 runtime 現算，不接受呼叫端傳入。hook 不攔截 `task.json`：shell 字串比對只能依名稱擋下指令，證明不了指令實際寫了什麼，還會誤擋唯讀操作；寫入規則由 workflow skill 的指令卡告知 agent，狀態正確性由 schema、檔案鎖與 gate 的重新計算保證。
-
-### Lifecycle 與終端狀態
-
-Lifecycle transition 只能經由 `TaskLifecycle` 執行，其他層不得直接改寫其語意或狀態；`close-task` 在結案前執行 `task-gate.ts` 的 gate 評估，未通過時不改寫狀態並回傳缺口與 `next`。`closed`／`superseded` 是終端狀態，所有 task state 寫入一律拒絕；`evidence-run`／`review-record`／`approve-intent`／`waive` 另外只接受 `in_progress`，`paused`／`blocked` 需先 `resume`。
-
-### Plan、intent 與 waiver 的雜湊綁定
-
-`workflow-policy.ts` 編譯出的 plan 區分 `required`（runtime 強制、無法透過省略 `workflow_request` 移除）、`suggested` 與 `requested` 三種 capability，並從同一份分類推導 `exploration_profile: focused | expanded`；高信心、局部行為且無高風險邊界維持 focused，低信心、較大影響面、契約／資料／schema／不可逆或其他高風險情境才使用 expanded。
-
-selected capability 的 step 分成兩類：`runtime_execution` step 是 `proofs`，進入 gate 的 `required_evidence`；其餘分析 step 是 `checklist`，只引導實作與 Reviewer，不進 gate。
-
-`workflow_facts` 判斷不了的 step 一律保留：分析 step 進 checklist，runtime step 仍是 gate 的 proof；兩者都附 `undecided_by`，宣告對應 fact 後才能確定是否適用，`next` 會先提示宣告。
-
-`plan_hash` 只覆蓋 selected capability、`required_evidence` 與 exploration profile，不含 policy 檔雜湊與原始分類：policy 修改或重新分類只要沒改變 gate 要求的項目，既有 evidence 就仍有效。task.md 的 Goal／Scope／Completion criteria 另由 `intent_hash` 覆蓋，兩者各自獨立計算。
-
-每個 `code_change: true` 的 managed task 都要有驗收案例，且每一條都要有 runtime receipt；`code_change: false` 的 managed task（例如 hook、policy、部署設定）刻意不強制驗收案例，只有分類選到的 proofs 與 Reviewer 會進 gate，若沒有選到任何項目，建立後即可結案，需要驗證時由 task.md 自行寫入 Acceptance cases；驗收 receipt 只綁定 `intent_hash` 與 delivery fingerprint，不綁定 plan，所以重新分類不會讓驗收失效。
-
-`code_change: true` 的 task 一律選入 Reviewer；`task_type: mechanical` 只免除這條，影響面、effect 或 risk flag 觸發的 Reviewer 條件仍然有效；高風險 capability 仍各自要求自己的 proofs。每個 task 指令的輸出都附上 `next`，由 gate 的缺口推出補上缺口的完整指令，agent 照著走即可，不必從文件重建協定。
-
-Waiver 必須包含明確使用者確認及 transition history，且同時綁定當下的 `plan_hash` 與 `plan_revision`（`plan_hash` 是分類的純函式，分類改走一圈再改回來會還原同一個 hash；沒有 `plan_revision` 的舊 waiver 一律視為過期）。
-
-`evidence-run`／`review-record`／waiver 寫入時會同時記錄當下的 `plan_hash` 與 `intent_hash`；`review-record` 另外記錄每個 reviewed path 的內容 digest，讓 `pre-review --task-path` 把下一輪的範圍縮到上一輪之後有變動的路徑；runtime execution evidence 目前綁定完整 delivery fingerprint，任何交付內容變更都會使 receipt 失效並要求重新驗證，尚未提供 path-scoped execution reuse，避免未經驗證的相依性宣告讓正確性下降。
-
-實際驗證由目標專案的原生測試 command 與 `evidence-run` receipt 決定；scope 定義見 [evidence.md](../.agents/skills/workflow/evidence.md#validation-command)。`scripts/run-tests.mjs` 只執行本 repo 的 `tests-node`。migration 會清除舊 task 中殘留的 validation profile、workflow mode、model profile 與退役子任務欄位。
-
-原生指派直接使用平台工具，整合後回到 [Finalization](../.agents/skills/workflow/evidence.md#finalization)：主 agent 執行整體驗收與 proofs，再做 task-level Reviewer 與 close-task。
-
-Installer 不產生原生 agent 定義。
-
-只適用單一平台的設定與規則放在 `adapters/<platform>/` 並只安裝到該平台自己的目錄，例如 hook template；`adapters/` 的平台子目錄不複製到共用 runtime，共用位置（`~/.agents/`、`~/.agent-workflow/runtime/`）只放跨平台共用的內容，見 [managed skill installation](modules/managed-skill-installation.md)。
-
-沒有可用原生 subagent 的平台採循序實作。
-
-## Classification 與 confirmation 的 trust boundary
-
-三件事本框架明確不保證，設計上以 attestation 而非密碼學 proof 處理：
-
-- **初始分類由 AI 負責。** Runtime 無法分辨「這次真的沒有 authorization 風險」與「AI 漏判了 authorization 風險」，除非另建 static analysis 或分類驗證器。Runtime 的職責是保證**已宣告**的高風險不能被靜默繞過：`required` 不能靠少填 `workflow_request` 移除，移除 risk flag 或把 `managed_change` 改回 `false` 都必須走 `reclassify`。
-- **使用者確認是 attestation。** `task-init`／`approve-intent` 的 `--as-user` 與 `reclassify --confirmed-by-user` 都由 agent 提交，runtime 沒有 platform event bridge 可以密碼學地證明使用者真的按過確認。記錄的是「誰在什麼時間宣稱使用者確認了什麼」，不是使用者行為本身的證明。不加 `--as-user` 只記錄 agent attestation（`source: cli-attestation`），不能滿足 freeze-required 任務的結案 gate；gate 要求 `intent_approval.source === "user"`，未滿足時 `next` 指示先取得使用者確認再以 `--as-user` 記錄。`intent_hash` 同時負責偵測核准後 Goal／Scope／Completion criteria 被改動。
-- **Reviewer 的獨立性是 attestation。** `review-record` 由主對話提交，runtime 不記錄也不檢查這一輪是否真的派了獨立的 subagent。Runtime 保證的是 review 紀錄涵蓋當下交付的每個變更路徑、綁定 reviewed diff 的 digest，交付一變就失效；由誰複審、是否唯讀，依 [AGENTS.md](../AGENTS.md) 的「Subagent」段落與 [review.md](../.agents/skills/workflow/review.md) 的程序。
+開發中的測試選得夠不夠、TDD 順序是否正確、碰到哪些風險，由 agent 判斷、reviewer 核對；最後的檢查由 runtime 決定範圍並確認通過。
 
 ## Hook trust boundary
 
-自動 hook 提供 locale 與 memory context、session 結束時的資源清理，以及兩個一次性提醒（未結案 task：三個平台；未開 task 卻累計修改多個檔案：Claude 與 Codex）；這些都只注入 context，不阻擋操作。平台模板不註冊 `PreToolUse` Git guard。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的行為規則管理，只有使用者明確授權才可執行受限操作，agent attestation 或平台放行不能代替使用者授權。Claude 另由 installer 把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，讓平台自己跳出確認；非破壞性指令只需使用者在對話中同意，平台不再另外詢問。
+`final-check` 執行 agent 以 `--command` 給的指令，以使用者的權限執行；要跑哪些指令需要讀懂專案（CI 設定、README、`Makefile`），所以交給 agent 判斷，不由 runtime 依建置工具偵測，也不讀框架專屬的設定檔。runtime 負責實際執行、判定結果並綁定程式碼指紋；犧牲的是指令由 agent 決定，系統不檢查它是否涵蓋全部的整合測試，漏掉時要靠結束回報列出的指令與 PR 的 CI 發現。執行前先印出完整計畫，這讓計畫看得見，不是沙箱。
 
-Session 清理 hook 與 context 注入分開：Claude／Codex 的 `SessionStart` 建立已登記的 session scratch 並補清已無使用者的紀錄，`SessionEnd` 回收自己的 scratch。Codex 保留共用 app server 的程序與暫存檔，Claude 依 session 結束原因處理子程序。Antigravity 沒有 session 事件，改在閒置的 `Stop` 清自己的 scratch、不關閉程序。`src/scratch.ts` 是 runtime、session 與測試共用的暫存擁有權及刪除 owner；task 清理沿用 close-task／supersede，不由 hook 判定結案。不依時間掃描共用 OS Temp。
+`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊。相對基準改過程式時，要符合「開發完畢」（`pass` 的 review 紀錄，且 code reviewer 判斷涉及資安邊界時另有 `security` 的 `pass`，或純非邏輯變更的略過理由；review 通過後以目前程式通過的 `final-check`）或「暫停」才放行；缺少的 review 都已在目前的變更上 prepare、還沒有結果時判為 review 進行中而放行（等 reviewer 回報，不算完成）；擋下時列出缺少的項目與可直接執行的補救指令。同一組缺少項目連續擋下 8 次後放行一次並列出仍缺的項目，避免 agent 卡死；Antigravity 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查；hook 自身出錯時放行並說明原因。
 
-它只處理這個 session 自己產生的一次性資源，失敗一律放行（exit 0）並寫入 `<state-root>/logs/session-cleanup.jsonl`，不判定 task 結案，也不影響 task runtime 的 authority。`.agents/` 文件品質由 AGENTS pointer、`writing-for-agents`、review 與 contract lint 維持，不保存或驗證 session read proof，也沒有會阻擋操作的 PostToolUse guard（Claude 與 Codex 的 PostToolUse 只有 `edit-reminder`，它只注入提醒）。
+`review-guard` 另外在 Claude 與 Codex 的 `PreToolUse` 擋下 `code-reviewer`、`security-reviewer` 兩種 subagent 的非唯讀工具呼叫，讓 reviewer 唯讀；這條快速路徑只看 payload，不讀狀態檔、不取鎖、不跑 git。其餘只有三種呼叫會讀工作樹狀態：Claude 的主 agent 以 `Agent`／`Task` 派 reviewer 時，把 `prompt` 換成 `review-mark --prepare` 產生的 brief（沒有對應目前指紋的 prepare 就擋下）；Claude 的 `PostToolUse` `security-boundary`（matcher `Agent|Task`，只處理 `code-reviewer`）讀回報最後一行的資安邊界判斷並存進狀態，不輸出；以及主 agent 第一次編輯某目錄的程式檔案時，Claude 的 `PostToolUse` `lookup-context`（matcher `Edit|Write|MultiEdit|NotebookEdit`）與 Codex 的 `PreToolUse` `review-guard` 不擋編輯，只在工具結果旁附上前 5 筆相關文件與一行收尾順序，結束時不檢查 Lookup。Codex 的 payload 欄位與工具名稱依 openai/codex 原始碼（commit a288a05）查證，尚未在實際 Codex 執行中驗證，見 [platform hooks](modules/platform-hooks.md)。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準並提示未完成的變更，`locale-context` 在每個 session 的第一則訊息與 context 壓縮後的下一則訊息注入臺灣用詞清單（Antigravity 在 session 開始時），`memory-context` 注入其他平台的原生記憶。注入內容緊接在要寫的回覆之前，讓 agent 不必多一次工具往返；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者。用詞清單注入後整個 session 都留在 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。
 
-三平台共用同一組 context hook 功能：輸出前注入的 localization-tw skill 規則，以及依任務自動篩選的 memory hook。
-
-localization-tw skill 的核心規則（`locale.md` 的 Core rules）與用詞清單由 `locale-context` 注入，來源是安裝時由 vocabulary.md 產生的 policy：Claude／Codex 的每次 `UserPromptSubmit` 都注入用詞清單，核心規則同一個 session 只在第一次與每次壓縮後注入（以 `os.tmpdir()` 的 session 標記判斷，壓縮時由 `session-start` 移除標記；payload 沒有 session id 時每次都注入）；Antigravity 在 `SessionStart` 以 `systemMessage` 注入兩者。
-
-注入內容緊接在要寫的回覆之前，讓 agent 在輸出前先讀過 skill 再寫，而不是另外多一次工具往返去載入整個 skill；回覆送出後不再檢查或要求修正，因為那時回覆已經顯示給使用者，事後更正只會重複內容。用詞清單每一輪都進 context，所以只收錄不需要例外就能判斷的中國用語（收錄條件在 vocabulary.md）。
-
-Claude／Codex 在 `UserPromptSubmit` 觸發；Antigravity 沒有等價的 prompt-submit lifecycle，在 `SessionStart` 提供 skill 規則與主題導航。
-
-平台權限由平台管理；agent 行為規則不是 shell sandbox，也不提供密碼學的使用者授權證明。task runtime 的 schema、鎖、evidence freshness 與 reviewer gate 的 authority 不受 hook 影響。安裝與舊 managed hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
+平台模板的 `PreToolUse` 只註冊 `review-guard`，不註冊 Git guard；`PostToolUse` 只有 Claude 註冊 `security-boundary` 與 `lookup-context`。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
 
 ## 文件路由
 
 文件只摘要並指向 authority，不複製 workflow 規則或 contract。
 
-`project-doc Lookup` 將 path 命中的文件放在 `docs`，將 architecture／structure／dataflow／glossary 放在附有 `content_sha256` 的 `overview_candidates`；傳入 `--task-path` 時會以 `project_docs.read` + `project_docs.digests` 判斷 `reusable`／`stale`，未讀的 overview candidate 不會自動成為 read evidence。
+`project-doc Lookup` 把 `covers` 命中的文件放在 `docs`（有沒有 `doc_type` 都算，附 `description`），把提到本次路徑但還沒有卡片的專案原有文件放在 `related_unindexed`（只出現在 Lookup、brief 與編輯時的提示），把 `architecture`／`glossary` 放在 `overview_candidates`，沒有文件涵蓋的路徑放在 `uncovered`。卡片是 frontmatter 的 `description` 與 `covers`，`doc_type` 選填；`project-doc Index` 由卡片產生本文件下方的索引區塊。`review-mark --prepare` 的 brief 與編輯時的提示只列前 5 筆相關文件（`docs` 在前，再補 `related_unindexed`；`related_unindexed` 本身也只留前 5 筆）；`stop-check` 的擋下訊息附帶 `docs`（路徑、`description` 與 `matched_by`）與 `uncovered`，都是只讀提醒，不含 `overview_candidates`；`uncovered` 排除測試、生成檔、`docs/` 本身與 repo metadata 這類不需要文件涵蓋的路徑。不要求回填，結束時也不檢查專案文件的格式；`project-doc --action Check` 供手動確認。文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
 
-修改 agents、skills、hooks 或 workflow contract 前，先讀本文件，再依目標路徑讀取其 owner 文件與 schema。
+修改 agents、skills、hooks 或 workflow contract 前，先讀本文件，再依目標路徑讀取其 owner 文件。
 
 ## Framework 變更政策
 
-本 framework 已進入穩定期，任何對 agents、skills、hooks、runtime 或 workflow contract 的修改都要由證據驅動，不由推測驅動。修改的 task 或 PR 在理由中寫出下列四項，寫在既有 task.md 即可，不另建 schema 或審查角色：
+本 framework 只用於維護本 repo 的規則：任何對 agents、skills、hooks、runtime 或 workflow contract 的修改都要由證據驅動，不由推測驅動。修改的 PR 在理由中寫出下列四項，不另建 schema 或審查角色：
 
 ```text
 trigger:        regression | gate-cost | platform-contract | contract-test
-evidence:       實際的 task、regression、platform contract 或 failing test
+evidence:       實際的 session、regression、platform contract 或 failing test
 minimal_change: 為什麼這是能解決該證據問題的最小修改
 non_goals:      本次明確不順便處理的項目
 ```
 
 四項都寫不出來時，代表還沒有值得改動 framework 的證據。
 
-新增或擴充 subsystem（例如新的 orchestration protocol、新 CLI command、新固定 hook）前，先確認它是在擴充 [Contract owner](#contract-owner) 已列出的既有 authority，還是在建立第二個 authority；後者預設不允許，除非該 subsystem本身就是該 responsibility 的唯一 owner。
+新增或擴充 subsystem（例如新 CLI 指令、新固定 hook）前，先確認它是在擴充 [Contract owner](#contract-owner) 已列出的既有 authority，還是在建立第二個 authority；後者預設不允許。新的機械要求加進 `stop-check` 的放行條件，不另建平行的 gate。新 CLI 指令需說明既有指令為何無法擴充。
 
-可選流程只能掛在既有 lifecycle 的插入點（例如 exploration 與 review 都是依分類選入，完成後由 coordinator 執行內含 gate 的 `close-task`；未通過時 `close-task` 直接回傳缺口與 `next`），不得自建平行的 init／gate／close。新 CLI command 需說明既有 command 為何無法擴充，避免同樣資料多一種輸出格式時仍新增一個 command，增加 agent 的判斷成本。
+新增預設每次都執行的固定成本（固定 hook、每次都要做的步驟）時，需同時指出它取代了哪個既有步驟。
 
-新增預設每個 task 都執行的固定成本（fixed hook、固定 step）時，需同時指出它取代了哪個既有步驟。
+## 安裝與升級
 
-## 安裝與遷移
+Repo 內技能的必裝與平台範圍契約見 [managed skill installation](modules/managed-skill-installation.md)。其他框架（ponytail、hallmark、design-and-refine 等）不複製進本 repo，只在 `adapters/upstream-manifest.json` 記錄上游位置與各平台的安裝指令，見 [upstream integrations](modules/upstream-integrations.md)。
 
-Repo 內技能的必裝與平台範圍契約見 [managed skill installation](modules/managed-skill-installation.md)。
-
-其他框架（ponytail、hallmark、design-and-refine 等）不複製進本 repo，只在 `adapters/upstream-manifest.json` 記錄上游位置與各平台的安裝指令，由安裝器在安裝時執行；需要本機目錄的指令使用臨時 clone，跑完即刪。方法與新增步驟見 [upstream-integrations.md](modules/upstream-integrations.md)。
-
-`install` 先建立不可覆寫的時間戳備份，再遷移既有 state。遷移可重跑；完成 Verify 前，既有的 managed command 與 runtime 保持原狀。既有 task frontmatter 轉為 `task.json`；`task.md` 就地去除 frontmatter、保留人的意圖內容而不刪除，原始完整檔案另收入備份，無法機械驗證的 evidence 標記為 `legacy-unverified`。
-
-managed state 記錄 package version、runtime hash、Node 路徑、platform targets 與 selected skills。Repair 從目前 repo checkout 取 source；只有已安裝 runtime 自我 repair 時才使用記錄 source。
+升級不遷移舊版資料：舊版的 task 資料夾與共用記憶原樣保留、不再讀取；舊的 hooks、runtime 檔案與 `retired_skills` 列出的技能在 Install／Repair 時移除，使用者改過的檔案保留。managed state 記錄 package version、runtime hash、Node 路徑、platform targets 與 selected skills。Repair 從目前的 repo checkout 取 source；只有已安裝的 runtime 自我 repair 時才使用記錄的 source。
 
 ## Memory 的有界選取
 
-`~/.agent-workflow` 是跨平台共用的可寫 curated store；安裝時把同一個絕對 state root 寫入三平台 hooks。自動路徑（Claude／Codex 的 `UserPromptSubmit`、Antigravity `SessionStart` 的主題導航）只掃共用記憶（排除已標記為被取代，或綁定的來源檔內容已改變的項目），有 6 筆／800 字元上限與專案隔離；prompt 只作資料，不放進 shell。
+記憶一律寫進各平台自己的原生記憶，專案決策與業務規則寫進專案 `docs/`；`~/.agent-workflow` 不保存記憶。`memory-context` 只讀取，把其他平台的原生記憶注入目前平台：自己平台的記憶由平台原生載入，不重複注入。
 
-同一 session 已注入的紀錄以 `os.tmpdir()` 的暫存標記跳過，不重複注入；壓縮後標記重設，相符的紀錄重新注入。平台原生記憶由各平台自己載入，自動路徑不注入；只有 explicit query 才額外唯讀掃描三個平台的原生記憶，作為線索。何時明確查詢、query 語意與寫入規則以 [memory.md](../.agents/skills/workflow/memory.md) 為準；詞彙匹配不宣稱語意搜尋，也沒有 persistent index。
+自動注入分兩層，總量 1,500 字元：全文最多 5 筆、1,200 字元，標題索引最多 10 筆、300 字元。通用與專案記憶依來源範圍判斷，安裝器寫入入口檔的受管區塊不當成記憶。同一 session 已注入的記憶以 `os.tmpdir()` 的標記跳過，壓縮後重設。索引裡的項目需要全文時以 `memory-context --query` 主動查詢；詞彙比對不宣稱語意搜尋，也沒有持久索引。來源路徑與規則見 [workflow runtime](modules/workflow-runtime.md)。
 
 ## 模組文件索引
 
-- [程式測試](modules/testing.md)：程式測試範圍、執行入口與修改時的文件檢查。
-- [Platform hooks](modules/platform-hooks.md)：context hook templates、managed hook 清理與平台授權邊界。
-- [Workflow runtime](modules/workflow-runtime.md)：lifecycle、compiled plan、evidence、專案文件檢查與 task report。
+由 `agent-workflow project-doc --action Index` 依文件卡片產生，不手動編輯區塊內容。
+
+<!-- agent-workflow:doc-index:start -->
+- [Managed skill installation](modules/managed-skill-installation.md)：技能與入口檔的安裝、升級、驗證與解除安裝；改 installer 或 managed manifest 前先讀（covers: adapters/managed-manifest.json, adapters/codex/, src/installer.ts, tests-node/installer.test.mjs, tests-node/skills.test.mjs, tests-node/claude-delegation.test.mjs, tests-node/reviewer-agents.test.mjs, tests-node/antigravity-delegation.test.mjs, tests-node/entrypoint-content.test.mjs, tests-node/platform-isolation.test.mjs, README.md）
+- [Platform hooks](modules/platform-hooks.md)：各平台 hook 的註冊、安裝與清理、Claude 的 permissions.ask；改 adapters 或 hook 模板前先讀（covers: adapters/claude/, adapters/codex/, adapters/antigravity/, src/locale-hooks.ts, src/review-guard.ts, tests-node/adapters/, tests-node/locale-hooks.test.mjs, tests-node/review-guard.test.mjs, tests-node/review-brief.test.mjs）
+- [程式測試](modules/testing.md)：測試範圍、執行入口與 CI；改測試或 CI 設定前先讀（covers: tests-node/, scripts/run-tests.mjs, package.json, .github/workflows/ci.yml）
+- [Upstream integrations](modules/upstream-integrations.md)：選用上游框架的安裝整合；改 upstream manifest 或 --integration 前先讀（covers: adapters/upstream-manifest.json, src/installer.ts, src/cli.ts）
+- [Workflow runtime](modules/workflow-runtime.md)：工作樹狀態、final-check、review-mark、pause、session-start、stop-check、scratch、記憶與專案文件的 Lookup、檢查與索引；改 runtime 程式與其測試前先讀（covers: src/cli.ts, src/hook-entry.ts, src/worktree-state.ts, src/worktree-commands.ts, src/review-brief.ts, src/worktree-hooks.ts, src/scratch.ts, src/test-plan.ts, src/usage.ts, tests-node/test-plan.test.mjs, src/path-guard.ts, src/core.ts, src/memory.ts, src/native-memory.ts, src/project-doc.ts, src/doc-index.ts, src/contract-lint.ts, tests-node/worktree-enforcement.test.mjs, tests-node/review-brief.test.mjs, tests-node/memory.test.mjs, tests-node/scratch.test.mjs, tests-node/project-doc.test.mjs, tests-node/cli-contract.test.mjs）
+<!-- agent-workflow:doc-index:end -->
 
 ## 使用文件索引
 
-- [使用指南](usage.md)：任務流程、驗收案例、subagent 與記憶。
+- [使用指南](usage.md)：開發流程、檢查、review、暫停與記憶。
 - [安裝與維護](installation.md)：環境需求、安裝選項與本機資料位置。
 - [版本演進](history.md)：完整歷史與各階段的改變。
-
-暫存擁有權、刪除邊界與失敗補清見 [暫存清理](modules/scratch-cleanup.md)。

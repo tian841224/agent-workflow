@@ -1,14 +1,18 @@
-// Hook-only entrypoint. locale-context runs with every submitted prompt, and bundling it with the
-// rest of the CLI would make each run pay for loading installer, lifecycle, knowledge and policy
-// code it never calls. session-start and session-cleanup bound session bookkeeping and temp sweeps;
-// task-reminder and edit-reminder add one-shot reminders.
+// Hook-only entrypoint. These hooks run on every session start, stop and submitted prompt, so they
+// are bundled apart from the CLI and never pay for loading the installer or the memory reader.
+// session-start keeps or creates the worktree baseline; stop-check is the single enforcement point for
+// finishing; review-guard denies tool calls made by the two reviewer subagents and hands them their brief;
+// security-boundary reads the code reviewer's closing security-boundary line from its reply; lookup-context
+// attaches the related documents to the first edit of a code directory (Claude; Codex gets the same note from review-guard);
+// commit-context puts the git-commit skill in front of a prompt that asks for a commit, push, PR or history rewrite.
+import { runCommitContext } from "./commit-context.js";
 import { option, parseArgs, stateRoot, stdinJson } from "./core.js";
 import { runLocaleContext } from "./locale-hooks.js";
-import { runSessionCleanup, runSessionStart } from "./session-cleanup.js";
-import { runEditReminder, runTaskReminder } from "./work-reminders.js";
+import { runLookupContext, runReviewGuard, runSecurityBoundary } from "./review-guard.js";
+import { runSessionStart, runStopCheck } from "./worktree-hooks.js";
 
 const [command, ...rest] = process.argv.slice(2);
-const HOOK_COMMANDS = new Set(["locale-context", "session-start", "session-cleanup", "task-reminder", "edit-reminder"]);
+const HOOK_COMMANDS = new Set(["session-start", "stop-check", "locale-context", "review-guard", "security-boundary", "lookup-context", "commit-context"]);
 if (!HOOK_COMMANDS.has(command)) {
   process.stderr.write(`Unknown command: ${command}\n`);
   process.exitCode = 2;
@@ -21,13 +25,16 @@ if (!HOOK_COMMANDS.has(command)) {
     process.exitCode = 2;
   } else {
     const root = option(parsed.values, "state-root", stateRoot());
+    const platform = option(parsed.values, "platform", "Claude");
     // A hook that cannot read its payload still has to answer, so an unreadable stdin becomes an
     // empty event rather than an exception the platform would read as "no opinion".
     let payload = {}; try { payload = stdinJson(); } catch { payload = {}; }
-    if (command === "locale-context") runLocaleContext(payload, root, option(parsed.values, "platform", "Claude"));
-    else if (command === "session-start") runSessionStart(payload, root, option(parsed.values, "platform", "Claude"));
-    else if (command === "session-cleanup") runSessionCleanup(payload, root, option(parsed.values, "platform", "Claude"));
-    else if (command === "task-reminder") runTaskReminder(payload, root, option(parsed.values, "platform", "Claude"));
-    else runEditReminder(payload, root);
+    if (command === "review-guard") runReviewGuard(payload, platform, root);
+    else if (command === "security-boundary") runSecurityBoundary(payload, platform, root);
+    else if (command === "lookup-context") runLookupContext(payload, platform, root);
+    else if (command === "locale-context") runLocaleContext(payload, root, platform);
+    else if (command === "commit-context") runCommitContext(payload, platform);
+    else if (command === "session-start") runSessionStart(payload, root, platform);
+    else runStopCheck(payload, root, platform);
   }
 }

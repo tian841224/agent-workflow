@@ -1,173 +1,36 @@
-import { gate as runGate, fingerprint as runFingerprint } from "./source-module.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fixtureTemp } from "./helpers/temp.mjs";
 
-const require = createRequire(import.meta.url);
-const Ajv2020 = require("ajv/dist/2020.js");
-const addFormats = require("ajv-formats");
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
 const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], { cwd: process.cwd(), encoding: "utf8", ...options });
 
-function validatorFor(command) {
-  const schema = JSON.parse(readFileSync(join(process.cwd(), "schemas", "cli-output.schema.json"), "utf8"));
-  const ajv = new Ajv2020({ allErrors: true, strict: false });
-  addFormats(ajv);
-  ajv.addSchema(schema, "cli-output");
-  return ajv.compile({ $ref: `cli-output#/$defs/${command}` });
-}
+const V8_COMMANDS = ["install", "repair", "verify", "uninstall", "final-check", "review-mark", "pause", "project-doc", "memory-context", "contract-lint"];
 
-// A repeated flag is the shape an agent naturally writes for a multi-value option; keeping only the
-// last value discarded half the input with no error at all.
-test("a repeated multi-value option accumulates instead of keeping only the last value", () => {
-  const root = fixtureTemp("agent-workflow-dup-multi-");
-  const state = join(root, "state");
-  const first = run(["knowledge", "--action", "Upsert", "--scope", "Global", "--approved-by-user", "--topic", "dup-a", "--content", "A", "--state-root", state]);
-  const second = run(["knowledge", "--action", "Upsert", "--scope", "Global", "--approved-by-user", "--topic", "dup-b", "--content", "B", "--state-root", state]);
-  const ids = [first, second].map((result) => JSON.parse(result.stdout).path);
-  const forgotten = run(["learn", "--action", "Forget", "--scope", "Global", "--reason", "test", "--state-root", state,
-    "--id", ids[0].replace(/^.*[\\/]/, "").replace(/\.md$/, ""), "--id", ids[1].replace(/^.*[\\/]/, "").replace(/\.md$/, "")]);
-  assert.equal(forgotten.status, 0, forgotten.stderr);
-  assert.equal(JSON.parse(forgotten.stdout).removed.length, 2, "both repeated --id values must be read");
+test("the CLI exposes exactly the v8 commands and rejects the retired ones", () => {
+  const help = run(["--help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.deepEqual(help.stdout.split("Commands:\n")[1].trim().split("\n").map((line) => line.trim()), V8_COMMANDS);
+  for (const retired of ["task-init", "task-write", "reclassify", "task-report", "close-task", "block", "resume", "supersede", "waive", "approve-intent", "evidence-run", "review-record", "learn", "knowledge", "skill-draft", "memory-review", "review-cause", "project-resolver", "pre-review", "policy-matrix", "migrate-state", "scratch-run", "pause-mark", "next", "check-run"]) {
+    const result = run([retired]);
+    assert.equal(result.status, 2, retired);
+    assert.match(result.stderr, new RegExp(`Unknown command: ${retired}`));
+  }
 });
 
 test("a repeated single-value option is an error rather than a silent overwrite", () => {
-  const result = run(["knowledge", "--action", "Search", "--query", "a", "--query", "b", "--state-root", fixtureTemp("agent-workflow-dup-")]);
+  const result = run(["project-doc", "--action", "Lookup", "--paths", "a", "--paths", "b", "--repo-root", fixtureTemp("agent-workflow-dup-")]);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /duplicate option --query/);
+  assert.match(result.stderr, /duplicate option --paths/);
 });
 
-test("comma form and repeated form of a multi-value option are equivalent", () => {
-  const capture = (label, tags) => {
-    const state = fixtureTemp(`agent-workflow-multi-${label}-`);
-    const result = run(["learn", "--action", "Capture", "--scope", "Global", "--approved-by-user", "--kind", "pitfall", "--topic", "multi-value", "--content", "same content", "--state-root", state, ...tags]);
-    assert.equal(result.status, 0, result.stderr);
-    return readFileSync(JSON.parse(result.stdout).path, "utf8").match(/^tags:.*$/m)?.[0];
-  };
-  assert.equal(capture("repeated", ["--tags", "alpha", "--tags", "beta"]), capture("comma", ["--tags", "alpha,beta"]));
-});
-
-test("task-init output matches its declared shape in cli-output.schema.json", () => {
-  const task = join(fixtureTemp("agent-workflow-output-plan-"), "20260101-000000-output-plan");
-  mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Plan\n\n## Goal\n\nCompile a plan.\n\n## Scope\n\nOne schema change.\n\n## Completion criteria\n\n- [ ] plan compiles\n");
-  const result = run(["task-init", "--task-path", task], { input: JSON.stringify({ managed_change: true, code_change: false, workflow_request: ["reviewer"], risk_flags: ["schema"], task_type: "schema", impact_scope: "module", impact_effect: "schema", impact_confidence: "high" }) });
-  const body = JSON.parse(result.stdout);
-  const validate = validatorFor("task-init");
-  assert.ok(validate(body), JSON.stringify(validate.errors));
-  assert.equal(body.plan.exploration_profile, "expanded");
-});
-
-test("task-report renders intent, compiled plan, project docs, evidence, and gate status without writing", () => {
-  const root = fixtureTemp("agent-workflow-task-report-");
-  const task = join(root, "20260101-000000-task-report"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Report\n\n## Goal\n\nRender a report.\n\n## Scope\n\nOnly report output.\n\n## Completion criteria\n\n- [ ] report contains the current plan\n");
-  const init = run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const remembered = run(["project-doc", "--action", "Remember", "--repo-root", process.cwd(), "--task-path", task, "--paths", "docs/architecture.md"]);
-  assert.equal(remembered.status, 0, remembered.stdout || remembered.stderr);
-  const before = readFileSync(join(task, "task.json"), "utf8");
-  const report = run(["task-report", "--task-path", task]);
-  assert.equal(report.status, 0, report.stdout || report.stderr);
-  assert.match(report.stdout, /## Goal/);
-  assert.match(report.stdout, /## Compiled plan/);
-  assert.match(report.stdout, /exploration profile: focused/);
-  assert.match(report.stdout, /"managed_change": false/);
-  assert.match(report.stdout, /docs\/architecture\.md/);
-  assert.match(report.stdout, /digests:/);
-  assert.equal(readFileSync(join(task, "task.json"), "utf8"), before, "task-report must be read-only");
-});
-
-test("review-record can attach optional cause telemetry without a separate critical-path command", () => {
-  const root = fixtureTemp("agent-workflow-review-cause-inline-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "f.txt"), "one"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]); writeFileSync(join(repo, "f.txt"), "two");
-  const task = join(root, "20260101-000000-review-cause"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Review\n\n## Goal\n\nRecord review cause.\n\n## Scope\n\nOne file.\n\n## Completion criteria\n\n- [ ] cause is stored\n");
-  const stateRoot = join(root, "state");
-  const init = run(["task-init", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--adopt-current-diff"], { input: JSON.stringify({ code_change: true, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", workflow_request: ["reviewer"] }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const reviewed = run(["review-record", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "fail", "--summary", "found a missing invariant", "--cause-round", "2", "--cause", "logic_error", "--cause-evidence", "The branch condition was inverted.", "--cause-paths", "f.txt"]);
-  assert.equal(reviewed.status, 0, reviewed.stdout || reviewed.stderr);
-  const body = JSON.parse(reviewed.stdout);
-  assert.equal(body.review_cause.cause, "logic_error");
-  const index = JSON.parse(readFileSync(join(stateRoot, "review-causes", "index.json"), "utf8"));
-  assert.equal(index.entries.length, 1);
-});
-
-test("review-record rejects a workspace that changed after the pre-review fingerprint", () => {
-  const root = fixtureTemp("agent-workflow-review-fingerprint-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "f.txt"), "one"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-  const task = join(root, "20260101-000000-review-fingerprint"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Review\n\n## Goal\n\nBind review to the pre-review workspace.\n\n## Scope\n\nOne file.\n\n## Completion criteria\n\n- [ ] fingerprint is enforced\n");
-  const stateRoot = join(root, "state");
-  const init = run(["task-init", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--adopt-current-diff"], { input: JSON.stringify({ code_change: true, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", workflow_request: ["reviewer"] }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  writeFileSync(join(repo, "f.txt"), "two");
-  const opened = JSON.parse(run(["pre-review", "--path", repo]).stdout);
-  assert.equal(opened.valid, true);
-  assert.equal(opened.workspace_sha256, JSON.parse(runFingerprint(["--path", repo]).stdout).workspace_sha256);
-  const preReview = opened.workspace_sha256;
-  writeFileSync(join(repo, "f.txt"), "three");
-  const stale = run(["review-record", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "pass", "--summary", "reviewed tree", "--expected-workspace-sha256", preReview]);
-  assert.equal(stale.status, 1);
-  assert.match(stale.stdout, /workspace changed since the pre-review fingerprint/);
-  const fresh = JSON.parse(run(["pre-review", "--path", repo]).stdout).workspace_sha256;
-  const accepted = run(["review-record", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "pass", "--summary", "reviewed tree", "--expected-workspace-sha256", fresh]);
-  assert.equal(accepted.status, 0, accepted.stdout || accepted.stderr);
-  const state = JSON.parse(readFileSync(join(task, "task.json"), "utf8"));
-  const review = state.evidence.at(-1);
-  assert.equal(review.reviewed_diff_sha256, review.delivery_hash);
-});
-
-// A managed non-code task never activates, so it has no base_commit. review-record used to demand one
-// unconditionally, which left `managed_change: true` + `code_change: false` + a required reviewer with
-// no way to record the role evidence its own plan required, and so no way through the gate.
-test("a required reviewer on a non-code managed task can be recorded and clears the gate", () => {
-  const root = fixtureTemp("agent-workflow-review-noncode-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "config.json"), "{}\n"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-  const task = join(root, "20260101-000000-review-noncode"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Config review\n\n## Goal\n\nReview a config-only change.\n\n## Scope\n\nOne config file.\n\n## Completion criteria\n\n- [ ] review is recorded\n");
-  const stateRoot = join(root, "state");
-  const init = run(["task-init", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot], { input: JSON.stringify({ code_change: false, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", risk_flags: ["operational"], workflow_request: ["reviewer"] }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  writeFileSync(join(repo, "config.json"), "{\"retries\": 3}\n");
-  const head = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-  const reviewed = run(["review-record", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "pass", "--summary", "config change reviewed"]);
-  assert.equal(reviewed.status, 0, reviewed.stdout || reviewed.stderr);
-  const recorded = JSON.parse(readFileSync(join(task, "task.json"), "utf8")).evidence.at(-1);
-  assert.equal(recorded.reviewed_base, head);
-  assert.deepEqual(recorded.reviewed_paths, ["config.json"]);
-  const gated = JSON.parse(runGate(["--task-path", task, "--repo-root", repo]).stdout);
-  assert.ok(!gated.errors.some((error) => error.includes("role.reviewer")), gated.errors.join("; "));
-});
-
-test("review-record still refuses a code task whose activation never recorded a base_commit", () => {
-  const root = fixtureTemp("agent-workflow-review-nobase-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "f.txt"), "one"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-  const task = join(root, "20260101-000000-review-nobase"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Missing baseline\n\n## Goal\n\nKeep code tasks pinned to activation.\n\n## Scope\n\nOne file.\n\n## Completion criteria\n\n- [ ] activation is still required\n");
-  const stateRoot = join(root, "state");
-  const init = run(["task-init", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot], { input: JSON.stringify({ code_change: true, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", workflow_request: ["reviewer"] }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const state = JSON.parse(readFileSync(join(task, "task.json"), "utf8"));
-  delete state.base_commit; // the pre-activation state this guard exists for
-  writeFileSync(join(task, "task.json"), JSON.stringify(state));
-  writeFileSync(join(repo, "f.txt"), "two");
-  const refused = run(["review-record", "--task-path", task, "--repo-root", repo, "--state-root", stateRoot, "--role", "reviewer", "--result", "pass", "--summary", "should not be accepted"]);
-  assert.equal(refused.status, 1, refused.stdout);
-  assert.match(refused.stdout, /task has no base_commit/);
+test("an unknown option lists the options the command accepts", () => {
+  const result = run(["pause", "--task", "x"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Unknown option\(s\) for pause: --task; allowed: --cwd, --reason, --state-root/);
 });
 
 test("the focused test runner rejects missing or outside paths instead of silently running the full suite", () => {
@@ -180,13 +43,13 @@ test("the focused test runner rejects missing or outside paths instead of silent
 });
 
 test("the validation runner exposes deterministic focused, affected, regression, and full profiles", () => {
-  const focused = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile", "focused", "--", "tests-node/cli.test.mjs"], { cwd: process.cwd(), encoding: "utf8" });
+  const focused = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile", "focused", "--", "tests-node/skills.test.mjs"], { cwd: process.cwd(), encoding: "utf8" });
   assert.equal(focused.status, 0, focused.stderr);
   assert.match(focused.stderr, /profile=focused files=1/);
-  const affected = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile=affected", "--", "tests-node/cli.test.mjs"], { cwd: process.cwd(), encoding: "utf8" });
+  const affected = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile=affected", "--", "tests-node/skills.test.mjs"], { cwd: process.cwd(), encoding: "utf8" });
   assert.equal(affected.status, 0, affected.stderr);
   assert.match(affected.stderr, /profile=affected files=1/);
-  const fullWithPath = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile", "full", "--", "tests-node/cli.test.mjs"], { cwd: process.cwd(), encoding: "utf8" });
+  const fullWithPath = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile", "full", "--", "tests-node/skills.test.mjs"], { cwd: process.cwd(), encoding: "utf8" });
   assert.notEqual(fullWithPath.status, 0);
   assert.match(fullWithPath.stderr, /full profile does not accept explicit paths/);
   const unknown = spawnSync(process.execPath, ["scripts/run-tests.mjs", "--profile", "unknown"], { cwd: process.cwd(), encoding: "utf8" });
@@ -194,163 +57,81 @@ test("the validation runner exposes deterministic focused, affected, regression,
   assert.match(unknown.stderr, /unknown validation profile/);
 });
 
-test("task-init reports a prepared task's readiness in the same result, without a second command", () => {
-  const root = fixtureTemp("agent-workflow-readiness-ready-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "package.json"), JSON.stringify({ dependencies: { example: "1.0.0" } }));
-  mkdirSync(join(repo, "node_modules")); writeFileSync(join(repo, "f.txt"), "one\n");
-  spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-  const task = join(root, "20260101-000000-readiness-ready"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Readiness\n\n## Goal\n\nCheck setup once.\n\n## Scope\n\nRepository and task prerequisites.\n\n## Completion criteria\n\n- [ ] all checks pass\n");
-  const init = run(["task-init", "--task-path", task, "--repo-root", repo, "--state-root", join(root, "state")], { input: JSON.stringify({ code_change: false, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", risk_flags: ["operational"] }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const { readiness } = JSON.parse(init.stdout);
-  assert.equal(readiness.ready, true, init.stdout);
-  assert.deepEqual(readiness.checks.map((check) => check.id), ["node", "repository", "task", "lease", "worktree", "dependencies", "shell"]);
-  assert.deepEqual(readiness.blockers, []);
-});
-
-test("task-init groups intent and dependency blockers in its readiness", () => {
-  const root = fixtureTemp("agent-workflow-readiness-blocked-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "package.json"), JSON.stringify({ dependencies: { example: "1.0.0" } }));
-  spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-  const task = join(root, "20260101-000000-readiness-blocked"); mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Broken intent\n\n# Goal\n\nMissing the required h2 heading.\n");
-  const init = run(["task-init", "--task-path", task, "--repo-root", repo, "--state-root", join(root, "state")], { input: JSON.stringify({ code_change: false, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high", risk_flags: ["operational"] }) });
-  const { readiness } = JSON.parse(init.stdout);
-  assert.equal(readiness.ready, false, init.stdout);
-  assert.ok(readiness.checks.some((check) => check.id === "task" && check.status === "fail"), init.stdout);
-  assert.ok(readiness.checks.some((check) => check.id === "dependencies" && check.status === "fail"), init.stdout);
-  assert.ok(readiness.blockers.some((error) => error.startsWith("task: ")), init.stdout);
-  assert.ok(readiness.blockers.some((error) => error.startsWith("dependencies: ")), init.stdout);
-});
-
-test("task-init readiness reports another task's active lease on the worktree", () => {
-  const root = fixtureTemp("agent-workflow-readiness-lease-");
-  const repo = join(root, "repo"); mkdirSync(repo, { recursive: true });
-  spawnSync("git", ["-C", repo, "init", "-q"]); spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"]); spawnSync("git", ["-C", repo, "config", "user.name", "test"]);
-  writeFileSync(join(repo, "f.txt"), "one\n"); spawnSync("git", ["-C", repo, "add", "."]); spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-  const intent = (title) => `# ${title}\n\n## Goal\n\nHold the worktree.\n\n## Scope\n\nOne repository.\n\n## Completion criteria\n\n- [ ] lease exists\n`;
-  const stateRoot = join(root, "state");
-  const owner = join(root, "20260101-000000-readiness-owner"); mkdirSync(owner, { recursive: true });
-  writeFileSync(join(owner, "task.md"), intent("Owner"));
-  const ownerInit = run(["task-init", "--task-path", owner, "--repo-root", repo, "--state-root", stateRoot], { input: JSON.stringify({ code_change: true, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high" }) });
-  assert.equal(ownerInit.status, 0, ownerInit.stdout || ownerInit.stderr);
-  // A second code task is refused by the lease itself; a non-code task is still created, so its
-  // readiness is where the conflicting lease has to surface.
-  const other = join(root, "20260101-000000-readiness-other"); mkdirSync(other, { recursive: true });
-  writeFileSync(join(other, "task.md"), intent("Other"));
-  const init = run(["task-init", "--task-path", other, "--repo-root", repo, "--state-root", stateRoot], { input: JSON.stringify({ code_change: false, managed_change: true, task_type: "fix", impact_scope: "file", impact_effect: "local_behavior", impact_confidence: "high" }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const lease = JSON.parse(init.stdout).readiness.checks.find((check) => check.id === "lease");
-  assert.equal(lease.status, "fail", init.stdout);
-  assert.match(lease.detail, /20260101-000000-readiness-owner/);
-});
-
-test("project-doc Remember output matches its declared shape", () => {
-  const root = fixtureTemp("agent-workflow-project-doc-remember-");
-  const task = join(root, "20260101-000000-project-doc-remember");
-  mkdirSync(join(root, "docs"), { recursive: true });
-  mkdirSync(task, { recursive: true });
-  writeFileSync(join(root, "docs", "architecture.md"), "---\ndoc_type: architecture\ncovers: []\n---\n\n# architecture\n");
-  writeFileSync(join(task, "task.md"), "# Remember\n\n## Goal\n\nRecord a digest.\n\n## Scope\n\nOne document.\n\n## Completion criteria\n\n- [ ] digest is recorded\n");
-  const init = run(["task-init", "--task-path", task], { input: JSON.stringify({ code_change: false, managed_change: false }) });
-  assert.equal(init.status, 0, init.stdout || init.stderr);
-  const result = run(["project-doc", "--action", "Remember", "--repo-root", root, "--task-path", task, "--paths", "docs/architecture.md"]);
-  assert.equal(result.status, 0, result.stdout || result.stderr);
-  const validate = validatorFor("project-doc-remember");
-  assert.ok(validate(JSON.parse(result.stdout)), JSON.stringify(validate.errors));
-});
-
-test("a failed close-task and contract-lint output match their declared shapes", () => {
-  const root = fixtureTemp("agent-workflow-output-gate-");
-  const task = join(root, "task");
-  mkdirSync(task, { recursive: true });
-  writeFileSync(join(task, "task.md"), "# Shape\n\n## Goal\n\nVerify the declared output shape.\n\n## Scope\n\nTest fixture scope.\n\n## Completion criteria\n\n- [ ] fixture is valid\n");
-  writeFileSync(join(task, "task.json"), JSON.stringify({
-    schema_version: 3, id: "20260101-000000-shape", project_id: "0123456789abcdef", worktree_id: "0123456789abcdef",
-    code_change: false, risk_flags: [], created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z",
-    state_revision: 1, plan_revision: 1,
-    lifecycle: { status: "in_progress", transitions: [{ at: "2026-01-01T00:00:00.000Z", action: "create", from: "new", to: "in_progress", actor: "test" }] },
-    evidence: [], waivers: []
-  }));
-  const closeValidator = validatorFor("close-task");
-  const closed = JSON.parse(run(["close-task", "--task-path", join(task, "task.json")]).stdout);
-  assert.ok(closeValidator(closed), JSON.stringify(closeValidator.errors));
-  const lintValidator = validatorFor("contract-lint");
-  const lint = JSON.parse(run(["contract-lint", "--root", lintFixture(["placeholder"])]).stdout);
-  assert.ok(lintValidator(lint), JSON.stringify(lintValidator.errors));
-});
-
-test("the retired next command is not a recognized CLI command", () => {
-  const root = fixtureTemp("agent-workflow-output-next-retired-");
-  const result = run(["next", "--task-path", join(root, "task.json")]);
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /Unknown command: next/);
-});
-
-test("contract-lint rejects a documented option the named command does not accept", () => {
-  const root = lintFixture([
-    "```text",
-    "agent-workflow task-report --task-path <path> --nonexistent-flag",
-    "```"
-  ]);
-  const findings = JSON.parse(run(["contract-lint", "--root", root]).stdout).findings;
-  assert.ok(findings.some((finding) => finding.rule === "unknown-option" && finding.detail.includes("--nonexistent-flag")), JSON.stringify(findings));
-});
-
-test("contract-lint rejects a contract term and a step id that nothing defines", () => {
-  const root = lintFixture(["The `made_up_field` is set alongside step ZZ9."]);
-  const findings = JSON.parse(run(["contract-lint", "--root", root]).stdout).findings;
-  assert.ok(findings.some((finding) => finding.rule === "unknown-term" && finding.detail.includes("made_up_field")), JSON.stringify(findings));
-  assert.ok(findings.some((finding) => finding.rule === "unknown-step-id" && finding.detail.includes("ZZ9")), JSON.stringify(findings));
-});
-
-test("contract-lint accepts a real field, capability, step id and option", () => {
-  const root = lintFixture(["`impact_scope` and `plan_revision` drive `execution_path_review` step EP4; run `agent-workflow task-report --repo-root <repo>`."]);
-  assert.deepEqual(JSON.parse(run(["contract-lint", "--root", root]).stdout).findings, []);
-});
-
-// The vocabulary belongs to this framework, so a bundled third-party skill with its own field names
-// must not be reported as drift.
-test("contract-lint does not apply the vocabulary rules to a bundled third-party skill", () => {
-  const root = lintFixture(["placeholder"], { "third-party": ["Its `own_field_name` and codec AV1 are not this contract's."] });
-  assert.deepEqual(JSON.parse(run(["contract-lint", "--root", root]).stdout).findings, []);
-});
-
-test("contract-lint reports a relative Markdown link whose target does not exist", () => {
-  const root = lintFixture(["placeholder"]);
-  writeFileSync(join(root, "README.md"), [
-    "[gone](docs/decisions/missing-plan.md) and [ok](templates/task.md#goal)",
-    "[web](https://example.com/x.md) [anchor](#top) ![img](missing.png) `[code](missing.md)`"
-  ].join("\n"));
-  const findings = JSON.parse(run(["contract-lint", "--root", root]).stdout).findings.filter((finding) => finding.rule === "missing-local-link");
-  assert.deepEqual(findings.map((finding) => finding.detail), ["docs/decisions/missing-plan.md does not exist"]);
-});
-
-function lintFixture(templateLines, extraSkills = {}) {
+function lintFixture(files) {
   const root = fixtureTemp("agent-workflow-lint-fixture-");
-  mkdirSync(join(root, "schemas"), { recursive: true });
-  mkdirSync(join(root, "templates"), { recursive: true });
-  mkdirSync(join(root, ".agents", "skills", "workflow"), { recursive: true });
-  // Every schema, because the vocabulary is the union of all of them: copying a subset would make
-  // the fixture report names that are perfectly well defined in the real repository.
-  for (const schema of readdirSync(join(process.cwd(), "schemas")).filter((name) => name.endsWith(".json"))) {
-    writeFileSync(join(root, "schemas", schema), readFileSync(join(process.cwd(), "schemas", schema)));
-  }
-  writeFileSync(join(root, ".agents", "skills", "workflow", "SKILL.md"), "schemas/workflow-policy.json owns the compiled plan.\n");
-  for (const name of ["evidence.md", "review.md", "elevated.md", "orchestration.md"]) {
-    writeFileSync(join(root, ".agents", "skills", "workflow", name), "# Fixture\n");
-  }
-  mkdirSync(join(root, ".agents", "skills", "project-docs"), { recursive: true });
-  writeFileSync(join(root, ".agents", "skills", "project-docs", "SKILL.md"), "# Fixture\n");
-  writeFileSync(join(root, "templates", "task.md"), templateLines.join("\n"));
-  for (const [name, lines] of Object.entries(extraSkills)) {
-    mkdirSync(join(root, ".agents", "skills", name), { recursive: true });
-    writeFileSync(join(root, ".agents", "skills", name, "SKILL.md"), lines.join("\n"));
+  for (const [path, lines] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), Array.isArray(lines) ? lines.join("\n") : lines);
   }
   return root;
 }
+const findings = (root) => JSON.parse(run(["contract-lint", "--root", root]).stdout).findings;
+
+test("contract-lint checks documented commands and options against the CLI registry", () => {
+  const root = lintFixture({
+    ".agents/skills/demo/SKILL.md": [
+      "```text",
+      "agent-workflow review-mark --result pass --summary \"ok\"",
+      "agent-workflow review-mark --task-path <path>",
+      "agent-workflow task-init --slug x",
+      "```",
+      "Run `agent-workflow pause --reason \"x\"` and `agent-workflow final-check`."
+    ]
+  });
+  const result = findings(root).map((finding) => `${finding.line}:${finding.rule}:${finding.detail}`);
+  assert.ok(result.includes("3:unknown-option:'agent-workflow review-mark' does not accept --task-path"), JSON.stringify(result));
+  assert.ok(result.some((line) => line.startsWith("4:unknown-command:'agent-workflow task-init'")), JSON.stringify(result));
+  assert.equal(result.filter((line) => line.startsWith("2:") || line.startsWith("6:")).length, 0, JSON.stringify(result));
+});
+
+test("contract-lint flags retired v7 commands, hooks and skills, and honours a rule-scoped allow marker", () => {
+  const root = lintFixture({
+    "AGENTS.md": [
+      "Record it with evidence-run, then close-task.",
+      "The session-cleanup and task-reminder hooks are gone.",
+      "Load [planning](.agents/skills/planning/SKILL.md) or implementation-spec.",
+      "Use pause-mark before asking. <!-- contract-lint:allow=retired-name -->",
+      "Set managed_change: true.",
+      "Finish with check-run -- npm test."
+    ]
+  });
+  const result = findings(root);
+  const retired = result.filter((finding) => finding.rule === "retired-name").map((finding) => finding.line);
+  assert.deepEqual([...new Set(retired)].sort(), [1, 2, 3, 5, 6]);
+  assert.ok(result.some((finding) => finding.rule === "missing-local-link" && finding.line === 3), "the allow marker silences only the named rule");
+});
+
+test("contract-lint points retired task commands and project-resolver at the spec skill, not at development records", () => {
+  const root = lintFixture({ "AGENTS.md": ["Run task-init first.", "Ask project-resolver for the path."] });
+  const details = findings(root).filter((finding) => finding.rule === "retired-name").map((finding) => finding.detail);
+  assert.equal(details.length, 2, JSON.stringify(details));
+  for (const detail of details) {
+    assert.match(detail, /spec skill/);
+    assert.doesNotMatch(detail, /development record|records directory/);
+  }
+});
+
+test("contract-lint reports a relative Markdown link whose target does not exist", () => {
+  const root = lintFixture({
+    "README.md": [
+      "[gone](docs/decisions/missing-plan.md) and [ok](docs/real.md#goal)",
+      "[web](https://example.com/x.md) [anchor](#top) ![img](missing.png) `[code](missing.md)`"
+    ],
+    "docs/real.md": "# Real\n"
+  });
+  assert.deepEqual(findings(root).filter((finding) => finding.rule === "missing-local-link").map((finding) => finding.detail), ["docs/decisions/missing-plan.md does not exist"]);
+});
+
+test("contract-lint lets the manifest name retired skills and skips dated records", () => {
+  const root = lintFixture({
+    "adapters/managed-manifest.json": JSON.stringify({ retired_skills: ["implementation-spec", "root-cause"] }, null, 2),
+    "docs/discussions/2026-redesign.md": "We dropped evidence-run and task-init.\n",
+    "docs/plans/v8.md": "Delete `agent-workflow scratch-run`.\n"
+  });
+  assert.deepEqual(findings(root), []);
+});
+
+test("contract-lint passes on this repository's agent-facing files", () => {
+  const result = findings(process.cwd()).filter((finding) => !finding.file.startsWith("docs/") && finding.file !== "README.md");
+  assert.deepEqual(result, []);
+});

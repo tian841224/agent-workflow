@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fixtureTemp } from "./helpers/temp.mjs";
 
 const IMPORTS = ["@~/.agents/AGENTS.md"];
-const BEGIN = "<!-- agent-workflow v7 managed:start -->";
-const END = "<!-- agent-workflow v7 managed:end -->";
+const BEGIN = "<!-- agent-workflow v8 managed:start -->";
+const END = "<!-- agent-workflow v8 managed:end -->";
 const count = (text, needle) => text.split(needle).length - 1;
 
 // Every install gets its own home, so canonical files and entry files never touch the real user home.
@@ -28,7 +28,7 @@ const managedLines = (path) => {
   const text = read(path);
   assert.equal(count(text, BEGIN), 1, `${path} has exactly one managed block`);
   assert.equal(count(text, END), 1, `${path} has exactly one managed block end`);
-  return text.match(/<!-- agent-workflow v7 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v7 managed:end -->/)[1].split("\n").filter(Boolean);
+  return text.match(/<!-- agent-workflow v8 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v8 managed:end -->/)[1].split("\n").filter(Boolean);
 };
 
 test("AC1 each platform entry file keeps only its own custom content on repair", () => {
@@ -85,4 +85,21 @@ test("AC5 custom content in the canonical entry file stays there and reaches no 
   target.run("repair");
   assert.equal(count(read(target.entries.canonical), "CANONICAL-ONLY-MARK"), 1);
   for (const name of ["claude", "codex", "gemini"]) assert.equal(read(target.entries[name]).includes("CANONICAL-ONLY-MARK"), false, name);
+});
+
+test("AC6 an entry file written by an earlier version keeps a single v8 block after upgrade", () => {
+  const target = fixture("ac6");
+  const earlier = (version) => `<!-- agent-workflow ${version} managed:start -->\nold rules from ${version}\n<!-- agent-workflow ${version} managed:end -->`;
+  for (const [name, version] of [["claude", "v7"], ["codex", "v7"], ["gemini", "v6"], ["canonical", "v4"]]) {
+    mkdirSync(dirname(target.entries[name]), { recursive: true });
+    writeFileSync(target.entries[name], `USER-MARK-${name}\n\n${earlier(version)}\n`);
+  }
+  target.run("install");
+  for (const name of ["claude", "codex", "gemini", "canonical"]) {
+    const text = read(target.entries[name]);
+    assert.equal(count(text, "managed:start"), 1, `${name} has one managed block`);
+    assert.equal(count(text, BEGIN), 1, `${name} carries the v8 block`);
+    assert.doesNotMatch(text, /old rules from v\d/, name);
+    assert.equal(count(text, `USER-MARK-${name}`), 1, `${name} keeps its own content`);
+  }
 });

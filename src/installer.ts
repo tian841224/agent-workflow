@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as outputStream } from "node:process";
-import { schemaErrors } from "./lifecycle/task-schema.js";
-import { Frontmatter, Json, JsonObject, PRODUCT_VERSION, canonicalJson, frontmatterBody, now, output, parseFrontmatter, projectIdentity, readJson, sha256, stateRoot, writeAtomic, writeJson } from "./core.js";
+import { linkedWithin } from "./path-guard.js";
+import { Json, JsonObject, PRODUCT_VERSION, canonicalJson, now, output, readJson, sha256, stateRoot, writeAtomic, writeJson } from "./core.js";
 
 type Platform = "Claude" | "Codex" | "Antigravity";
 type FileRecord = { path: string; sha256: string; kind: string; target?: string };
@@ -109,18 +109,31 @@ function copyFile(source: string, destination: string, records: FileRecord[], ki
 function copyTree(source: string, destination: string, records: FileRecord[], kind: string, dryRun: boolean): void {
   for (const file of filesAt(source)) copyFile(file, join(destination, relative(source, file)), records, kind, dryRun);
 }
-function linkedAncestor(path: string): boolean {
-  for (let current = resolve(path); ; current = dirname(current)) {
-    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
-    if (dirname(current) === current) return false;
-  }
-}
 function pathKey(path: string): string { return process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path); }
-function rootIdentity(path: string): string {
+// The path with every existing ancestor resolved through its links; the missing tail is kept as written.
+function realTarget(path: string): string {
   let parent = resolve(path); const suffix: string[] = [];
   while (!existsSync(parent) && dirname(parent) !== parent) { suffix.unshift(basename(parent)); parent = dirname(parent); }
-  return pathKey(join(existsSync(parent) ? realpathSync.native(parent) : parent, ...suffix));
+  return join(existsSync(parent) ? realpathSync.native(parent) : parent, ...suffix);
 }
+function rootIdentity(path: string): string { return pathKey(realTarget(path)); }
+function recordedTargets(previous: JsonObject): Record<string, string> {
+  const targets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
+  return Object.fromEntries(Object.entries(targets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)]));
+}
+// The roots whose ancestors are not checked for links (see linkedWithin): the home directory, the
+// state root, the targets this run was asked to install into, and a previously installed target
+// only while it still resolves to the real path recorded when it was installed. A target whose
+// parent was swapped for a link since then is checked all the way up, like any unknown path.
+function managedRoots(state: string, previous: JsonObject, requested: string[] = []): string[] {
+  const recordedReal = previous.target_realpaths && typeof previous.target_realpaths === "object" && !Array.isArray(previous.target_realpaths) ? previous.target_realpaths as JsonObject : {};
+  const verified = Object.entries(recordedTargets(previous))
+    .filter(([name, path]) => typeof recordedReal[name] === "string" && pathKey(recordedReal[name] as string) === rootIdentity(path))
+    .map(([, path]) => path);
+  return [home(), state, ...requested, ...verified];
+}
+// True when `path` or an ancestor up to the outermost managed root containing it is a link.
+function linkedAncestor(path: string, roots: string[]): boolean { return linkedWithin(path, roots) !== undefined; }
 function linkMatches(path: string, target: string): boolean {
   return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) && rootIdentity(resolve(dirname(path), readlinkSync(path))) === rootIdentity(target) && existsSync(target);
 }
@@ -148,8 +161,8 @@ function unchangedSkill(directory: string, previous: JsonObject, kind: string): 
       recorded.some((item) => pathKey(String(item.path)) === pathKey(join(directory, path)) && item.sha256 === digest));
   } catch { return false; }
 }
-function linkSkill(target: string, destination: string, backup: string, records: FileRecord[], dryRun: boolean): void {
-  if (linkedAncestor(dirname(destination))) throw new Error(`skills root must be an ordinary directory: ${dirname(destination)}`);
+function linkSkill(target: string, destination: string, backup: string, records: FileRecord[], dryRun: boolean, roots: string[]): void {
+  if (linkedAncestor(dirname(destination), roots)) throw new Error(`skills root must be an ordinary directory: ${dirname(destination)}`);
   const existing = lstatSync(destination, { throwIfNoEntry: false });
   if (existing?.isSymbolicLink() && !linkMatches(destination, target)) throw new Error(`unexpected skill link: ${destination}; expected ${target}`);
   if (existing && !existing.isSymbolicLink() && !existing.isDirectory()) throw new Error(`skill path is not a directory: ${destination}`);
@@ -203,10 +216,31 @@ function pruneRuntime(runtime: string, records: FileRecord[], dryRun: boolean): 
 }
 // "platform-agent" and "platform-rule" are no longer produced; they stay so Install and Repair remove the files an
 // earlier install recorded.
-const MANAGED_ASSET_KINDS = new Set(["canonical-skill", "platform-skill", "platform-skill-link", "canonical-template", "platform-agent", "platform-rule", "platform-entrypoint"]);
+const MANAGED_ASSET_KINDS = new Set(["canonical-skill", "platform-skill", "platform-skill-link", "canonical-template", "platform-agent", "platform-reviewer", "platform-rule", "platform-entrypoint"]);
 // Temp files a previous generator left behind would otherwise sit in the agents directory forever.
 function removeStaleAgentTemps(directory: string): void {
   if (existsSync(directory)) for (const name of readdirSync(directory)) if (/^\.agent-workflow-.*\.tmp$/.test(name)) rmSync(join(directory, name), { force: true });
+}
+// The reviewer definitions live in the platform's own agents directory next to the user's agents, so a file is
+// written only when it is absent, already identical, or still the bytes an earlier install recorded. Anything
+// else is the user's, stays untouched and carries no record, so Uninstall leaves it too. The platform-agent kind
+// stays retired: it names the removable worker definitions of an earlier version.
+function installReviewerAgents(sourceDirectory: string, destinationDirectory: string, previous: JsonObject, records: FileRecord[], notices: string[], dryRun: boolean, roots: string[]): void {
+  const recorded = new Map((Array.isArray(previous.files) ? previous.files : [])
+    .filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-reviewer" && typeof item.path === "string"))
+    .map((item) => [pathKey(item.path), item.sha256]));
+  // A linked agents directory belongs to wherever it points (often a dotfiles repository); the definitions are
+  // optional, so the install skips them instead of failing as it does for the skills root.
+  if (linkedAncestor(destinationDirectory, roots)) { notices.push(`${destinationDirectory} 是連結，未安裝 reviewer 定義檔；請改在連結目標管理，或把它換成一般目錄後重新 Repair`); return; }
+  for (const file of filesAt(sourceDirectory)) {
+    const destination = join(destinationDirectory, relative(sourceDirectory, file));
+    const digest = sha256(readFileSync(file));
+    const existing = lstatSync(destination, { throwIfNoEntry: false });
+    const current = existing?.isFile() ? sha256(readFileSync(destination)) : undefined;
+    const ours = !existing || (current !== undefined && (current === digest || current === recorded.get(pathKey(destination))));
+    if (!ours) { notices.push(`保留既有的 reviewer 定義檔，未覆寫：${destination}；這個 agent 類型仍會被 review-guard 限制為唯讀`); continue; }
+    copyFile(file, destination, records, "platform-reviewer", dryRun);
+  }
 }
 function pruneClaudeOrchestrationDirectory(settingsPath: string, state: string, dryRun: boolean): void {
   if (!existsSync(settingsPath)) return;
@@ -220,18 +254,30 @@ function pruneClaudeOrchestrationDirectory(settingsPath: string, state: string, 
   }
 }
 // Claude asks before it commits, pushes, rebases or merges, whatever the user's allow list says. The
-// rules this install added are recorded so uninstall removes those and leaves the user's own.
-function ensureClaudeAskRules(settingsPath: string, rules: string[], recorded: string[], dryRun: boolean): string[] {
+// rules this install added are recorded so uninstall removes those and leaves the user's own. `obsolete`
+// names recorded rules this install no longer wants (the allow rule is spelled from the state root and the home directory, so it can change under the same state root).
+function ensureClaudeRules(settingsPath: string, list: "ask" | "allow", rules: string[], recorded: string[], dryRun: boolean, obsolete = false): string[] {
   const current = existsSync(settingsPath) ? readJson(settingsPath) : {};
   const permissions = current.permissions && typeof current.permissions === "object" && !Array.isArray(current.permissions) ? current.permissions as JsonObject : {};
-  const listed = Array.isArray(permissions.ask) ? permissions.ask as Json[] : [];
+  const stale = obsolete ? recorded.filter((rule) => !rules.includes(rule)) : [];
+  const listed = (Array.isArray(permissions[list]) ? permissions[list] as Json[] : []).filter((rule) => !stale.includes(String(rule)));
   const added = rules.filter((rule) => !listed.includes(rule));
-  if (added.length && !dryRun) writeJson(settingsPath, { ...current, permissions: { ...permissions, ask: [...listed, ...added] } });
-  return [...new Set([...recorded, ...added])];
+  if ((added.length || stale.length) && !dryRun) writeJson(settingsPath, { ...current, permissions: { ...permissions, [list]: [...listed, ...added] } });
+  return [...new Set([...recorded.filter((rule) => !stale.includes(rule)), ...added])];
 }
-function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonical: string, selected: Platform[], targetRoots: Record<Platform, string>, rewrittenSkillRoots: string[], dryRun: boolean): void {
+// Claude's permission system refuses a subagent's Read outside the project, and the review copies live in the
+// state root. The rule covers only the copies directories; ~ marks a path under the home directory and a
+// leading // an absolute one.
+function reviewCopyReadRule(state: string): string {
+  const inHome = relative(home(), state);
+  const root = inHome && !inHome.startsWith("..") && !isAbsolute(inHome)
+    ? `~/${inHome.replaceAll("\\", "/")}`
+    : `/${state.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`;
+  return `Read(${root}/worktrees/*/blobs/**)`;
+}
+function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonical: string, selected: Platform[], targetRoots: Record<Platform, string>, rewrittenSkillRoots: string[], dryRun: boolean, roots: string[]): void {
   const keep = new Set(records.filter((record) => MANAGED_ASSET_KINDS.has(record.kind)).map((record) => pathKey(record.path)));
-  const managedRoots = [canonical, ...selected.map((platform) => targetRoots[platform])].map(pathKey);
+  const pruneScope = [canonical, ...selected.map((platform) => targetRoots[platform])].map(pathKey);
   const rewritten = rewrittenSkillRoots.map(pathKey);
   for (const item of Array.isArray(previous.files) ? previous.files : []) {
     if (!item || typeof item !== "object") continue;
@@ -240,26 +286,28 @@ function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonic
     if (typeof record.path !== "string" || typeof record.sha256 !== "string") continue;
     const path = resolve(record.path);
     const key = pathKey(path);
-    if (keep.has(key) || !managedRoots.some((root) => key === root || key.startsWith(root + sep))) continue;
+    if (keep.has(key) || !pruneScope.some((root) => key === root || key.startsWith(root + sep))) continue;
     // A canonical skill rewritten this run has every source file in `records`, so a record outside
     // that list is a file deleted from the source. Other canonical skills keep their recovery copy.
     const skillRoot = record.kind === "canonical-skill" ? rewritten.find((root) => key.startsWith(root + sep)) : undefined;
     if (record.kind === "canonical-skill" && !skillRoot) continue;
     if (record.kind === "platform-skill-link") {
-      if (typeof record.target === "string" && safeSkillLink(record, previous) && linkMatches(path, record.target) && !dryRun) unlinkSync(path);
+      if (typeof record.target === "string" && safeSkillLink(record, previous, roots) && linkMatches(path, record.target) && !dryRun) unlinkSync(path);
       continue;
     }
     if (record.kind === "platform-entrypoint") {
       // Let removal failures stop installation before target metadata advances, so Repair can retry.
-      removeManagedEntryBlock(path, record.sha256, dryRun);
+      removeManagedEntryBlock(path, record.sha256, dryRun, roots);
       continue;
     }
-    if (linkedAncestor(path) || !existsSync(path)) continue;
+    if (linkedAncestor(path, roots) || !existsSync(path)) continue;
     try {
       if (sha256(readFileSync(path)) !== record.sha256 || dryRun) continue;
       rmSync(path);
       // An emptied directory would keep the skill digest different from the source on every install.
       if (skillRoot) for (let directory = dirname(path); pathKey(directory).startsWith(skillRoot + sep) && readdirSync(directory).length === 0; directory = dirname(directory)) rmdirSync(directory);
+      // ~/.agents/templates held only the retired task template; an emptied directory is removed with it.
+      if (record.kind === "canonical-template" && readdirSync(dirname(path)).length === 0 && pathKey(dirname(path)) === pathKey(join(canonical, "templates"))) rmdirSync(dirname(path));
     } catch { /* preserve files that cannot be checked or removed */ }
   }
 }
@@ -274,12 +322,12 @@ function catalog(root: string): Record<string, JsonObject> {
   }
   return value as Record<string, JsonObject>;
 }
-function safeSkillLink(record: JsonObject, managed: JsonObject): boolean {
+function safeSkillLink(record: JsonObject, managed: JsonObject, roots: string[]): boolean {
   if (typeof record.path !== "string" || typeof record.target !== "string") return false;
   const name = basename(record.path);
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || rootIdentity(record.target) !== rootIdentity(join(home(), ".agents", "skills", name)) || linkedAncestor(record.target)) return false;
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || rootIdentity(record.target) !== rootIdentity(join(home(), ".agents", "skills", name)) || linkedAncestor(record.target, roots)) return false;
   const targets = (managed.targets || {}) as JsonObject;
-  return (Object.keys(platforms) as Platform[]).some((platform) => typeof targets[platform] === "string" && pathKey(record.path as string) === pathKey(join(resolve(targets[platform] as string), ...platforms[platform].skills, name)) && !linkedAncestor(dirname(record.path as string)));
+  return (Object.keys(platforms) as Platform[]).some((platform) => typeof targets[platform] === "string" && pathKey(record.path as string) === pathKey(join(resolve(targets[platform] as string), ...platforms[platform].skills, name)) && !linkedAncestor(dirname(record.path as string), roots));
 }
 function requiredSkills(value: Record<string, JsonObject>): string[] { return Object.entries(value).filter(([, meta]) => meta.required === true).map(([name]) => name); }
 async function selectSkills(value: Record<string, JsonObject>, options: InstallOptions, previous: JsonObject): Promise<string[]> {
@@ -309,8 +357,13 @@ async function selectSkills(value: Record<string, JsonObject>, options: InstallO
   return [...new Set([...names, ...requiredSkills(value)])].sort();
 }
 const OWN_HOOK_MARKER = "[agent-workflow managed:";
-const MANAGED_HOOK_ACTIONS = new Set(["git-guard", "locale-lint", "locale-reminder", "locale-context", "memory-context",
-  "session-start", "session-cleanup", "task-reminder", "edit-reminder", "skill-guard"]);
+// Every hook action an install has ever written: the current ones are replaced in place and the
+// retired ones (session-cleanup, task-reminder, edit-reminder, ...) are removed on upgrade.
+const MANAGED_HOOK_ACTIONS = new Set(["session-start", "stop-check", "locale-context", "memory-context", "review-guard", "security-boundary", "lookup-context", "commit-context",
+  "review-capture", "git-guard", "locale-lint", "locale-reminder", "session-cleanup", "session-baseline", "task-reminder", "edit-reminder", "skill-guard"]);
+// Codex runs a new or changed hook only after the user approves it again in its hook review.
+const CODEX_REVIEW_NOTICE = "Codex 的 agent-workflow hooks 已新增或變更：在 Codex 執行 /hooks 重新核准，否則這些 hooks（含結束檢查 stop-check）不會執行。";
+const CODEX_REVIEW_REMINDER = "Codex 的 agent-workflow hooks 新增或變更後，在 Codex 執行 /hooks 重新核准，否則這些 hooks（含結束檢查 stop-check）不會執行。";
 const LEGACY_PYTHON_HOOK_ACTIONS = new Set(["git-guard", "memory-context", "role-guard", "skill-guard"]);
 
 function hookArguments(command: string): string[] {
@@ -372,17 +425,9 @@ function localeLintTerms(source: string): LocaleTerm[] {
   // Longer terms must be checked first so a shorter substring (數據 inside 數據庫) doesn't fire twice.
   return terms.sort((a, b) => b.avoid.length - a.avoid.length);
 }
-// The skill's own core rules travel with the vocabulary, so the per-prompt injection is the skill
-// itself rather than a lookup table; locale.md stays their single source.
-function localeCoreRules(source: string): string[] {
-  const path = join(source, ".agents", "skills", "localization-tw", "locale.md");
-  if (!existsSync(path)) throw new Error(`locale rules source missing: ${path}`);
-  const section = readFileSync(path, "utf8").match(/^## Core rules\s*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
-  if (!section) throw new Error("localization-tw locale.md has no '## Core rules' section");
-  return section[1].split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith("- ")).map((line) => line.slice(2).trim());
-}
+// The policy carries only the vocabulary; the core language rules stay resident in AGENTS.md.
 function writeLocalizationPolicy(source: string, runtime: string, records: FileRecord[], dryRun: boolean): void {
-  const content = `${JSON.stringify({ rules: localeCoreRules(source), terms: localeLintTerms(source) }, null, 2)}\n`;
+  const content = `${JSON.stringify({ terms: localeLintTerms(source) }, null, 2)}\n`;
   const destination = join(runtime, "localization-tw-policy.json");
   if (!dryRun) writeAtomic(destination, content);
   records.push({ path: destination, sha256: sha256(content), kind: "runtime" });
@@ -468,24 +513,29 @@ function normalizeHookCommands(value: Json, platform: Platform, node: string): J
   return result;
 }
 
+// Templates join the runtime directory and the bundle name with a backslash. On POSIX a shell keeps
+// that backslash inside double quotes and Node reads it as part of the file name, so it becomes "/".
 function renderHook(fragment: JsonObject, runtime: string, state: string, node: string, platform: Platform): JsonObject {
+  const separator = process.platform === "win32" ? "\\\\" : "/";
   const templated = JSON.stringify(fragment)
+    .replaceAll("{{RUNTIME_DIR}}\\\\", () => `${runtime.replaceAll("\\", "\\\\")}${separator}`)
     .replaceAll("{{RUNTIME_DIR}}", () => runtime.replaceAll("\\", "\\\\"))
     .replaceAll("{{STATE_ROOT}}", () => state.replaceAll("\\", "\\\\"));
   return normalizeHookCommands(JSON.parse(templated) as JsonObject, platform, node) as JsonObject;
 }
 
-function mergeHook(fragment: JsonObject, destination: string, runtime: string, state: string, node: string, dryRun: boolean, platform: Platform): void {
+// Returns whether the hook file's content changes, which Codex treats as hooks to review again.
+function mergeHook(fragment: JsonObject, destination: string, runtime: string, state: string, node: string, dryRun: boolean, platform: Platform): boolean {
   const normalizedReplaced = renderHook(fragment, runtime, state, node, platform);
-  let current: JsonObject = {};
-  if (existsSync(destination)) current = readJson(destination);
-  if (platform !== "Codex") current = removeOwnHooks(current, runtime) as JsonObject;
+  const original: JsonObject = existsSync(destination) ? readJson(destination) : {};
+  const current = platform === "Codex" ? original : removeOwnHooks(original, runtime) as JsonObject;
   const topLevel = platform === "Antigravity";
   const merged = topLevel ? { ...current, ...normalizedReplaced } : {
     ...current,
     hooks: mergeHookEvents((current.hooks || {}) as JsonObject, (normalizedReplaced.hooks || {}) as JsonObject, platform === "Codex" ? runtime : undefined)
   };
   if (!dryRun) writeJson(destination, merged);
+  return canonicalJson(original.hooks ?? null) !== canonicalJson(merged.hooks ?? null);
 }
 // Turns the repository's AGENTS.md into the canonical entrypoint installed for every project (only
 // ~/.agents/AGENTS.md carries this body; platform entrypoints import or point at it): lines that only
@@ -497,11 +547,14 @@ function installedEntryBody(body: string, presentSkills: string[]): string {
     const marker = line.match(/<!--\s*skill:([a-z0-9-]+)\s*-->/i); return !marker || presentSkills.includes(marker[1]);
   }).join("\n").replaceAll("](.agents/", "](~/.agents/");
 }
+// Blocks written by v4 through v8 are recognized, so an upgrade replaces an older block instead of
+// adding a second one beside it.
+const MANAGED_ENTRY_BLOCK = /<!-- agent-workflow v[45678] managed:start -->[\s\S]*?<!-- agent-workflow v[45678] managed:end -->/;
 function managedEntryBlock(value: string): string | undefined {
-  return value.match(/<!-- agent-workflow v[4567] managed:start -->[\s\S]*?<!-- agent-workflow v[4567] managed:end -->/)?.[0];
+  return value.match(MANAGED_ENTRY_BLOCK)?.[0];
 }
-function removeManagedEntryBlock(path: string, digest: string, dryRun: boolean): boolean {
-  if (linkedAncestor(path) || !existsSync(path)) return false;
+function removeManagedEntryBlock(path: string, digest: string, dryRun: boolean, roots: string[]): boolean {
+  if (linkedAncestor(path, roots) || !existsSync(path)) return false;
   const raw = readFileSync(path, "utf8"); const block = managedEntryBlock(raw);
   if (!block || sha256(block) !== digest) return false;
   if (!dryRun) writeAtomic(path, raw.replace(block, "").trim());
@@ -511,8 +564,8 @@ function removeManagedEntryBlock(path: string, digest: string, dryRun: boolean):
 // import line for a platform that can include the canonical file, or a pointer line telling the agent
 // to read it for a platform that cannot. Only a destination without an entry carries the body itself.
 function managedEntrypoint(source: string, canonical: string, destinations: { path: string; tracked: boolean }[], records: FileRecord[], dryRun: boolean, presentSkills: string[], imports: Map<string, string> = new Map()): void {
-  const begin = "<!-- agent-workflow v7 managed:start -->", end = "<!-- agent-workflow v7 managed:end -->";
-  const strip = (value: string) => value.replace(/\r?\n?<!-- agent-workflow v[4567] managed:start -->[\s\S]*?<!-- agent-workflow v[4567] managed:end -->\r?\n?/g, "").trim();
+  const begin = "<!-- agent-workflow v8 managed:start -->", end = "<!-- agent-workflow v8 managed:end -->";
+  const strip = (value: string) => value.replace(new RegExp(`\\r?\\n?${MANAGED_ENTRY_BLOCK.source}\\r?\\n?`, "g"), "").trim();
   const body = installedEntryBody(readFileSync(source, "utf8").trim(), presentSkills);
   for (const { path, tracked } of [{ path: canonical, tracked: false }, ...destinations]) {
     const managed = imports.get(path) ?? body;
@@ -525,220 +578,11 @@ function managedEntrypoint(source: string, canonical: string, destinations: { pa
     if (tracked) records.push({ path, sha256: sha256(block), kind: "platform-entrypoint" });
   }
 }
-const workflowFrontmatterKeys = ["project_id", "worktree_id", "code_change", "workflow_mode", "task_type", "risk_flags", "impact_scope", "impact_effect", "impact_confidence", "workflow_request"];
-function workflowFieldsFromFrontmatter(fields: Frontmatter): JsonObject {
-  const result: JsonObject = {};
-  for (const key of workflowFrontmatterKeys) if (fields[key] !== undefined) result[key] = fields[key] as Json;
-  if (typeof fields.workflow_facts === "string" && fields.workflow_facts.trim()) {
-    try { result.workflow_facts = JSON.parse(fields.workflow_facts); } catch { return result; }
-  }
-  return result;
-}
-function taskMigration(root: string, backup: string): number {
-  let migrated = 0;
-  for (const taskMd of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.md")) {
-    const directory = dirname(taskMd); const taskJson = join(directory, "task.json");
-    if (existsSync(taskJson)) continue;
-    const legacy = readFileSync(taskMd, "utf8");
-    const fields = parseFrontmatter(legacy);
-    const id = typeof fields.id === "string" ? fields.id : basename(directory);
-    // Python 時代的 done 表示已完成，對應 schema 內的 closed。
-    const rawStatus = typeof fields.status === "string" && fields.status ? fields.status : "in_progress";
-    const status = rawStatus === "done" ? "closed" : rawStatus;
-    writeJson(taskJson, {
-      schema_version: 2, id, ...workflowFieldsFromFrontmatter(fields),
-      lifecycle: { status, transitions: [{ at: now(), action: "migrate", from: "legacy", to: status, actor: "migration" }], ...(typeof fields.frozen_at === "string" && fields.frozen_at ? { frozen_at: fields.frozen_at } : {}) },
-      evidence: [{ kind: "legacy-unverified", verified: false, note: "Imported from Python task.md; requires a new gate verification." }]
-    });
-    const backupTarget = join(backup, "tasks", relative(join(root, "projects"), taskMd)); mkdirSync(dirname(backupTarget), { recursive: true }); writeAtomic(backupTarget, legacy);
-    writeAtomic(taskMd, frontmatterBody(legacy));
-    migrated += 1;
-  }
-  return migrated;
-}
-function taskSchemaV1toV2Migration(root: string): number {
-  let migrated = 0;
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson);
-    if (state.schema_version !== 1) continue;
-    const directory = dirname(taskJson); const taskMd = join(directory, "task.md");
-    if (typeof state.intent === "string" && state.intent.trim() && !existsSync(taskMd)) writeAtomic(taskMd, state.intent);
-    delete state.intent; delete state.required_evidence; state.schema_version = 2;
-    writeJson(taskJson, state);
-    migrated += 1;
-  }
-  return migrated;
-}
-function taskSchemaV2toV3Migration(root: string): number {
-  let migrated = 0;
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson);
-    if (state.schema_version !== 2) continue;
-    const directory = dirname(taskJson); const taskMd = join(directory, "task.md");
-    const lifecycle = (state.lifecycle && typeof state.lifecycle === "object" ? state.lifecycle : {}) as JsonObject;
-    if (lifecycle.status === "frozen") lifecycle.status = "in_progress";
-    const frozenAt = lifecycle.frozen_at;
-    state.intent_approval = typeof frozenAt === "string" && frozenAt && existsSync(taskMd)
-      ? { intent_sha256: sha256(readFileSync(taskMd)), confirmed_at: frozenAt, confirmed_by_user: "migrated" }
-      : null;
-    delete lifecycle.frozen_at;
-    if (!Array.isArray(lifecycle.transitions) || !lifecycle.transitions.length) lifecycle.transitions = [{ at: now(), action: "migrate", from: "legacy", to: String(lifecycle.status || "in_progress"), actor: "migrate-state" }];
-    state.lifecycle = lifecycle;
-    state.state_revision = 1; state.plan_revision = 1;
-    delete state.compiled;
-    for (const retired of ["change_kind", "complexity_hint", "roles_waived", "stop_reason", "frozen_at", "required_evidence", "intent"]) delete state[retired];
-    const carried = (Array.isArray(state.evidence) ? state.evidence : []).length + (Array.isArray(state.waivers) ? state.waivers : []).length;
-    state.evidence = carried ? [{ kind: "legacy-unverified", verified: false, note: `Imported from schema v2; ${carried} evidence/waiver record(s) predate the v3 contract and need re-verification.` }] : [];
-    state.waivers = [];
-    for (const [key, fallback] of [["code_change", false], ["risk_flags", []], ["created_at", now()], ["updated_at", now()]] as [string, Json][]) if (state[key] === undefined) state[key] = fallback;
-    const hexId = (value: Json | undefined) => typeof value === "string" && /^[a-f0-9]{16}$/.test(value);
-    if (!hexId(state.project_id) || !hexId(state.worktree_id)) { const identity = projectIdentity(directory); if (!hexId(state.project_id)) state.project_id = identity.projectId; if (!hexId(state.worktree_id)) state.worktree_id = identity.worktreeId; }
-    if (typeof state.id !== "string" || !/^[0-9]{8}-[0-9]{6}-[a-z0-9-]+$/.test(state.id)) state.id = basename(directory);
-    state.schema_version = 3;
-    writeJson(taskJson, state);
-    migrated += 1;
-  }
-  return migrated;
-}
-function taskSchemaV3toV4Migration(root: string): number {
-  let migrated = 0;
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson);
-    if (state.schema_version !== 3) continue;
-    const carried = (Array.isArray(state.evidence) ? state.evidence : []).length;
-    state.evidence = carried ? [{ kind: "legacy-unverified", status: "needs_reverification", note: `Imported from schema v3; ${carried} evidence record(s) predate the v4 hash model and need re-verification via evidence-run/review-record.` }] : [];
-    state.waivers = [];
-    if (state.intent_approval !== null && state.intent_approval !== undefined) state.intent_approval = null;
-    if (state.managed_change === undefined) state.managed_change = true;
-    delete state.model_profile;
-    state.schema_version = 4;
-    writeJson(taskJson, state);
-    migrated += 1;
-  }
-  return migrated;
-}
-function taskSchemaV4toV5Migration(root: string, backup: string, dryRun = false): number {
-  let migrated = 0;
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson);
-    if (state.schema_version !== 4) continue;
-    if (!dryRun) {
-      const backupTarget = join(backup, "tasks", relative(join(root, "projects"), taskJson));
-      mkdirSync(dirname(backupTarget), { recursive: true });
-      writeAtomic(backupTarget, readFileSync(taskJson));
-      for (const item of Array.isArray(state.evidence) ? state.evidence : []) {
-        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-        delete (item as JsonObject).started_at;
-        delete (item as JsonObject).duration_ms;
-      }
-      state.schema_version = 5;
-      writeJson(taskJson, state);
-    }
-    migrated += 1;
-  }
-  return migrated;
-}
-// workflow_mode, model_profile and validation_profile were legacy-compatibility or inert fields
-// with no active plan_hash/gate consumer; dropping them here rather than carrying them forever
-// keeps the active contract free of fields nothing reads.
-function taskSchemaV5toV6Migration(root: string, backup: string, dryRun = false): number {
-  let migrated = 0;
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson);
-    if (state.schema_version !== 5) continue;
-    if (!dryRun) {
-      // A distinct subdirectory from the v4->v5 backup: a task migrated in the same call already
-      // has a "tasks" backup entry there, and writing this step's backup to that same relative path
-      // would silently overwrite the pre-v5 snapshot (losing the fields v4->v5 stripped) instead of
-      // adding a second one.
-      const backupTarget = join(backup, "tasks-v6", relative(join(root, "projects"), taskJson));
-      mkdirSync(dirname(backupTarget), { recursive: true });
-      writeAtomic(backupTarget, readFileSync(taskJson));
-      delete state.workflow_mode; delete state.model_profile; delete state.validation_profile;
-      state.schema_version = 6;
-      writeJson(taskJson, state);
-    }
-    migrated += 1;
-  }
-  return migrated;
-}
-// execution_platform and codex_delegation existed only for the retired Codex delegation gate; with
-// that gate gone nothing reads them, so they are dropped rather than carried as inert fields.
-function taskSchemaV6toV7Migration(root: string, backup: string, dryRun = false): number {
-  let migrated = 0;
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson);
-    if (state.schema_version !== 6) continue;
-    if (!dryRun) {
-      // Its own subdirectory for the same reason as tasks-v6: an earlier step in the same call may
-      // already hold this task's backup at the shared relative path.
-      const backupTarget = join(backup, "tasks-v7", relative(join(root, "projects"), taskJson));
-      mkdirSync(dirname(backupTarget), { recursive: true });
-      writeAtomic(backupTarget, readFileSync(taskJson));
-      delete state.execution_platform; delete state.codex_delegation;
-      for (const retired of ["independence", "subtask_role", "parent_task_id", "file_ownership", "delivery_status", "integration_status"]) delete state[retired];
-      state.schema_version = 7;
-      writeJson(taskJson, state);
-    }
-    migrated += 1;
-  }
-  return migrated;
-}
-const TASK_STATUSES = ["in_progress", "paused", "blocked", "superseded", "closed"];
-// 早期遷移把舊 task.md 的 done 原樣寫入 lifecycle.status，不在 schema 內。與版本標記無關，每次都檢查，所以重複執行回報 0。
-// 只處理 done；其他不在列舉內的值不猜意思，列出路徑交給使用者判斷。
-function normalizeDoneStatus(root: string, backup: string, dryRun: boolean): { normalized: number; unrecognized: string[]; invalid: string[] } {
-  const result = { normalized: 0, unrecognized: [] as string[], invalid: [] as string[] };
-  for (const taskJson of filesAt(join(root, "projects")).filter((path) => basename(path) === "task.json")) {
-    const state = readJson(taskJson); const lifecycle = state.lifecycle as JsonObject | undefined;
-    const status = lifecycle?.status;
-    if (typeof status !== "string" || TASK_STATUSES.includes(status)) continue;
-    if (status !== "done" || !lifecycle || !Array.isArray(lifecycle.transitions)) { result.unrecognized.push(taskJson); continue; }
-    lifecycle.status = "closed";
-    lifecycle.transitions.push({ at: now(), action: "migrate", from: "done", to: "closed", actor: "migrate-state" });
-    // 舊 task 缺少其他必填欄位（project_id 等），這裡不補；只要求 lifecycle 本身合法。
-    const errors = schemaErrors(state).filter((error) => error.startsWith("task.json/lifecycle"));
-    if (errors.length) { result.invalid.push(`${taskJson}: ${errors.join("; ")}`); continue; }
-    if (!dryRun) {
-      const backupTarget = join(backup, "tasks-status", relative(join(root, "projects"), taskJson));
-      mkdirSync(dirname(backupTarget), { recursive: true });
-      writeAtomic(backupTarget, readFileSync(taskJson));
-      writeJson(taskJson, state);
-    }
-    result.normalized += 1;
-  }
-  return result;
-}
-export function migrateState(root = stateRoot(), dryRun = false): JsonObject {
-  const state = resolve(root); const managedPath = join(state, "managed-runtime.json"); const existing = existsSync(managedPath) ? readJson(managedPath) : {};
-  const migrations = (existing.migrations && typeof existing.migrations === "object" ? existing.migrations : {}) as JsonObject;
-  const alreadyPythonMigrated = existing.runtime_kind === "node" && migrations.python_to_node;
-  const alreadySchemaV2Migrated = migrations.v1_to_v2_task_schema;
-  const alreadySchemaV3Migrated = migrations.v2_to_v3_task_schema;
-  const alreadySchemaV4Migrated = migrations.v3_to_v4_task_schema;
-  const alreadySchemaV5Migrated = migrations.v4_to_v5_task_schema;
-  const alreadySchemaV6Migrated = migrations.v5_to_v6_task_schema;
-  const alreadySchemaV7Migrated = migrations.v6_to_v7_task_schema;
-  const stamp = now().replace(/[:.]/g, "-"); const backup = join(state, "migrations", `python-v6-${stamp}`);
-  if (alreadyPythonMigrated && alreadySchemaV2Migrated && alreadySchemaV3Migrated && alreadySchemaV4Migrated && alreadySchemaV5Migrated && alreadySchemaV6Migrated && alreadySchemaV7Migrated) {
-    const status = normalizeDoneStatus(state, backup, dryRun);
-    return { migrated: false, reason: "already-migrated", normalized: status.normalized, unrecognized_status: status.unrecognized, invalid_status: status.invalid };
-  }
-  if (!dryRun) { mkdirSync(backup, { recursive: true }); if (existsSync(managedPath)) writeAtomic(join(backup, "managed-runtime.json"), readFileSync(managedPath)); }
-  const migratedTasks = dryRun || alreadyPythonMigrated ? 0 : taskMigration(state, backup);
-  const migratedSchemaV2 = dryRun || alreadySchemaV2Migrated ? 0 : taskSchemaV1toV2Migration(state);
-  const migratedSchemaV3 = dryRun || alreadySchemaV3Migrated ? 0 : taskSchemaV2toV3Migration(state);
-  const migratedSchemaV4 = dryRun || alreadySchemaV4Migrated ? 0 : taskSchemaV3toV4Migration(state);
-  const migratedSchemaV5 = alreadySchemaV5Migrated ? 0 : taskSchemaV4toV5Migration(state, backup, dryRun);
-  const migratedSchemaV6 = alreadySchemaV6Migrated ? 0 : taskSchemaV5toV6Migration(state, backup, dryRun);
-  const migratedSchemaV7 = alreadySchemaV7Migrated ? 0 : taskSchemaV6toV7Migration(state, backup, dryRun);
-  const status = normalizeDoneStatus(state, backup, dryRun);
-  return { migrated: true, backup, normalized: status.normalized, unrecognized_status: status.unrecognized, invalid_status: status.invalid, migrated_tasks: migratedTasks, migrated_schema_v2: migratedSchemaV2, migrated_schema_v3: migratedSchemaV3, migrated_schema_v4: migratedSchemaV4, migrated_schema_v5: migratedSchemaV5, migrated_schema_v6: migratedSchemaV6, migrated_schema_v7: migratedSchemaV7, preserved: ["selected_skills", "knowledge", "review-causes", "skill-drafts"] };
-}
 export async function install(options: InstallOptions): Promise<number> {
-  const state = stateRoot(options.root); const runtime = join(state, "runtime"); const source = sourceRoot(); const managedPath = join(state, "managed-runtime.json"); const previous = existsSync(managedPath) ? readJson(managedPath) : {};
   if (options.action === "Verify") return verify(options);
   if (options.action === "Uninstall") return uninstall(options);
+  const state = stateRoot(options.root); const runtime = join(state, "runtime"); const source = sourceRoot(); const managedPath = join(state, "managed-runtime.json"); const previous = existsSync(managedPath) ? readJson(managedPath) : {};
+  const guardRoots = managedRoots(state, previous, Object.values(roots(options)));
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) {
     if (!existsSync(join(source, "dist", bundle))) throw new Error(`distribution bundle ${bundle} is missing; run npm run build before installing from a clone`);
   }
@@ -752,7 +596,7 @@ export async function install(options: InstallOptions): Promise<number> {
   const manifest = readJson(join(source, "adapters", "managed-manifest.json"));
   const retiredSkills = manifest.retired_skills || [];
   if (!Array.isArray(retiredSkills) || retiredSkills.some((name) => typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || skillCatalog[name])) throw new Error("invalid retired_skills: expected non-catalog skill names");
-  const selected = targetPlatforms(options.target); const selectedSkills = await selectSkills(skillCatalog, options, previous); const records: FileRecord[] = [];
+  const selected = targetPlatforms(options.target); const selectedSkills = await selectSkills(skillCatalog, options, previous); const records: FileRecord[] = []; const notices: string[] = [];
   const canonical = join(home(), ".agents"); const sharedSkills = join(canonical, "skills"); const targetRoots = roots(options);
   const skillBackup = join(state, "migrations", `skills-${now().replace(/[:.]/g, "-")}-${process.pid}`);
   const imports = new Map<string, string[]>();
@@ -762,18 +606,18 @@ export async function install(options: InstallOptions): Promise<number> {
   const retirementActions: (() => void)[] = [];
   const platformSkillRoots = selected.map((platform) => rootIdentity(join(targetRoots[platform], ...platforms[platform].skills))); const sharedIdentity = rootIdentity(sharedSkills);
   if (new Set(platformSkillRoots).size !== platformSkillRoots.length || platformSkillRoots.some((root) => root === sharedIdentity || root.startsWith(sharedIdentity + sep) || sharedIdentity.startsWith(root + sep))) throw new Error("platform skills roots must be distinct and outside the shared skills directory");
-  if (linkedAncestor(sharedSkills)) throw new Error(`shared skills root must be an ordinary directory: ${sharedSkills}`);
+  if (linkedAncestor(sharedSkills, guardRoots)) throw new Error(`shared skills root must be an ordinary directory: ${sharedSkills}`);
   // Preflight every exposure before writing: unknown skills have no authoritative version to pick.
   for (const platform of selected) {
     const skillRoot = join(targetRoots[platform], ...platforms[platform].skills);
-    if (linkedAncestor(skillRoot)) throw new Error(`skills root must be an ordinary directory: ${skillRoot}`);
+    if (linkedAncestor(skillRoot, guardRoots)) throw new Error(`skills root must be an ordinary directory: ${skillRoot}`);
     for (const name of retiredSkills as string[]) {
       const destination = join(skillRoot, name); const shared = join(sharedSkills, name);
       const existing = lstatSync(destination, { throwIfNoEntry: false });
       if (!existing) continue;
       const oldRecords = (Array.isArray(previous.files) ? previous.files : []).filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && typeof item.path === "string" && (pathKey(item.path) === pathKey(destination) || pathKey(item.path).startsWith(pathKey(destination) + sep))));
       const link = oldRecords.find((item) => item.kind === "platform-skill-link" && pathKey(item.path) === pathKey(destination));
-      const safeLink = Boolean(link && safeSkillLink(link, previous) && link.target === resolve(shared) && link.sha256 === sha256(resolve(shared)) && linkMatches(destination, shared) && unchangedSkill(shared, previous, "canonical-skill"));
+      const safeLink = Boolean(link && safeSkillLink(link, previous, guardRoots) && link.target === resolve(shared) && link.sha256 === sha256(resolve(shared)) && linkMatches(destination, shared) && unchangedSkill(shared, previous, "canonical-skill"));
       const safeCopy = Boolean(!existing.isSymbolicLink() && existing.isDirectory() && unchangedSkill(destination, previous, "platform-skill"));
       const safe = safeLink || safeCopy;
       retirements.push({ platform, name, path: destination, status: safe ? (options.dryRun ? "planned" : "retired") : "preserved" });
@@ -799,7 +643,7 @@ export async function install(options: InstallOptions): Promise<number> {
     for (const name of names) {
       if (skillCatalog[name]) materializedSkills.add(name);
       const destination = join(skillRoot, name); const shared = join(sharedSkills, name); const existing = lstatSync(destination, { throwIfNoEntry: false });
-      if (linkedAncestor(shared)) throw new Error(`shared skill must be an ordinary directory: ${shared}`);
+      if (linkedAncestor(shared, guardRoots)) throw new Error(`shared skill must be an ordinary directory: ${shared}`);
       if (existing?.isSymbolicLink()) {
         if (!linkMatches(destination, shared)) throw new Error(`unexpected skill link: ${destination}; expected ${shared}`);
       } else if (existing) {
@@ -821,35 +665,28 @@ export async function install(options: InstallOptions): Promise<number> {
     const sourceSkill = join(source, ".agents", "skills", skill); const shared = join(sharedSkills, skill);
     if (!existsSync(join(sourceSkill, "SKILL.md"))) throw new Error(`skill source is missing: ${sourceSkill}`);
     skillDigest(sourceSkill);
-    if (linkedAncestor(shared)) throw new Error(`shared skill must be an ordinary directory: ${shared}`);
+    if (linkedAncestor(shared, guardRoots)) throw new Error(`shared skill must be an ordinary directory: ${shared}`);
     if (existsSync(shared)) skillDigest(shared);
   }
-  const migration = migrateState(state, options.dryRun);
   if (!options.dryRun) for (const retire of retirementActions) retire();
   copyFile(join(source, "dist", "agent-workflow.mjs"), join(runtime, "agent-workflow.mjs"), records, "runtime", options.dryRun);
   copyFile(join(source, "dist", "agent-workflow-hook.mjs"), join(runtime, "agent-workflow-hook.mjs"), records, "runtime", options.dryRun);
   // Only adapters/'s top-level manifests are shared; every adapters/<platform>/ subtree (hook templates, settings,
   // instructions) is read from the source at install time and lands only in that platform's own root.
-  for (const folder of ["adapters", "schemas"]) {
-    for (const file of existsSync(join(source, folder)) ? filesAt(join(source, folder)) : []) {
-      const inside = relative(join(source, folder), file);
-      if (folder === "adapters" && /[\\/]/.test(inside)) continue;
-      copyFile(file, join(runtime, folder, inside), records, "runtime", options.dryRun);
-    }
+  for (const file of filesAt(join(source, "adapters"))) {
+    const inside = relative(join(source, "adapters"), file);
+    if (!/[\\/]/.test(inside)) copyFile(file, join(runtime, "adapters", inside), records, "runtime", options.dryRun);
   }
   pruneRuntime(runtime, records, options.dryRun);
   if (selectedSkills.includes("localization-tw")) writeLocalizationPolicy(source, runtime, records, options.dryRun);
   const cliDirectory = installCliShims(join(source, "dist", "agent-workflow.mjs"), options, records);
-  // Templates are agent-facing reference documents, not runtime inputs, so they belong beside the
-  // canonical skills every agent reads rather than in the runtime tree next to the bundle.
-  if (existsSync(join(source, "templates"))) copyTree(join(source, "templates"), join(canonical, "templates"), records, "canonical-template", options.dryRun);
   if (!options.dryRun) for (const [name, originals] of imports) for (const original of originals) cpSync(original, join(sharedSkills, name), { recursive: true, force: false });
   for (const skill of materializedSkills) {
     const sourceSkill = join(source, ".agents", "skills", skill); const shared = join(sharedSkills, skill);
     if (!options.dryRun && existsSync(shared) && skillDigest(sourceSkill) !== skillDigest(shared)) cpSync(shared, join(skillBackup, "canonical", skill), { recursive: true, errorOnExist: true, force: false });
     copyTree(sourceSkill, shared, records, "canonical-skill", options.dryRun);
   }
-  for (const exposure of exposures) linkSkill(join(sharedSkills, exposure.name), exposure.destination, join(skillBackup, exposure.platform, exposure.name), records, options.dryRun);
+  for (const exposure of exposures) linkSkill(join(sharedSkills, exposure.name), exposure.destination, join(skillBackup, exposure.platform, exposure.name), records, options.dryRun, guardRoots);
   const destinations = selected.map((platform) => ({ path: join(targetRoots[platform], platforms[platform].entrypoint), tracked: platform === "Codex" }));
   const entrySource = existsSync(join(source, "AGENTS.md")) ? join(source, "AGENTS.md") : join(runtime, "AGENTS.md");
   const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
@@ -874,20 +711,24 @@ export async function install(options: InstallOptions): Promise<number> {
   }
   if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), destinations, records, options.dryRun, presentSkills, entryImports);
   const node = process.execPath;
-  let claudeAskRecorded: string[] = Array.isArray(((previous.claude_permissions || {}) as JsonObject).ask) ? ((previous.claude_permissions as JsonObject).ask as string[]).map(String) : [];
+  const recordedRules = (list: string): string[] => Array.isArray(((previous.claude_permissions || {}) as JsonObject)[list]) ? ((previous.claude_permissions as JsonObject)[list] as string[]).map(String) : [];
+  let claudeAskRecorded = recordedRules("ask"); let claudeAllowRecorded = recordedRules("allow");
   for (const platform of selected) {
     const root = targetRoots[platform];
     const fragment = readJson(join(source, "adapters", platform.toLowerCase(), platform === "Claude" ? "settings.hooks.json" : "hooks.json"));
-    mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
+    const hooksChanged = mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
+    if (platform === "Codex" && hooksChanged) notices.push(CODEX_REVIEW_NOTICE);
     if (!options.dryRun && platform !== "Antigravity") removeStaleAgentTemps(join(root, "agents"));
+    if (platform !== "Antigravity") installReviewerAgents(join(source, "adapters", platform.toLowerCase(), "agents"), join(root, "agents"), previous, records, notices, options.dryRun, guardRoots);
     if (platform === "Claude") {
       pruneClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
       const rules = readJson(join(source, "adapters", "claude", "settings.permissions.json")).permissions as JsonObject;
-      claudeAskRecorded = ensureClaudeAskRules(join(root, ...platforms[platform].hook), (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
+      claudeAskRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "ask", (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
+      claudeAllowRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "allow", [reviewCopyReadRule(state)], claudeAllowRecorded, options.dryRun, true);
     }
   }
   const rewrittenSkillRoots = [...materializedSkills].map((skill) => join(sharedSkills, skill));
-  pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, options.dryRun);
+  pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, options.dryRun, guardRoots);
   // A single-platform repair must keep the other platforms visible to Verify and Uninstall.
   for (const item of Array.isArray(previous.files) ? previous.files : []) {
     if (!item || typeof item !== "object") continue;
@@ -904,11 +745,15 @@ export async function install(options: InstallOptions): Promise<number> {
     const inSelectedPlatform = selected.some((platform) => pathKey(record.path).startsWith(pathKey(previousRoots[platform]) + sep) || pathKey(record.path).startsWith(pathKey(targetRoots[platform]) + sep));
     if (!inSelectedPlatform && record.kind !== "runtime" && record.kind !== "cli-shim" && record.kind !== "canonical-template") records.push(record);
   }
-  if (!options.dryRun) writeJson(managedPath, { schema_version: 7, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets: { ...previousTargets, ...Object.fromEntries(selected.map((name) => [name, targetRoots[name]])) }, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded }, files: records, migrations: { ...((previous.migrations || {}) as JsonObject), python_to_node: migration, ...(migration.migrated ? { v1_to_v2_task_schema: true, v2_to_v3_task_schema: true, v3_to_v4_task_schema: true, v4_to_v5_task_schema: true, v5_to_v6_task_schema: true, v6_to_v7_task_schema: true } : {}) } });
+  const targets = { ...previousTargets, ...Object.fromEntries(selected.map((name) => [name, targetRoots[name]])) } as Record<string, string>;
+  // Recorded after this run wrote into the targets, so the real path is the one Verify and Uninstall
+  // compare against to decide whether a recorded target can still be trusted as a managed root.
+  const targetRealpaths = Object.fromEntries(Object.entries(targets).filter(([, path]) => typeof path === "string").map(([name, path]) => [name, realTarget(path)]));
+  if (!options.dryRun) writeJson(managedPath, { schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded, allow: claudeAllowRecorded }, files: records });
   const integrations = options.integrations;
   const native = integrations.length ? integrations.map((name) => installUpstreamIntegration(name, source, selected, options)) : null;
   const failed = native?.some((item) => (item.results as Json[]).some((result) => (result as JsonObject).status === "failed")) || false;
-  output({ ok: !failed, action: options.action, runtime, cli: cliDirectory || null, selected_skills: selectedSkills, retired_skills: retirements, native, migration, skill_backup: !options.dryRun && existsSync(skillBackup) ? skillBackup : null }); return failed ? 1 : 0;
+  output({ ok: !failed, action: options.action, runtime, cli: cliDirectory || null, selected_skills: selectedSkills, retired_skills: retirements, native, notices, skill_backup: !options.dryRun && existsSync(skillBackup) ? skillBackup : null }); return failed ? 1 : 0;
 }
 function codexHookErrors(source: string, target: string, state: string, runtime: string, node: string): string[] {
   const path = join(target, ...platforms.Codex.hook);
@@ -956,6 +801,7 @@ export function verify(options: InstallOptions): number {
   const state = stateRoot(options.root); const runtime = join(state, "runtime"); const managedPath = join(state, "managed-runtime.json"); const errors: string[] = [];
   if (!existsSync(managedPath)) errors.push("managed state is missing"); else {
     const managed = readJson(managedPath);
+    const guardRoots = managedRoots(state, managed);
     if (managed.runtime_kind !== "node") errors.push("managed runtime is not Node");
     const bundle = join(runtime, "agent-workflow.mjs");
     if (!existsSync(bundle)) errors.push("runtime bundle is missing"); else if (managed.runtime_hash !== sha256(readFileSync(bundle))) errors.push("runtime bundle hash mismatch");
@@ -985,7 +831,7 @@ export function verify(options: InstallOptions): number {
       if (retiredSkills.has(skill)) continue;
       try {
         if (record.kind === "platform-skill-link") {
-          if (!safeSkillLink(record, managed) || typeof record.target !== "string" || record.sha256 !== sha256(resolve(record.target)) || !linkMatches(record.path, record.target)) errors.push(`managed skill link mismatch: ${record.path}`);
+          if (!safeSkillLink(record, managed, guardRoots) || typeof record.target !== "string" || record.sha256 !== sha256(resolve(record.target)) || !linkMatches(record.path, record.target)) errors.push(`managed skill link mismatch: ${record.path}`);
         } else if (record.kind === "platform-entrypoint") {
           if (!existsSync(record.path) || sha256(managedEntryBlock(readFileSync(record.path, "utf8")) || "") !== record.sha256) errors.push(`managed entrypoint block mismatch: ${record.path}`);
         } else if (!existsSync(record.path)) errors.push(`managed file is missing: ${record.path}`);
@@ -994,11 +840,14 @@ export function verify(options: InstallOptions): number {
       } catch { errors.push(`managed path cannot be verified: ${record.path}`); }
     }
   }
-  output({ valid: errors.length === 0, runtime_root: runtime, node: process.execPath, errors }); return errors.length ? 1 : 0;
+  // Verify cannot see Codex's own trust state, so a Codex install always carries the reminder.
+  const codexInstalled = existsSync(managedPath) && typeof recordedTargets(readJson(managedPath)).Codex === "string";
+  output({ valid: errors.length === 0, runtime_root: runtime, node: process.execPath, errors, notices: codexInstalled ? [CODEX_REVIEW_REMINDER] : [] }); return errors.length ? 1 : 0;
 }
 export function uninstall(options: InstallOptions): number {
   const state = stateRoot(options.root); const managedPath = join(state, "managed-runtime.json"); if (!existsSync(managedPath)) { output({ ok: true, removed: 0 }); return 0; }
   const managed = readJson(managedPath); let removed = 0;
+  const guardRoots = managedRoots(state, managed);
   for (const item of Array.isArray(managed.files) ? managed.files : []) {
     if (!item || typeof item !== "object") continue;
     const record = item as JsonObject;
@@ -1006,28 +855,38 @@ export function uninstall(options: InstallOptions): number {
     // leaves that entrypoint in place.
     if (typeof record.path !== "string" || typeof record.sha256 !== "string" || record.kind === "canonical-skill" || record.kind === "platform-rule") continue;
     if (record.kind === "platform-skill-link") {
-      if (safeSkillLink(record, managed) && typeof record.target === "string" && linkMatches(record.path, record.target)) { if (!options.dryRun) unlinkSync(record.path); removed += 1; }
+      if (safeSkillLink(record, managed, guardRoots) && typeof record.target === "string" && linkMatches(record.path, record.target)) { if (!options.dryRun) unlinkSync(record.path); removed += 1; }
       continue;
     }
-    if (linkedAncestor(record.path)) continue;
+    if (linkedAncestor(record.path, guardRoots)) continue;
     if (record.kind === "platform-entrypoint") {
-      if (removeManagedEntryBlock(record.path, record.sha256, options.dryRun)) removed += 1;
+      if (removeManagedEntryBlock(record.path, record.sha256, options.dryRun, guardRoots)) removed += 1;
       continue;
     }
-    if (existsSync(record.path) && sha256(readFileSync(record.path)) === record.sha256) { if (!options.dryRun) rmSync(record.path); removed += 1; }
+    if (existsSync(record.path) && sha256(readFileSync(record.path)) === record.sha256) {
+      if (!options.dryRun) {
+        rmSync(record.path);
+        // The agents directory the install created goes with its last definition; the user's own agents keep it.
+        if (record.kind === "platform-reviewer" && readdirSync(dirname(record.path)).length === 0) rmdirSync(dirname(record.path));
+      }
+      removed += 1;
+    }
   }
   // Hooks go before the runtime they point at; each platform's hook file is read and written once, and only when something of ours was in it.
   const targets = managed.targets && typeof managed.targets === "object" && !Array.isArray(managed.targets) ? managed.targets as JsonObject : {};
   for (const platform of Object.keys(platforms) as Platform[]) {
     const root = targets[platform]; if (typeof root !== "string") continue;
     const hookFile = join(root, ...platforms[platform].hook);
-    if (linkedAncestor(hookFile) || !existsSync(hookFile)) continue;
+    if (linkedAncestor(hookFile, guardRoots) || !existsSync(hookFile)) continue;
     const current = readJson(hookFile); const cleaned = removeOwnHooks(current, join(state, "runtime")) as JsonObject; const permissions = cleaned.permissions as JsonObject | undefined;
     if (platform === "Claude" && permissions && Array.isArray(permissions.additionalDirectories)) permissions.additionalDirectories = permissions.additionalDirectories.filter((item) => resolve(String(item)) !== resolve(join(state, "orchestration")));
-    const addedAsk = new Set(Array.isArray(((managed.claude_permissions || {}) as JsonObject).ask) ? ((managed.claude_permissions as JsonObject).ask as string[]).map(String) : []);
-    if (platform === "Claude" && permissions && Array.isArray(permissions.ask) && addedAsk.size) permissions.ask = permissions.ask.filter((item) => !addedAsk.has(String(item)));
+    if (platform === "Claude" && permissions) for (const list of ["ask", "allow"]) {
+      const added = new Set(Array.isArray(((managed.claude_permissions || {}) as JsonObject)[list]) ? ((managed.claude_permissions as JsonObject)[list] as string[]).map(String) : []);
+      const rules = permissions[list];
+      if (Array.isArray(rules) && added.size) permissions[list] = rules.filter((item) => !added.has(String(item)));
+    }
     if (!options.dryRun && JSON.stringify(cleaned) !== JSON.stringify(current)) writeJson(hookFile, cleaned);
   }
   if (!options.dryRun && existsSync(join(state, "runtime"))) rmSync(join(state, "runtime"), { recursive: true, force: true });
-  output({ ok: true, removed, preserved: ["projects", "knowledge", "skills", "migrations"] }); return 0;
+  output({ ok: true, removed, preserved: ["projects", "worktrees", "skills", "migrations"] }); return 0;
 }

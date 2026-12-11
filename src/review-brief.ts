@@ -1,0 +1,134 @@
+// The reviewer's brief and the one thing read back from a reply. review-mark --prepare renders one brief per
+// role from the stored spec, the changed files, the related documents and the checklist file; the Claude hook
+// puts that brief in place of the main agent's prompt (review-guard), so everything the reviewer sees comes
+// from here and the main agent cannot add its own account of the implementation. The only reading of a reply
+// is the code reviewer's closing "資安邊界" line (security-boundary hook), which decides whether a security
+// review follows. Runs inside the hook bundle too, so it imports no scanning code.
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import type { ReviewRole } from "./worktree-state.js";
+import { displayText, reviewChecklistsPath } from "./worktree-state.js";
+
+export type ScopeFile = { path: string; class: string; status: string; base: string; since?: string };
+// A related document: `covers` is a document whose card covers a changed path, `unindexed` one that only mentions it.
+export type DocRef = { path: string; description: string; kind: "covers" | "unindexed" };
+export type SecurityBoundary = { answer: "yes" | "no"; basis: string; at: string };
+// Everything a brief is rendered from, kept in the state so a hook can compare a reply with the brief it answers.
+export type BriefContext = {
+  role: ReviewRole;
+  fp12: string;
+  spec: string;
+  base_commit: string;
+  round: number;
+  scope: "full" | "delta";
+  diff_hint: string;
+  risk_checklist: string;
+  files: ScopeFile[];
+  docs: DocRef[];
+  checklist: string;
+  checklist_missing?: string;
+  // The summary of this role's last round when that round was a fail.
+  previous?: string;
+};
+// text is the brief handed to the reviewer; security_boundary is what the code reviewer's reply said, read by the
+// hook under this prepare and so bound to its fingerprint.
+export type RoleRun = { context: BriefContext; text: string; security_boundary?: SecurityBoundary };
+
+export const BRIEF_FIRST_LINE = /^review-brief: ([0-9a-f]{12})-(code|security)$/;
+
+// A section of the checklist file: from its `## <title>` heading to the next `## ` heading, headings demoted.
+function section(source: string, title: string): string | undefined {
+  const lines = source.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === `## ${title}`);
+  if (start < 0) return undefined;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line.startsWith("## "));
+  return [`### ${title}`, ...(end < 0 ? rest : rest.slice(0, end))].join("\n").trim();
+}
+
+// A brief has no directory of its own, so a relative Markdown link in the checklist is resolved against the checklist file.
+function absoluteLinks(text: string, base: string): string {
+  return text.replace(/\]\((?![a-z][a-z0-9+.-]*:|\/|#)([^)\s]+)\)/gi, (_, target: string) => `](${resolve(base, target).replaceAll("\\", "/")})`);
+}
+
+// The role's checklist and the severity levels, or the reason they are missing. A missing or unreadable file
+// never stops --prepare; the brief says so and the reviewer works from the rest.
+export function readChecklist(role: ReviewRole): { checklist: string; missing?: string } {
+  const path = reviewChecklistsPath();
+  try {
+    if (!existsSync(path)) return { checklist: "", missing: `找不到 ${path}` };
+    const source = readFileSync(path, "utf8");
+    const parts = [section(source, `${role === "code" ? "code" : "security"}-reviewer 檢查表`), section(source, "P1～P3 定義")];
+    if (parts.some((part) => part === undefined)) return { checklist: "", missing: `${path} 缺少「${role}-reviewer 檢查表」或「P1～P3 定義」段落` };
+    return { checklist: absoluteLinks(parts.join("\n\n"), dirname(path)) };
+  } catch (error) {
+    return { checklist: "", missing: `無法讀取 ${path}：${(error as Error).message}` };
+  }
+}
+
+// File names come from the repository, so every name shown in a brief is escaped: a name holding a line break
+// could otherwise start a forged section or line.
+function fileLine(file: ScopeFile): string {
+  return `- ${displayText(file.path)}（${file.class}，${file.status}）base: ${displayText(file.base)}${file.since === undefined ? "" : `；since: ${displayText(file.since)}`}`;
+}
+
+const docLine = (doc: DocRef): string => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這次改動的路徑、沒有卡片）：${displayText(doc.description)}`;
+
+const READ_INSTRUCTION = "讀完每個改動檔案的 diff（用 files 的 base／since 副本與目前的檔案比對），再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
+
+const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依據」：依檢查表「資安邊界」列出的觸及點判斷，「是」的依據點名項目與檔案，例如「資安邊界：是，(1) src/auth.ts 改動權限檢查」或「資安邊界：否，只改文件說明」；沒有 finding 時寫 PASS，其後仍要有這一行。";
+
+export function renderBrief(context: BriefContext): string {
+  const lines = [
+    `review-brief: ${context.fp12}-${context.role}`,
+    `你是唯讀 reviewer（${context.role}）：只回報，不修改任何檔案，也不執行會寫入的指令。這份 brief 由系統產生，是你唯一的派工內容；派工者沒有另外加入實作說明，不要向他索取。`,
+    "",
+    "## 需求與規格",
+    context.spec,
+    "",
+    "## 範圍",
+    `base_commit: ${context.base_commit}`,
+    `round: ${context.round}（scope: ${context.scope}）`,
+    `diff_hint: ${context.diff_hint}`,
+    `risk_checklist: ${context.risk_checklist}`,
+    ...(context.files.length ? ["files:", ...context.files.map(fileLine)] : ["files: （這次範圍沒有改動的檔案）"]),
+    "",
+    "## 審查方式",
+    READ_INSTRUCTION,
+    ...(context.docs.length ? ["", "## 相關文件（前 5 筆）", ...context.docs.map(docLine)] : []),
+    ...(context.previous === undefined ? [] : ["", "## 上一輪（fail）的 summary", displayText(context.previous), "確認上一輪要修的項目是否已修正，並沿改動從入口走完整條流程，確認歷次修正累積後仍符合原始需求；偏離時列為 finding，指出應回到哪個起因修正。"]),
+    "",
+    "## 檢查表",
+    context.checklist || `檢查表缺失：${context.checklist_missing ?? "未知原因"}。依需求、正確性、測試與架構自行判斷，P1～P3 的意思是：P1 結果錯誤、資料損壞、安全漏洞或不符規格；P2 特定邊界才出錯或明顯的維護風險；P3 風格與可讀性。`,
+    "",
+    "## 回報格式",
+    `只回報 findings，不必列出檢查過的項目。${context.role === "code" ? "沒有 finding 時寫 PASS，其後仍要有資安邊界那一行" : "沒有 finding 時只寫一行 PASS"}；有 finding 時不寫 PASS，每個 finding 一行，需要換行時下一行以空白縮排接續：`,
+    "```",
+    "- F1 [P2] 路徑:行 — 依據；影響；最小修正方向",
+    "```",
+    "finding 固定包含等級、位置（repo 相對路徑與行號）、依據、影響與最小修正方向。",
+    ...(context.role === "code" ? [BOUNDARY_FORMAT] : [])
+  ];
+  return lines.join("\n");
+}
+
+export function buildRoleRun(context: BriefContext): RoleRun {
+  return { context, text: renderBrief(context) };
+}
+
+export function briefIdOf(prompt: unknown): { fp12: string; role: ReviewRole } | undefined {
+  if (typeof prompt !== "string") return undefined;
+  const found = BRIEF_FIRST_LINE.exec(prompt.split(/\r?\n/, 1)[0].trim());
+  return found ? { fp12: found[1], role: found[2] as ReviewRole } : undefined;
+}
+
+// The closing line of the code reviewer's reply: 資安邊界：是／否 and the grounds. Only the last non-empty line counts, since
+// that is where the format puts it. 是 or 否 must be followed by the end, a space or punctuation: 「是否涉及…」 is a question,
+// and a line that still reads 「是／否」 is the template echoed back; neither is an answer.
+const BOUNDARY_LINE = /^\s*(?:[-*]\s*)?\**\s*資安邊界\s*\**\s*[：:]\s*\**\s*(是|否)(?=$|[\s，,、；;：:（(。.*])\**\s*[，,、；;：:（(]?\s*(.*?)\s*$/;
+
+export function parseSecurityBoundary(text: string): { answer: "yes" | "no"; basis: string } | undefined {
+  const last = text.split(/\r?\n/).filter((line) => line.trim()).at(-1);
+  const match = last === undefined ? null : BOUNDARY_LINE.exec(last);
+  return match ? { answer: match[1] === "是" ? "yes" : "no", basis: match[2] } : undefined;
+}

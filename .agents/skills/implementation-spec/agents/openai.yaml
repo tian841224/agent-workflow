@@ -1,7 +1,0 @@
-interface:
-
-  display_name: "開發規格計畫"
-
-  short_description: "先寫待使用者確認的開發規格（做什麼、動哪裡、怎麼驗），核准後再展開到可直接實作"
-
-  default_prompt: "使用 $implementation-spec，將這項開發需求寫成待確認的開發規格，包含開發內容、修改位置、商業邏輯、完成條件與驗收案例。"

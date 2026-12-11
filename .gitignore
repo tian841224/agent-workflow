@@ -2,24 +2,6 @@
 # 明確覆蓋全域 gitignore（~/Documents/gitignore_global.txt）對 CLAUDE.md 的排除規則。
 !CLAUDE.md
 
-tests/fixtures/
-.tmp-a/
-.tmp-c/
-__pycache__/
-*.pyc
 node_modules/
-bench/env/
-bench/results/
-bench/results-v3/
-bench/worktrees/
 dist/
-docs/*
-!docs/modules/
-docs/modules/*
-!docs/modules/managed-skill-installation.md
-!docs/modules/platform-hooks.md
-!docs/modules/testing.md
-!docs/modules/scratch-cleanup.md
-!docs/usage.md
-!docs/installation.md
-!docs/history.md
+.claude/settings.local.json

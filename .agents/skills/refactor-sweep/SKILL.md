@@ -25,7 +25,7 @@ description: "移除、合併、搬移或改名既有識別字（函式、參數
 ## 4. 不引入的寫法
 
 - 不新增「回傳 stop／handled／ready 旗標，讓呼叫端據此提前 return」的 helper；把流程寫成直線。
-- 新增的抽象要通過 codebase-design 的 delete test：刪掉它，複雜度會不會在多個呼叫端重新長出來。只有一個呼叫端、只轉呼叫的包裝不要加。
+- 新增的抽象要通過 [architecture](../architecture/SKILL.md) 的 delete test：刪掉它，複雜度會不會在多個呼叫端重新長出來。只有一個呼叫端、只轉呼叫的包裝不要加。
 
 ## 5. 完成後
 

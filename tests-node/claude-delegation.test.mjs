@@ -36,7 +36,7 @@ function files(directory) {
   });
 }
 const managedLines = (entry) => {
-  const block = readFileSync(entry, "utf8").match(/<!-- agent-workflow v7 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v7 managed:end -->/);
+  const block = readFileSync(entry, "utf8").match(/<!-- agent-workflow v8 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v8 managed:end -->/);
   assert.ok(block, `${entry} has no managed block`);
   return block[1].split("\n").filter(Boolean);
 };
@@ -44,7 +44,7 @@ const managedLines = (entry) => {
 // The Codex block is a pointer to the canonical file; it carries no shared rule text.
 function assertCodexEntrypoint(entry, canonicalFile) {
   const pointer = `開始任何工作前，先完整讀取 \`${canonicalFile}\` 並遵守其中的共用規則。`;
-  assert.equal(entry, `<!-- agent-workflow v7 managed:start -->\n${pointer}\n<!-- agent-workflow v7 managed:end -->\n`);
+  assert.equal(entry, `<!-- agent-workflow v8 managed:start -->\n${pointer}\n<!-- agent-workflow v8 managed:end -->\n`);
   assert.doesNotMatch(entry, SHARED_RULE);
 }
 
@@ -55,13 +55,13 @@ test("AC1 the Claude entrypoint imports the canonical rules instead of carrying 
   assert.match(readFileSync(join(target.canonical, "AGENTS.md"), "utf8"), SHARED_RULE);
 });
 
-test("AC2 the install lays down no delegation rule and no Codex agent definition", () => {
+test("AC2 the install lays down no delegation rule and only the Codex reviewer definitions", () => {
   const target = installed("ac2");
   assert.deepEqual(files(target.root).filter((file) => /delegation\.md$/.test(file)), []);
   // Canonical retains the shared body; Codex points at it.
   assert.match(readFileSync(join(target.canonical, "AGENTS.md"), "utf8"), SHARED_RULE);
   assertCodexEntrypoint(readFileSync(join(target.codex, "AGENTS.md"), "utf8"), join(target.canonical, "AGENTS.md"));
-  assert.deepEqual(files(join(target.codex, "agents")), []);
+  assert.deepEqual(files(join(target.codex, "agents")).map((file) => file.slice(join(target.codex, "agents").length + 1)).sort(), ["code-reviewer.toml", "security-reviewer.toml"]);
 });
 
 test("AC3 a Codex-only install lays down no Claude delegation rule", () => {
@@ -128,6 +128,7 @@ test("an entrypoint that carries a copied body is rewritten to the imports", () 
   ok(target.run("install"));
   assert.deepEqual(managedLines(target.claudeEntry), IMPORTS);
   assert.doesNotMatch(readFileSync(target.claudeEntry, "utf8"), /copied shared body/);
+  assert.equal(readFileSync(target.claudeEntry, "utf8").match(/managed:start/g).length, 1);
 });
 
 test("AC4 repair removes a Codex agent definition an earlier install recorded", () => {

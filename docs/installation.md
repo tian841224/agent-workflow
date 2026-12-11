@@ -6,8 +6,8 @@
 
 ### 需求
 
-- Node.js **20 以上**與 npm。
-- Git，用於取得原始碼與開發任務的版本控制檢查。
+- Node.js **22 以上**與 npm。
+- Git：結束 hook 以 git 比對工作樹，不在 git 工作樹內的目錄不做檢查。
 - 已安裝要使用的 Claude Code、Codex 或 Antigravity。
 
 ### 安裝步驟
@@ -19,65 +19,68 @@
    npm run build
    ```
 
-2. 執行安裝，依提示選擇 skills：
+2. 執行安裝，依提示選擇選用的 skills：
 
    ```powershell
    npm run setup
    ```
 
-   若只使用 Codex，改執行：
+   只安裝單一平台時加上 `--target-agent`，例如只用 Codex：
 
    ```powershell
    npm run setup -- --target-agent Codex
    ```
 
+3. 檢查安裝是否完整：
+
+   ```powershell
+   agent-workflow verify
+   ```
+
 安裝會依平台寫入下列內容：
 
-| 平台 | 入口規則 | skills | hooks | 原生 agent |
-| --- | --- | --- | --- | --- |
-| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（hooks 與 `permissions.ask`） | 無原生 agent 定義；由 Claude 原生能力決定 |
-| Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` | 無原生 agent 定義；由 Codex 原生能力決定 |
-| Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` | 無原生 worker 定義；agent 依可用工具決定 |
+| 平台 | 入口規則 | skills | hooks |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（hooks 與 `permissions.ask`） |
+| Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` |
+| Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` |
 
-派工時機與工作範圍由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落統一決定。三個平台都不設定專屬角色分流、模型或 effort，實際派工由各平台原生能力決定；Codex 沒有指定模型時，subagent 依 `config.toml` 的 `[agents]` 預設值或沿用主對話的設定。Claude 與 Antigravity 的入口只引入共用入口，Codex 的入口只有指標，Codex 與 Antigravity 的安裝內容不包含 Claude 設定。舊版安裝的 `agent-workflow/delegation.md` 與 `agent-workflow-*` 原生角色檔在該平台下次 Repair 時移除。
+三個平台都註冊 `session-start`、`stop-check`、`locale-context` 與 `memory-context`，Claude Code 與 Codex 另註冊 `commit-context` 等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
 
-技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink；同一技能的修改會由所有適用平台共用。`implementation-spec` 由 Claude Code、Codex 與 Antigravity 共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。Uninstall 僅移除 managed 連結，保留共用技能實體與備份，並移除三個平台設定檔中由 agent-workflow 寫入的 hook；`.system` 與 plugin cache 仍由原生平台管理。遷移、回復與驗證契約見 [managed skill installation](modules/managed-skill-installation.md)。
+安裝器不產生原生 agent 定義，派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，角色、模型與 effort 交由各平台原生能力決定。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 
-共用 runtime 排除所有平台 adapter 子目錄；原生 consumer 的載入與實際分派需另行驗證。
+技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink，同一技能的修改由所有適用平台共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。細節見 [managed skill installation](modules/managed-skill-installation.md)。
 
-重跑 `npm run setup` 即可更新，`agent-workflow verify` 檢查安裝是否完整。升級前，先把進行中的 managed task 結案或 supersede：plan 的計算方式改變時，進行中 task 的驗證紀錄會失效。
+## 更新與移除
 
-選用的原生整合由各自的上游 repo 安裝，不收進本 repo 的 skills。
+- 重跑 `npm run setup`（或 `agent-workflow repair`）即更新；`retired_skills` 列出的舊技能與舊版 hooks 會一併移除，使用者改過的檔案保留。
+- 從舊版升級時，舊的 task 資料夾與共用記憶原樣保留、不再讀取，可以自行刪除。
+- `agent-workflow uninstall` 移除受管的平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態與備份。
+- 加上 `--dry-run` 只列出會做的事，不寫入。
+
+## 選用的上游整合
+
+選用的原生整合由各自的上游 repo 安裝，不收進本 repo 的 skills：
+
 - 可用的選項：`--ponytail`、`--design-and-refine`、`--hallmark`，或用 `--integration <名稱>` 安裝 `adapters/upstream-manifest.json` 內的任一條目。
-- 上游位置與各平台的安裝指令只記在該 manifest。
-- 需要本機目錄的指令會臨時 clone 到系統暫存目錄，跑完（含失敗時）就刪除，不在本機保留。
+- 需要本機目錄的指令會臨時 clone 到系統暫存目錄，跑完（含失敗時）就刪除。
 - 重跑同一指令即更新，加 `--dry-run` 只列出步驟。
 - 新增框架的方法見 [upstream integrations](modules/upstream-integrations.md)。
 
 ## 資料夾結構
 
-開發時的測試與驗證入口見[程式測試](modules/testing.md)。文件與 skill 的文字、引用在修改時檢查，不納入固定測試；`npm run lint:contract` 保留供按需使用。
-
 ```text
 ~/
-|-- .agents/                  安裝後的共用指引、skills 與 templates
+|-- .agents/                  安裝後的共用入口規則（AGENTS.md）與 skills
 |-- .claude/                  Claude Code：CLAUDE.md、skills、settings.json
 |-- .codex/                   Codex：AGENTS.md、skills、hooks.json
 |-- .gemini/                  Antigravity：GEMINI.md、config/skills、config/hooks.json
-`-- .agent-workflow/          共用 runtime 與可寫資料
-    |-- managed-runtime.json 安裝版本、雜湊與 managed files 紀錄
-    |-- runtime/             已安裝的 bundle、adapters、schemas
-    |-- knowledge/global/    跨專案的共用記憶
-    |-- sessions/            進行中 session 的起點紀錄（供結束時的暫存檔清理判斷範圍）
-    |-- logs/                session-cleanup.jsonl：每次清理關閉的程序與刪除的路徑
-    |-- projects/<project-id>/
-    |   |-- knowledge/       該專案的記憶（含 tags 與 paths）
-    |   `-- tasks/<task-id>/
-    |       |-- task.md      人可讀的目標、範圍與驗收案例
-    |       `-- task.json    runtime 管理的任務狀態與驗證紀錄
-    |-- orchestration/v3/    orchestration CLI 資料：snapshot、worker worktrees、artifacts
-    |-- worktree-leases/     每個 worktree 同時只能有一個 code task
-    |-- skill-drafts/        待核准的 skill 草稿
-    |-- skills/              已核准的 skills
-    `-- review-causes/       Review 歸因紀錄
+`-- .agent-workflow/          共用 runtime 與 workflow 狀態
+    |-- managed-runtime.json 安裝版本、雜湊與受管檔案紀錄
+    |-- runtime/             已安裝的 CLI 與 hook bundle、adapters manifest、用詞 policy
+    |-- worktrees/           每個工作樹的基準快照、最後檢查、review 與暫停紀錄
+    |-- scratch/             final-check 執行中的暫存目錄（結束即刪除）
+    `-- migrations/          安裝時替換技能前的備份
 ```
+
+開發本 repo 時的測試與驗證入口見[程式測試](modules/testing.md)。

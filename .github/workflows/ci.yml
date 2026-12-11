@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -16,7 +17,7 @@ jobs:
     strategy:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
-        node-version: [20, 22]
+        node-version: [22]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: 22
       - run: npm ci
       - run: npm run build
       - run: npm pack
@@ -45,5 +46,3 @@ jobs:
         run: npx agent-workflow --help
       - working-directory: smoke
         run: npx agent-workflow contract-lint --root node_modules/@tian/agent-workflow
-      - working-directory: smoke
-        run: npx agent-workflow policy-matrix --policy-path node_modules/@tian/agent-workflow/schemas/workflow-policy.json

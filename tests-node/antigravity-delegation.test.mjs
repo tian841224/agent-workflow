@@ -24,7 +24,7 @@ function installed(label, extra = []) {
   return target;
 }
 const managedLines = (entry) => {
-  const block = readFileSync(entry, "utf8").match(/<!-- agent-workflow v7 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v7 managed:end -->/);
+  const block = readFileSync(entry, "utf8").match(/<!-- agent-workflow v8 managed:start -->\n([\s\S]*?)\n<!-- agent-workflow v8 managed:end -->/);
   assert.ok(block, `${entry} has no managed block`);
   return block[1].split("\n").filter(Boolean);
 };
