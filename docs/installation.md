@@ -6,7 +6,7 @@
 
 ### 需求
 
-- Node.js **20 以上**與 npm。
+- Node.js **22 以上**與 npm。
 - Git：結束 hook 以 git 比對工作樹，不在 git 工作樹內的目錄不做檢查。
 - 已安裝要使用的 Claude Code、Codex 或 Antigravity。
 

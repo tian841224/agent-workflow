@@ -7,7 +7,7 @@
     "agent-workflow": "./dist/agent-workflow.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "files": [
     "AGENTS.md",
@@ -27,8 +27,8 @@
     "lint": "eslint src",
     "ci": "npm run typecheck && npm run lint && npm test && npm run pack:check",
     "lint:contract": "node dist/agent-workflow.mjs contract-lint",
-    "build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node20 --banner:js=\"#!/usr/bin/env node\" --outfile=dist/agent-workflow.mjs",
-    "build:hook": "esbuild src/hook-entry.ts --bundle --platform=node --format=esm --target=node20 --banner:js=\"#!/usr/bin/env node\" --outfile=dist/agent-workflow-hook.mjs"
+    "build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --banner:js=\"#!/usr/bin/env node\" --outfile=dist/agent-workflow.mjs",
+    "build:hook": "esbuild src/hook-entry.ts --bundle --platform=node --format=esm --target=node22 --banner:js=\"#!/usr/bin/env node\" --outfile=dist/agent-workflow-hook.mjs"
   },
   "dependencies": {},
   "devDependencies": {

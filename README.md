@@ -14,7 +14,7 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 ## 安裝方式
 
-需要 **Node.js 20 以上、npm、Git**，以及要使用的 Claude Code、Codex 或 Antigravity。
+需要 **Node.js 22 以上、npm、Git**，以及要使用的 Claude Code、Codex 或 Antigravity。
 
 ```powershell
 git clone https://github.com/tian841224/agent-workflow.git

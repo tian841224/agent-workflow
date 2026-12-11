@@ -12,7 +12,7 @@ covers:
 
 ## Responsibility
 
-測試只驗證程式行為與機器契約：hook 輸出、工作樹狀態與結束判斷、CLI 指令與選項、安裝器、原生記憶讀取、文件檢查器與 scratch。文件措辭、skill 內容與文件連結在修改時檢查，不維護成固定測試；`skills.test.mjs` 只檢查 skill 目錄與 managed manifest 的一致性。
+測試只驗證程式行為與機器契約：hook 輸出、工作樹狀態與結束判斷、CLI 指令與選項、安裝器、原生記憶讀取、文件檢查器與 scratch，以及 Node 版本下限在 `engines`、建置目標與 CI 之間的一致性。文件措辭、skill 內容與文件連結在修改時檢查，不維護成固定測試；`skills.test.mjs` 只檢查 skill 目錄與 managed manifest 的一致性。
 
 ## Entrypoints
 
@@ -20,7 +20,7 @@ covers:
 - `npm run test:node -- --profile affected tests-node/<name>.test.mjs`：執行指定的測試檔或目錄。
 - `npm run ci`：型別檢查、ESLint、建置與測試、`npm pack --dry-run`。
 - `npm run lint:contract`：檢查文件與 skills 引用的指令、選項、本機連結與已移除名稱；修改文件、skills 或 CLI 選項時執行。
-- `.github/workflows/ci.yml`：Windows、Ubuntu、macOS 與 Node 20、22 執行 `npm run ci`，另以打包後的套件執行 `--help` 與 `contract-lint`。只在推送到 `main` 與 pull request 時觸發，PR 分支上的推送只由 `pull_request` 跑一輪；沒有開 PR 的分支不跑 CI。
+- `.github/workflows/ci.yml`：Windows、Ubuntu、macOS 與 Node 22 執行 `npm run ci`，另以打包後的套件執行 `--help` 與 `contract-lint`。只在推送到 `main` 與 pull request 時觸發，PR 分支上的推送只由 `pull_request` 跑一輪；沒有開 PR 的分支不跑 CI。
 
 ## Flow
 
