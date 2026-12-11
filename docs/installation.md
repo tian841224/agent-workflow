@@ -47,7 +47,7 @@
 
 三個平台都註冊 `session-start`、`stop-check`、`locale-context` 與 `memory-context`，Claude Code 與 Codex 另註冊 `commit-context` 等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
 
-安裝器不產生原生 agent 定義，派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，角色、模型與 effort 交由各平台原生能力決定。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
+安裝器不產生原生 agent 定義，派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，模型由主 agent 依 delegation skill 判斷。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 
 技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink，同一技能的修改由所有適用平台共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。細節見 [managed skill installation](modules/managed-skill-installation.md)。
 

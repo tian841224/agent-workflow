@@ -34,7 +34,7 @@
 - 平行實作：兩件以上互不相依、各自要讀寫多個檔案的工作，同一次派出，寫入範圍不重疊。
 - 複審：需要不受主對話推論影響的獨立判斷，用 `code-reviewer`、`security-reviewer` 兩種唯讀 agent 類型派 subagent。
 
-brief 寫明目標、範圍與要回報的項目（複審的 brief 由 `review-mark --prepare` 產生，主 agent 不另寫）；唯讀派工與複審限定只讀取，平行實作限定 Git 只讀、保留他人修改，需要改到範圍外時先回報。subagent 直接完成指派，不再轉派。回報的結論先以實際檔案或指令核對再採用。
+派工前依 [delegation](.agents/skills/delegation/SKILL.md) 選模型、寫 brief，回報核對後才採用。<!-- skill:delegation -->
 
 ## Code review
 

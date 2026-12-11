@@ -27,7 +27,7 @@ covers:
 
 產生的內容只寫入 `~/.agents/AGENTS.md`，各平台入口檔不複製這份內文。Claude 的 `CLAUDE.md` 支援 `@~/...` 引入語法，managed 區塊只引入共用入口。Antigravity 的 `GEMINI.md` 支援 `@[label](path)` 引入語法並以規則檔所在位置解析相對路徑，所以共用入口採 installer 依 `GEMINI.md` 所在目錄算出的相對路徑（例如 `@[AGENTS.md](../.agents/AGENTS.md)`）。
 
-平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬的派工設定，角色、模型與 effort 由平台原生能力決定。
+平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬的派工設定，也不設定預設模型；模型由主 agent 依 delegation skill 逐次判斷。
 
 Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案。它的受管區塊第一行是指標，要求 agent 開始工作前先完整讀取 `~/.agents/AGENTS.md` 的絕對路徑並遵守其中的共用規則。共用規則的內文只存在 `~/.agents/AGENTS.md`，Codex 入口不含其複本；Claude 與 Antigravity 維持引入共用入口的方式。各入口各自保留區塊外的使用者文字。
 

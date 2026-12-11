@@ -51,7 +51,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 ### Subagent 與責任範圍
 
-主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。何時派、怎麼派只有該段落一個 owner，三個平台採用同一套規則；角色、模型與 effort 交由各平台原生能力決定，runtime 不記錄也不檢查是否委派。
+主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。何時派由該段落決定，怎麼派（模型級別、brief、核對回報）由 [delegation](../.agents/skills/delegation/SKILL.md) 決定，三個平台採用同一套規則；模型由主 agent 依任務需要的判斷量選擇，runtime 不記錄也不檢查是否委派或用了哪個模型。
 
 唯讀派工只蒐集可查證的事實。實作 worker 接受主 agent 指派的目標、檔案範圍與驗證方式，保留其他人的修改，回報實際驗證結果與 blocker；整合、檢查紀錄與 review 由主 agent 負責。沒有可用原生 subagent 的平台循序執行。
 

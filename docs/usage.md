@@ -62,7 +62,7 @@ Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不
 
 ## 派原生 subagent
 
-何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。review 一律以 `code-reviewer` agent 類型派 subagent；code reviewer 在回報最後一行寫「資安邊界：是／否＋依據」，判斷是「是」時，code review 通過後再以 `security-reviewer` 派一次。這兩種類型由 hook 限制為唯讀，主對話改用其他類型派 reviewer 時沒有這個限制。reviewer 只看 `review-mark --prepare` 產生的 brief（需求與規格原文、改動的檔案與修改前副本、相關文件、檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並讀取資安邊界那一行，Codex 與 Antigravity 把 brief 原封不動交給 reviewer，由主 agent 在記錄結果時用 `--security-boundary yes|no` 照 reviewer 的判斷填寫（系統無法驗證這個值）。security 有 finding 時，先記 `--result fail --role security`，修正後照一般流程再做 code 與 security 各一輪 delta review。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
+何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落，派出時的模型級別、brief 與核對回報依 [delegation](../.agents/skills/delegation/SKILL.md)；其餘工作由主對話自己完成，避免交接遺失細節。review 一律以 `code-reviewer` agent 類型派 subagent；code reviewer 在回報最後一行寫「資安邊界：是／否＋依據」，判斷是「是」時，code review 通過後再以 `security-reviewer` 派一次。這兩種類型由 hook 限制為唯讀，主對話改用其他類型派 reviewer 時沒有這個限制。reviewer 只看 `review-mark --prepare` 產生的 brief（需求與規格原文、改動的檔案與修改前副本、相關文件、檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並讀取資安邊界那一行，Codex 與 Antigravity 把 brief 原封不動交給 reviewer，由主 agent 在記錄結果時用 `--security-boundary yes|no` 照 reviewer 的判斷填寫（系統無法驗證這個值）。security 有 finding 時，先記 `--result fail --role security`，修正後照一般流程再做 code 與 security 各一輪 delta review。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
 
 ## 記憶
 
