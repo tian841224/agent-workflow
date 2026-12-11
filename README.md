@@ -49,6 +49,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [refactor-sweep](.agents/skills/refactor-sweep/SKILL.md) | 移除、合併、搬移或改名既有識別字時，追查引用與測試替身，確認文件和行為同步收斂。 |
 | [project-docs](.agents/skills/project-docs/SKILL.md) | 依路徑找出專案文件，以卡片與自動索引關聯文件，依 6 種文件類型判斷何時建立與更新。 |
 | [project-bootstrap](.agents/skills/project-bootstrap/SKILL.md) | 分析專案架構與既有慣例，建立開發規範文件與一條指令可跑的測試。 |
+| [delegation](.agents/skills/delegation/SKILL.md) | 派 subagent 前依任務複雜度選模型、撰寫 brief 與限定權限，並核對回報。 |
 | [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，專案決策寫進 `docs/`，其餘寫進平台原生記憶。 |
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |
 | [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
@@ -60,7 +61,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 
 ```mermaid
 flowchart TD
-    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context、commit-context"]
+    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context、commit-context、lookup-context、review-guard、security-boundary"]
     H --> R["共用 Node.js runtime / CLI"]
     S["AGENTS.md 與 Skills：依情境提供工作指引"] --> P
     R --> W["工作樹狀態：基準、最後檢查、review、暫停紀錄"]
@@ -87,6 +88,6 @@ flowchart TD
 | **v5：runtime 與組合式 Planner** | 把流程選擇與任務狀態從文字規則移向程式管理 | 建立 Python runtime／CLI，加入組合式 Planner、任務狀態、驗收證據和跨平台記憶；開始支援選擇性安裝 Skills，並逐步合併固定角色的職責。 |
 | **v6：以 Node.js／TypeScript 統一 runtime** | 讓 runtime 成為工作流程契約的執行者 | runtime 從 Python 移植到 Node.js／TypeScript；建立 task schema、policy、狀態轉換與安裝驗證。 |
 | **v7：以 runtime 證據完成驗收，降低流程成本** | 讓完成狀態可驗證，同時依任務風險安排必要流程 | 加入可執行驗收案例、證據與交付內容的關聯、下一步指引及結案 gate，並強化契約與狀態管理。後續將 Review、品質能力和文件讀取改為依情境選用，記憶依任務相關性提供；平行工作使用平台原生 subagent，主對話負責規劃、實作與驗證，只在適合時委派。 |
-| **v8：以分界線精簡流程** | 程式只把關能機械判定的事，判斷交給 agent 與獨立 reviewer，決策交給使用者 | 移除 task runtime、分類與 policy gate、證據機制與共用記憶庫；結束 hook 成為唯一的程式強制點，以工作樹基準檢查檢查紀錄、review 與文件格式，三個平台都註冊。Skills 從約 19 個整併為 13 個（規格、架構、測試各一），記憶改為各平台原生記憶並跨平台注入；runtime 不再有相依套件。 |
+| **v8：以分界線精簡流程** | 程式只把關能機械判定的事，判斷交給 agent 與獨立 reviewer，決策交給使用者 | 移除 task runtime、分類與 policy gate、證據機制與共用記憶庫；結束 hook 成為唯一的程式強制點，以工作樹基準檢查檢查紀錄與 review，三個平台都註冊。Skills 從約 19 個整併為 13 個（規格、架構、測試各一），記憶改為各平台原生記憶並跨平台注入；runtime 不再有相依套件。 |
 
 [使用指南](docs/usage.md) · [架構說明](docs/architecture.md) · [完整版本歷史](docs/history.md)

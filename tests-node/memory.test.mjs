@@ -186,6 +186,15 @@ test("a session gets each memory once; compaction lets it be injected again", ()
   assert.match(box.prompt("Claude", "after compaction", "dedupe"), /Keep answers short/);
 });
 
+// Claude delivers a subagent's completion as a prompt; memory chosen for it would crowd out what the user asks next.
+test("a subagent completion notification injects no memory and does not use up the session's memories", () => {
+  const box = world();
+  box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
+  assert.equal(box.prompt("Claude", "<task-notification>\n<result>hello there</result>\n</task-notification>", "notify"), "");
+  assert.equal(box.prompt("Codex", "  <task-notification><result>hello</result></task-notification>", "notify-codex"), "");
+  assert.match(box.prompt("Claude", "hello there", "notify"), /Keep answers short/);
+});
+
 test("a memory only listed in the index is not listed again, but still comes in full once it becomes relevant", () => {
   const box = world();
   box.write(join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory", "cache.md"), "---\nname: cache-layer\n---\nThe redis cluster evicts keys hourly.\n");

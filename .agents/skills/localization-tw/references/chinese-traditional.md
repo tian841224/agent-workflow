@@ -307,14 +307,14 @@ Measure words (classifiers) are required between numbers/demonstratives and noun
 - Called 頓號 (dùnhào)
 - Example: 蘋果、香蕉、橙 (apples, bananas, oranges)
 
-**Regular Comma (,- Dòuhào)**:
+**Regular Comma (，- Dòuhào)**:
 
 - Separating clauses
 - Longer pauses than enumeration comma
 - Called 逗號 (dòuhào)
-- Example: 我去了商店,買了一些水果。
+- Example: 我去了商店，買了一些水果。
 
-**Usage Rule**: Use 、for lists, use , for clauses
+**Usage Rule**: Use 、for lists, use ，for clauses
 
 ### Quotation Marks
 
@@ -330,7 +330,7 @@ Measure words (classifiers) are required between numbers/demonstratives and noun
 - Secondary: ' '
 - More common in Hong Kong
 
-**Both styles acceptable**; preference varies by region and style guide
+zh-TW output uses the Taiwan style (「」 and 『』) only.
 
 ### Title Marks
 

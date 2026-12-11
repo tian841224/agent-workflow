@@ -31,11 +31,11 @@
     },
     "spec": {
       "required": true,
-      "description": "撰寫開發規格時使用：非小修改動手前、小修改有歧義、有兩個以上可行方向而選擇會影響契約、資料或結構，或使用者要求規格、計畫或完整技術規格（含 Plan mode）；在對話中確認 Goal、具體例子與假設。"
+      "description": "撰寫開發規格時使用：非小修改動手前、小修改有歧義、有兩個以上可行方向而選擇會影響契約、資料或結構，或使用者要求規格、計畫或完整技術規格（含 Plan mode）。"
     },
     "architecture": {
       "required": true,
-      "description": "設計或診斷模組結構時使用：實作前要新增檔案、模組或依賴，改變公開介面或依賴方向，修改已經很大的檔案，或改動處有規範條目時做設計檢查；reviewer 做架構檢查，或要判斷既有架構是否違反分層、能否承載新需求、何處應拆分時做診斷。"
+      "description": "設計或診斷模組結構時使用：實作前要新增檔案、模組或依賴，改變公開介面或依賴方向，修改已經很大的檔案，或改動處有規範條目時做設計檢查；reviewer 或使用者要判斷既有架構時做診斷。"
     },
     "refactor-sweep": {
       "required": true,
@@ -43,7 +43,7 @@
     },
     "testing": {
       "required": true,
-      "description": "新增或修改程式行為、撰寫或執行測試時使用；決定測試分層與要跑的檢查，建立一次性測試環境，限定 mock 範圍與預期值來源，並依 TDD 先紅後綠。"
+      "description": "新增或修改程式行為、撰寫或執行測試時使用。"
     },
     "diagnosing-bugs": {
       "required": true,
@@ -51,23 +51,27 @@
     },
     "fix-convergence": {
       "required": true,
-      "description": "修正後又出現新問題、同一個測試或 review 再次失敗，準備對同一任務做第二次修正時使用；先判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁。"
+      "description": "修正後又出現新問題、同一個測試或 review 再次失敗，準備對同一任務做第二次修正時使用。"
     },
     "project-docs": {
       "required": true,
-      "description": "改動會讓專案 `docs/` 失準、新增功能流程、對外 API 或難以逆轉的決策，或需要依路徑找專案文件時使用；提供 Lookup、文件類型與建立、更新判準。"
+      "description": "改動會讓專案 `docs/` 失準、新增功能流程、對外 API 或難以逆轉的決策，或需要依路徑找專案文件時使用。"
     },
     "project-bootstrap": {
       "required": true,
-      "description": "專案沒有入口規則、開發規範文件或一條指令可跑的測試，或現有規範與實際架構不符時使用；先分析架構與慣例，有阻擋性決策才詢問，否則直接建立與驗證文件。"
+      "description": "專案沒有入口規則、開發規範文件或一條指令可跑的測試，或現有規範與實際架構不符時使用。"
+    },
+    "delegation": {
+      "required": true,
+      "description": "派 subagent 前使用：依任務需要的判斷量選模型、撰寫 brief 與限定權限，並在採用前核對回報。"
     },
     "learn": {
       "required": true,
-      "description": "使用者要求記住某件事、否決或更正了你的做法或結論，或做出會影響後續任務的決定時使用；專案決策與業務規則寫進專案 `docs/`，其餘寫進當下平台的原生記憶。"
+      "description": "使用者要求記住某件事、否決或更正了你的做法或結論，或做出會影響後續任務的決定時使用。"
     },
     "git-commit": {
       "required": true,
-      "description": "撰寫 git commit 訊息、規劃或重整 commit 拆分、發起 PR／MR 時使用；提供類型、模組標題、功能導向內文、單一功能拆分規則與既有分支 commit 的重整程序。"
+      "description": "撰寫 git commit 訊息、規劃或重整 commit 拆分、發起 PR／MR 時使用。"
     },
     "clean-comments": {
       "required": true,

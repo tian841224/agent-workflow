@@ -43,7 +43,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 |---|---|---|
 | `agent-workflow-hook.mjs` | `session-start`、`stop-check`、`locale-context`、`review-guard`、`security-boundary`、`lookup-context`、`commit-context` | 平台 hook；只接受 `--platform` 與 `--state-root`，payload 從 stdin 讀取，讀不到時當成空物件 |
 | `agent-workflow.mjs` | `final-check` | 只在 review 條件已成立時執行：指令由 agent 以 `--command "<指令>"` 給出（可重複），透過 scratch supervisor 與平台 shell 從 repo 根目錄依序執行指令，任一失敗即停止，並以程式碼指紋記錄結果 |
-| | `review-mark` | `--prepare [--role code\|security] [--spec <檔案或文字>]` 輸出 `round`、`scope`、`base_commit` 與該角色的 brief，並記下當時的完整指紋；`--role security` 只在目前的程式與文件已有 code 的 `pass` 時接受；`--result pass\|fail --summary "<…>" [--role code\|security] [--security-boundary yes\|no]` 記錄一輪 review（`--role` 預設 `code`；code 的 `pass` 要有資安邊界判斷：hook 讀到的，或 `--security-boundary`），只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更的略過理由。參數錯誤的訊息最後一行附正確用法範例 |
+| | `review-mark` | `--prepare [--role code\|security] [--spec <檔案或文字>]` 輸出 `round`、`scope`、`base_commit` 與該角色的 brief，並記下當時的完整指紋；`--role security` 只在目前的程式與文件已有 code 的 `pass` 時接受；`--result pass\|fail --summary "<…>" [--role code\|security] [--security-boundary yes\|no]` 記錄一輪 review（`--role` 預設 `code`；code 的 `pass` 要有資安邊界判斷：hook 讀到的，或 `--security-boundary`），只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更的略過理由。 |
 | | `pause` | `--reason` 記錄一次性暫停 |
 | | `project-doc` | `--action Lookup\|Check\|List\|Stale\|Index`（`Index` 可加 `--dry-run`；`Lookup` 支援 `--state-root` 並把已查詢目錄記進狀態檔 `lookup_dirs`，供編輯時的提示判斷是否已附加過；結束時不檢查 Lookup） |
 | | `memory-context` | `--event` 由 hook 注入記憶；`--query` 主動查詢 |
@@ -122,7 +122,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 - 各平台 hook payload 的實際欄位（Codex 的 `turn_id`、`stop_hook_active`，Antigravity 的 `terminationReason`、`workspacePaths`）以平台文件與原始碼建構測試 payload，未在每個平台的每個版本實機確認。
 - 原生記憶的目錄與檔案格式依目前版本查證；平台改版後可能需要調整讀取規則。
-- runtime 無法確認 review 真的由獨立 subagent 執行，也無法區分刻意編造的暫停理由，也不驗證 `--spec` 的內容是不是使用者的原文，更不讀 reviewer 回報了哪些 finding：`pass` 只代表主 agent 宣告這一輪沒有要修的 finding。資安邊界的判斷在 Claude 上優先採用 hook 從 reviewer 的回報讀到的（只收自 hook 換入的 brief 的那次派工）；hook 沒讀到時仍接受主 agent 的 `--security-boundary`（Codex 與 Antigravity 一律走這條），系統無法驗證那是不是 reviewer 的原話。
+- runtime 無法確認 review 真的由獨立 subagent 執行，也無法區分刻意編造的暫停理由，也不驗證 `--spec` 的內容是不是使用者的原文，更不讀 reviewer 回報了哪些 finding：`pass` 只代表主 agent 宣告這一輪沒有要修的 finding。hook 沒讀回資安邊界判斷時（Codex 與 Antigravity 一律如此）採用主 agent 的 `--security-boundary`，系統無法驗證那是不是 reviewer 的原話。
 - session 的工作目錄不在 git 工作樹內時沒有強制點：`session-start` 不建立基準，`stop-check` 直接放行。
 - Antigravity 的 payload 只取 `workspacePaths` 的第一個路徑，多個 workspace 時其餘的工作樹不檢查。
 - Antigravity Stop 輸出能否在放行時帶訊息未查證，目前一律不帶，改延到下一次 `session-start` 或擋下時顯示。

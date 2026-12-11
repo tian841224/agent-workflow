@@ -7,7 +7,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { commitMarkerPath, hookSessionId, JsonObject, output } from "./core.js";
+import { commitMarkerPath, hookSessionId, isSubagentNotification, JsonObject, output } from "./core.js";
 
 // Whole words for the English keywords, so "committee", "print" or "pushover" do not count. PR and MR count only in
 // capitals, so "Mr." or a lowercase "pr" in prose does not count. 提交 and 推送 count anywhere, though they also name
@@ -46,6 +46,7 @@ function notYetInjected(sessionId: string | undefined, files: string[]): string[
 export function runCommitContext(payload: JsonObject, platform = "Claude"): void {
   if (platform.toLowerCase() === "antigravity") return;
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+  if (isSubagentNotification(prompt)) return;
   const skill = join(homedir(), ".agents", "skills", "git-commit");
   const installed = commitFiles(prompt).filter((file) => existsSync(join(skill, file)));
   const parts = notYetInjected(hookSessionId(payload), installed).map((file) => `### ${file}\n\n${readFileSync(join(skill, file), "utf8").trim()}`);

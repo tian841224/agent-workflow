@@ -31,11 +31,11 @@ test("managed-manifest catalog and .agents/skills stay a parity set in both dire
 
 // v8 consolidated the skills; a retired name left in the catalog would install a second, outdated
 // copy beside the skill that replaced it.
-test("the catalog is the 13 v8 skills, the 8 merged or removed ones are retired, and descriptions follow each SKILL.md", () => {
+test("the catalog is the 14 v8 skills, the 8 merged or removed ones are retired, and descriptions follow each SKILL.md", () => {
   const root = process.cwd();
   const manifest = JSON.parse(readFileSync(join(root, "adapters", "managed-manifest.json"), "utf8"));
   assert.equal(manifest.schema_version, 8);
-  assert.deepEqual(Object.keys(manifest.skills).sort(), ["architecture", "clean-comments", "diagnosing-bugs", "fix-convergence", "git-commit", "learn", "localization-tw", "project-bootstrap", "project-docs", "refactor-sweep", "spec", "testing", "workflow"]);
+  assert.deepEqual(Object.keys(manifest.skills).sort(), ["architecture", "clean-comments", "delegation", "diagnosing-bugs", "fix-convergence", "git-commit", "learn", "localization-tw", "project-bootstrap", "project-docs", "refactor-sweep", "spec", "testing", "workflow"]);
   for (const retired of ["planning", "implementation-spec", "codebase-design", "architecture-review", "tdd", "root-cause", "operational-verification", "task-retrospective"]) {
     assert.ok(manifest.retired_skills.includes(retired), retired);
     assert.equal(existsSync(join(root, ".agents", "skills", retired)), false, retired);

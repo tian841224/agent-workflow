@@ -41,13 +41,13 @@
 
 | 平台 | 入口規則 | skills | hooks |
 | --- | --- | --- | --- |
-| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（hooks 與 `permissions.ask`） |
+| Claude Code | `~/.claude/CLAUDE.md`（引入 `~/.agents/AGENTS.md`） | `~/.claude/skills` | `settings.json`（hooks 與 `permissions.ask`／`allow`） |
 | Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` |
 | Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` |
 
 三個平台都註冊 `session-start`、`stop-check`、`locale-context` 與 `memory-context`，Claude Code 與 Codex 另註冊 `commit-context` 等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
 
-安裝器不產生原生 agent 定義，派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，角色、模型與 effort 交由各平台原生能力決定。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
+Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` 定義到各自的 `agents/`；派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，模型由主 agent 依 delegation skill 判斷。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 
 技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink，同一技能的修改由所有適用平台共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。細節見 [managed skill installation](modules/managed-skill-installation.md)。
 
@@ -72,8 +72,8 @@
 ```text
 ~/
 |-- .agents/                  安裝後的共用入口規則（AGENTS.md）與 skills
-|-- .claude/                  Claude Code：CLAUDE.md、skills、settings.json
-|-- .codex/                   Codex：AGENTS.md、skills、hooks.json
+|-- .claude/                  Claude Code：CLAUDE.md、skills、agents、settings.json
+|-- .codex/                   Codex：AGENTS.md、skills、agents、hooks.json
 |-- .gemini/                  Antigravity：GEMINI.md、config/skills、config/hooks.json
 `-- .agent-workflow/          共用 runtime 與 workflow 狀態
     |-- managed-runtime.json 安裝版本、雜湊與受管檔案紀錄

@@ -15,12 +15,19 @@ reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修�
    - **Claude Code**：以 `code-reviewer` agent 類型派 subagent，`prompt` 隨便寫（hook 會換成 brief）。reviewer 在背景執行時，可以先結束回合等完成通知，這時不宣告完成。
    - **Codex、Antigravity**：把 brief 原封不動貼給 reviewer（Codex 用 `code-reviewer` 類型，Antigravity 用一般 subagent 並要求只讀）。
    - 沒有原生 subagent 的平台：主 agent 另開一次 review，只讀 brief 列出的範圍與判斷所需的程式，不沿用實作時的推論；`--summary` 與結束回報都標明「這次 review 不是由獨立 agent 執行」。
-3. reviewer 依 brief 的回報格式只回報 findings；code reviewer 最後一行寫「資安邊界：是／否＋依據」。
-4. 主 agent 逐項核對 finding 是否成立，依 `AGENTS.md` 的等級規則決定哪些要修。最後再核對一次 reviewer 缺乏脈絡而判斷不了的部分：與既有慣例是否一致、是否和既有功能重複或互相覆蓋。
-5. 記錄這一輪（從第 1 步到記錄之間不可再改程式或文件）：
-   - 沒有要修的 finding：`agent-workflow review-mark --result pass --summary "<結論>"`；不修的 finding 把理由寫進 `--summary`（P1 不修須先取得使用者同意，結束回報寫明）。Codex、Antigravity，或 Claude 上 hook 沒讀到那一行（reviewer 在背景執行時常見）時，另加 `--security-boundary yes|no`，照 reviewer 回報的最後一行填。
+3. 主 agent 逐項核對 finding 是否成立（等級定義見 [review-checklists.md](review-checklists.md)），成立的依等級處理：
+
+   | 等級 | 處理 |
+   |---|---|
+   | P1 | 修正；要保留不修須經使用者同意 |
+   | P2 | 預設修正；不修時寫明理由 |
+   | P3 | 這一輪有要修正的 P1／P2 時一併修正，否則不處理，也不影響通過 |
+
+   記 `pass` 時，每條不修的 finding 都要在 `--summary` 寫明理由。最後再核對一次 reviewer 缺乏脈絡而判斷不了的部分：與既有慣例是否一致、是否和既有功能重複或互相覆蓋。
+4. 記錄這一輪（從第 1 步到記錄之間不可再改程式或文件）：
+   - 沒有要修的 finding：`agent-workflow review-mark --result pass --summary "<結論>"`。Codex、Antigravity，或 Claude 上 hook 沒讀到 reviewer 回報最後一行的資安邊界判斷（reviewer 在背景執行時常見）時，另加 `--security-boundary yes|no`，照 reviewer 回報的最後一行填。
    - 有要修的 finding：`--result fail --summary "<要修的 findings>"`，修正後回到第 1 步；summary 會帶進下一輪的 brief，下一輪只審修正的部分。
-6. 第二輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正是否同一個起因；修正後的測試依 [testing](../testing/SKILL.md) 的測試流程。
+5. 第二輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正是否同一個起因；修正後的測試依 [testing](../testing/SKILL.md) 的測試流程。
 
 ## 資安 review
 
