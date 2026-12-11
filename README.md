@@ -12,6 +12,35 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 - **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
 - **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
 
+## 任務流程
+
+```mermaid
+flowchart TD
+    A["提出需求"] --> B{"小修改？"}
+    B -- 否 --> C["寫規格與具體例子"]
+    C --> D{"使用者確認？"}
+    D -- 否 --> C
+    D -- 是 --> E
+    B -- 是 --> E["實作與測試：先紅後綠"]
+    E --> F["文件同步"]
+    F --> G["獨立 review：code reviewer"]
+    G --> H{"碰到資安邊界？"}
+    H -- 是 --> I["再加 security review"]
+    H -- 否 --> J
+    I --> J{"review 通過？"}
+    J -- 否 --> E
+    J -- 是 --> K["final-check"]
+    K -- 失敗 --> E
+    K -- 通過 --> L["結束回報"]
+    E -. 缺規格或需使用者決策 .-> P["pause 並說明原因"]
+    P --> Q["回覆使用者"]
+    L --> S["結束 hook 檢查"]
+    S -- 缺 review 或檢查 --> E
+    S -- 齊全 --> Z["完成"]
+```
+
+結束 hook 以工作樹基準比對：改過程式卻沒有 review 紀錄與通過的 `final-check`，也沒有 `pause`，就不能結束。純文件與唯讀分析不經過這條流程，直接處理。
+
 ## 安裝方式
 
 需要 **Node.js 22 以上、npm、Git**，以及要使用的 Claude Code、Codex 或 Antigravity。
