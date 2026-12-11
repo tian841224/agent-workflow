@@ -4,8 +4,7 @@
 
 ## 方案
 
-- 依功能分組，每組一個 commit；1～2 個檔案的小修改併入相關的功能 commit。
-- 方案列出每個新 commit 的完整標題、來源舊 commit、檔案與新順序，取得使用者確認後才執行。
+- 方案除了 SKILL.md 要求的標題與檔案，另列每個新 commit 的來源舊 commit 與新順序。
 - 同一組的舊 commit 在原歷史中不相鄰時才調整順序。調整後先依新順序用 `git merge-tree --write-tree --merge-base=<舊 commit>^ <模擬中的 tip> <舊 commit>` 逐個模擬（模擬 tip 以 `git commit-tree` 建立），確認沒有衝突，且最終 tree 與原 tip 相同。模擬只寫入暫時物件，不改分支或工作樹。
 - 模擬只能找出文字衝突。舊 commit 之間的語意相依（例如後面的 commit 用到前面 commit 新增的常數）要靠下方逐個新 commit 的 build 與測試發現；發現後調整順序，commit 內容與標題不變。
 

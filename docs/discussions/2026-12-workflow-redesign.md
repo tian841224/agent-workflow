@@ -4,7 +4,7 @@ status: historical
 
 # Workflow 重新設計討論紀錄（2026-12）
 
-本文件記錄 agent-workflow 重新設計的討論脈絡、設計概念與目前的決定，作為後續討論的依據。內容尚未實作；實作前以本文件的「目前決定」與「待確認事項」為準。
+本文件記錄 agent-workflow 重新設計的討論脈絡、設計概念與當時的決定。內容已實作，現行行為以 [workflow runtime](../modules/workflow-runtime.md) 為準。
 
 ---
 

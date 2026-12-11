@@ -5,9 +5,11 @@ covers:
   - adapters/claude/
   - adapters/codex/
   - adapters/antigravity/
+  - src/commit-context.ts
   - src/locale-hooks.ts
   - src/review-guard.ts
   - tests-node/adapters/
+  - tests-node/commit-context.test.mjs
   - tests-node/locale-hooks.test.mjs
   - tests-node/review-guard.test.mjs
   - tests-node/review-brief.test.mjs
@@ -45,11 +47,11 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 `install / repair > ensureClaudeRules > settings.json permissions.ask／allow`：`ask` 補上 `adapters/claude/settings.permissions.json` 的規則；`allow` 補上一條只涵蓋副本目錄的 `Read(<state root>/worktrees/*/blobs/**)`（state root 在家目錄下寫成 `~/…`，否則寫成 `//` 開頭的絕對路徑），讓 Claude reviewer 在一般權限模式下讀得到 `review-mark --prepare` 的內容副本，同一 state root 下規則字串改變（例如家目錄變動）時移除舊規則。已存在的規則不重複，新增的記在 `managed-runtime.json` 的 `claude_permissions.ask`／`allow`，uninstall 只移除記錄的規則。
 
-`uninstall > removeOwnHooks > 寫入平台設定`（每個記錄的平台，在刪除 runtime 之前）：只移除 agent-workflow 寫入的 hook 與記錄的 `permissions.ask` 規則，使用者的 hook 與設定保留；沒有變化時不寫檔。
+`uninstall > removeOwnHooks > 寫入平台設定`（每個記錄的平台，在刪除 runtime 之前）：只移除 agent-workflow 寫入的 hook 與記錄的 `permissions.ask`／`allow` 規則，使用者的 hook 與設定保留；沒有變化時不寫檔。
 
 ## Shared state
 
-平台設定檔保存已安裝的 hooks；`managed-runtime.json` 保存 runtime 路徑、Node 路徑與 Claude 新增的 ask 規則。
+平台設定檔保存已安裝的 hooks；`managed-runtime.json` 保存 runtime 路徑、Node 路徑與 Claude 新增的 ask／allow 規則。
 
 ## Invariants and gotchas
 

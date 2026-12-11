@@ -17,7 +17,7 @@
 - 非小修改在規格與具體例子經使用者明確確認前，不修改程式、測試或設定。
 - 開發時不碰真實環境：不是這次建立、用完會刪除的環境都算，包含共用的 dev／staging 資料庫。任務本身要碰真實環境時，只準備步驟交給使用者。
 - 改過程式後要停下來詢問使用者時，先執行 `agent-workflow pause --reason "<理由>"` 再回覆。
-- 所有中文自然語言輸出一律使用臺灣慣用繁體中文，不使用簡體字或中國特有用語；技術詞彙沒有自然臺灣譯名時保留英文，保留程式碼與技術術語；中文敘述用全形標點，語氣自然直接；圖示能明顯提高理解時才用 ASCII。核心規則常駐此處；hook 會注入 localization-tw skill 的用詞清單（例如「落地」不可用）：每個 session 第一則訊息與壓縮後的下一則訊息注入；輸出中文前先讀完再寫。<!-- skill:localization-tw -->
+- 所有中文自然語言輸出一律使用臺灣慣用繁體中文，不使用簡體字或中國特有用語；技術詞彙沒有自然臺灣譯名時保留英文，保留程式碼與技術術語；中文敘述用全形標點，語氣自然直接；圖示能明顯提高理解時才用 ASCII。核心規則常駐此處；hook 會注入 localization-tw skill 的用詞清單（例如「落地」不可用），輸出中文前先讀完再寫。<!-- skill:localization-tw -->
 
 ## 測試
 
@@ -38,15 +38,7 @@
 
 ## Code review
 
-流程見 [review](.agents/skills/workflow/review.md)，等級定義見 [review-checklists](.agents/skills/workflow/review-checklists.md)。每個 finding 標示等級；核對成立後依等級處理：
-
-| 等級 | 處理 |
-|---|---|
-| P1 | 修正；要保留不修須經使用者同意 |
-| P2 | 預設修正；不修時寫明理由 |
-| P3 | 這一輪有要修正的 P1／P2 時一併修正，否則不處理，也不影響通過 |
-
-記 `pass` 時，每條不修的 finding 都要在 `--summary` 寫明理由。
+流程與 finding 的等級處理依 [review](.agents/skills/workflow/review.md)。
 
 ## Pointers
 

@@ -1,6 +1,6 @@
 ---
 name: project-docs
-description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 API 或難以逆轉的決策，或需要依路徑找專案文件時使用；提供 Lookup、文件類型與建立、更新判準。"
+description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 API 或難以逆轉的決策，或需要依路徑找專案文件時使用。"
 ---
 
 # Project Docs
@@ -9,7 +9,7 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 
 ## 1. 動手前：Lookup 與評估
 
-對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會在那次編輯的結果旁附上前 5 筆相關文件與收尾順序，需要時讀這些文件。用 shell 修改、Antigravity，或要看完整結果時，自行執行 Lookup 指令：
+對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會在那次編輯時附上前 5 筆相關文件與收尾順序，需要時讀這些文件。用 shell 修改、Antigravity，或要看完整結果時，自行執行 Lookup 指令：
 
 ```text
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'
@@ -21,7 +21,7 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 |---|---|---|
 | 已關聯 | `docs`：`covers` 命中的文件（缺 `description` 時以文件標題代替，並標 `description_missing: true`） | 依 `description` 判斷這份文件是否在說明要動的程式，是就讀 |
 | 未關聯 | `related_unindexed`：沒有卡片（定義見 [doc-types.md](references/doc-types.md#卡片)）、但內文提到這些路徑、所在目錄或目錄名稱的文件 | 依 `title` 與 `matched` 判斷後讀；確認它在說明這段程式就補卡片（見第 2 節），只加卡片，不改格式與內文 |
-| 沒有文件 | `uncovered`：沒有任何文件涵蓋的路徑 | 先用模組名稱搜尋 `docs/` 與 README；仍找不到，值得寫文件（模組、流程、業務規則）才依 doc_type 新建（見第 2 節），小修改（定義見 `AGENTS.md`）不用 |
+| 沒有文件 | `uncovered`：沒有任何文件涵蓋的路徑 | 先用模組名稱搜尋 `docs/` 與 README；仍找不到，值得寫文件（模組、流程、業務規則）才依 doc_type 新建（見第 2 節） |
 
 另有 `overview_candidates`：repo 層級的總覽（`architecture`、`glossary`），影響面需要時才讀。`related_unindexed` 只留前 5 筆（`related_unindexed_truncated` 是省略的筆數）；`related_unindexed_incomplete: true` 表示 repo 太大、結果不完整，此時自己用模組名稱搜尋。
 
@@ -36,11 +36,10 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 
 任一成立時，在該模組文件的 `## Invariants and gotchas` 補一條規範條目（格式見 [doc-types.md](references/doc-types.md#規範條目)）；沒有發現時不寫。文件或既有決策已能判定目標寫法時直接記錄；無法判定時列出兩種寫法的位置與差異，由使用者決定後再記錄。本次只讓新增與修改的程式符合目標寫法，其餘位置的舊寫法留在條目中，不在本次修改。
 
-有規格階段時，探索時就對要修改的路徑執行 Lookup 並做這項評估，結果寫進規格，與規格一起請使用者確認。
 
 ### 目標 repo 沒有任何專案文件
 
-Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的，且自行搜尋也找不到，代表沒有可快速理解專案的入口。先建立 `docs/architecture.md` 再開始修改；小修改（定義見 `AGENTS.md`）不強制先建。其餘文件類型依第 2 節按需建立，不批次補齊。這裡只建立讓本次修改能進行的最小入口，不萃取編碼規範；使用者要求初始化或補齊開發規範時，改依 [project-bootstrap](../project-bootstrap/SKILL.md)。
+Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的，且自行搜尋也找不到，代表沒有可快速理解專案的入口。先建立 `docs/architecture.md` 再開始修改。其餘文件類型依第 2 節按需建立，不批次補齊。這裡只建立讓本次修改能進行的最小入口，不萃取編碼規範；使用者要求初始化或補齊開發規範時，改依 [project-bootstrap](../project-bootstrap/SKILL.md)。
 
 - 內容來自一次讀取 repo 頂層目錄、entrypoint、設定檔與既有 README，區塊規格見 [doc-types.md](references/doc-types.md#architecture)。
 - 追不出用途的部分寫進 `## Unverified`，不用推測填空。

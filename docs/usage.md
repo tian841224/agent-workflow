@@ -76,7 +76,7 @@ Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不
         |
         +-- 個人偏好、對 agent 做法的更正 --> 目前平台的原生記憶
 
-在任一平台提交訊息時 --> 自動帶出其他平台原生記憶的少量全文與標題索引
+每則訊息時（Antigravity 在 session 開始時）--> 自動帶出其他平台原生記憶的少量全文與標題索引
 需要全文時 --> agent-workflow memory-context --query "<關鍵字>" --cwd <repo>
 
 同一類更正第二次出現 --> 寫成專案文件的規則

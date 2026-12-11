@@ -5,8 +5,6 @@ description: "編輯 `.agents/` 內的 agent 或 skill 文件時使用；依循 
 
 # Writing Documents for Agents to Read
 
-涉及 agent 或 skill 的架構、contract 或跨平台 adapter 時，先讀 [architecture.md](../../../docs/architecture.md)。
-
 ## Context pointers
 
 A skill's `description`, a line in AGENTS.md — both are the same kind of object: a **context pointer**, which names an out-of-context piece of material in standing context and encodes "under what condition should this be read." What makes a trigger reliable is the **wording**, not the quality of the material itself. A necessary-but-weakly-worded pointer is a wording problem — fix the wording first; only fold the material into a standing file if you can't get the wording right.
@@ -54,7 +52,7 @@ Style prohibitions without a stated reason ("don't be verbose", banned-phrase li
 
 ## Write the current rule
 
-Write as if the current rules are the only ones that ever existed. Change history ("now", "no longer", "changed to", incident IDs, PR numbers, date conditionals, pinned model names) goes in commit messages and PRs; the version table in `README.md` is the only document that records it.
+Write as if the current rules are the only ones that ever existed. Change history ("now", "no longer", "changed to", incident IDs, PR numbers, date conditionals, pinned model names) goes in commit messages and PRs; the version tables in `README.md` and `docs/history.md` are the only documents that record it.
 
 Before encoding a single session's stumble as a rule, check that it would have helped most recent sessions. When narrow conditionals pile up, generalize the principle.
 
