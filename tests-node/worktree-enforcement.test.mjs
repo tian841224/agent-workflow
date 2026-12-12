@@ -93,7 +93,13 @@ function sandbox(t) {
     fail: () => cli(["final-check", "--command", "node check.js"], { env: { CHECK_EXIT: "3" } }),
     specFile,
     // The files the brief lists: path (as shown, with control characters escaped), class, status, and the copy paths.
-    filesOf: (prepared) => prepared.json.briefs[0].text.split("\n").flatMap((line) => { const found = /^- (.+?)（(\w+)，(\w+)）base: (.*?)(?:；since: (.*))?$/.exec(line); return found ? [{ path: found[1], class: found[2], status: found[3], base: found[4], since: found[5] }] : []; }),
+    // A copy named without a directory lives under the brief's base_dir, so it is resolved here to the path a reviewer would read.
+    filesOf: (prepared) => {
+      const lines = prepared.json.briefs[0].text.split("\n");
+      const directory = lines.map((line) => /^base_dir: (.+)$/.exec(line)?.[1]).find(Boolean);
+      const full = (value) => value === undefined || !directory || /[\\/]/.test(value) || ["absent", "unavailable", "HEAD"].includes(value) ? value : `${directory}/${value}`;
+      return lines.flatMap((line) => { const found = /^- (.+?)（(\w+)，(\w+)）base: (.*?)(?:；since: (.*))?$/.exec(line); return found ? [{ path: found[1], class: found[2], status: found[3], base: full(found[4]), since: full(found[5]) }] : []; });
+    },
     prepare: (extra = []) => cli(["review-mark", "--prepare", "--spec", specFile, ...extra]),
     lookup: (dir = "src/") => cli(["project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", dir]),
     // A review is recorded against the scope --prepare handed out, so the helper prepares first. The judgement that the change
@@ -1140,7 +1146,7 @@ test("a document that only mentions the changed path is listed in the brief, and
   const stop = box.stop();
   assert.equal(stop.decision, "block");
   assert.doesNotMatch(stop.reason, /03-party|related_unindexed/);
-  assert.match(box.prepare().json.briefs[0].text, /^- docs\/design\/03-party\.md（提到這次改動的路徑、沒有卡片）：03 Party$/m);
+  assert.match(box.prepare().json.briefs[0].text, /^- docs\/design\/03-party\.md（提到這次改動的路徑、沒有卡片）$/m);
 });
 
 test("a state file written by an earlier version, with fields of the removed mechanisms, is read without error", (t) => {
@@ -1191,7 +1197,10 @@ test("a Docusaurus-style document with only a description is not a card: editing
   assert.equal(blocked(result), false);
   assert.equal(result.systemMessage, undefined);
   box.write("internal/party/service.go", "package party\n");
-  assert.match(box.prepare().json.briefs[0].text, /^- docs\/design\/03-party\.md（提到這次改動的路徑、沒有卡片）：03 Party$/m);
+  // The edited document is in the review scope, so it is listed once, as a changed file, not again as a related document.
+  const text = box.prepare().json.briefs[0].text;
+  assert.match(text, /^- docs\/design\/03-party\.md（doc，modified）/m);
+  assert.doesNotMatch(text, /^- docs\/design\/03-party\.md（提到/m);
 });
 
 test("the brief lists a carded document with its description before a document that only mentions the path", (t) => {
@@ -1203,7 +1212,7 @@ test("the brief lists a carded document with its description before a document t
   box.start();
   box.write("internal/party/service.go", "package party\n");
   const listed = box.prepare().json.briefs[0].text.split("\n").filter((line) => line.startsWith("- docs/"));
-  assert.deepEqual(listed, ["- docs/design/03-party.md：玩家組隊流程，改到 party 套件前先讀", "- docs/design/04-plain.md（提到這次改動的路徑、沒有卡片）：04 Plain"]);
+  assert.deepEqual(listed, ["- docs/design/03-party.md：玩家組隊流程，改到 party 套件前先讀", "- docs/design/04-plain.md（提到這次改動的路徑、沒有卡片）"]);
 });
 
 test("the brief falls back to the title for a carded document that has no description", (t) => {

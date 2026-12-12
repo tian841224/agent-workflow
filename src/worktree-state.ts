@@ -651,23 +651,21 @@ export function workflowDirectory(root: string, repo: string): string {
 // related_unindexed walks the repository for Markdown, so only callers that can afford it ask for it;
 // the stop hook, which runs under a time budget, does not.
 type Lookup = { docs: { path: string; description: string; doc_type?: string; description_missing?: true; matched_by: string[] }[]; uncovered: string[]; related_unindexed?: JsonObject[]; related_unindexed_truncated?: number };
-export function docLookup(repo: string, paths: string[], withUnindexed = false): Lookup {
+export function docLookup(repo: string, paths: string[], withUnindexed = false, unindexedLimit?: number): Lookup {
   const found = lookupDocs(repo, DOC_ROOT, paths) as unknown as Lookup;
   return {
     docs: found.docs.map(({ path, description, doc_type, description_missing, matched_by }) => ({ path: relative(repo, path).replaceAll("\\", "/"), description, ...(doc_type ? { doc_type } : {}), ...(description_missing ? { description_missing } : {}), matched_by })),
     uncovered: found.uncovered.filter((path) => !isDocExemptPath(path)),
-    ...(withUnindexed ? (relatedUnindexed(repo, DOC_ROOT, paths) as unknown as Partial<Lookup>) : {})
+    ...(withUnindexed ? (relatedUnindexed(repo, DOC_ROOT, paths, undefined, unindexedLimit) as unknown as Partial<Lookup>) : {})
   };
 }
 
-const RELATED_DOC_LIMIT = 5;
-
-// The documents to read for changed paths, at most five: the ones whose card covers a path first, then documents that only
+// Every document to read for changed paths, no cap: the ones whose card covers a path first, then documents that only
 // mention it. What the brief lists and what a Claude or Codex edit gets next to its result.
 export function relatedDocs(repo: string, paths: string[]): DocRef[] {
-  const found = docLookup(repo, paths, true);
+  const found = docLookup(repo, paths, true, Infinity);
   return [
     ...found.docs.map((doc): DocRef => ({ path: doc.path, description: doc.description, kind: "covers" })),
     ...(found.related_unindexed ?? []).map((doc): DocRef => ({ path: String(doc.path), description: String(doc.title), kind: "unindexed" }))
-  ].slice(0, RELATED_DOC_LIMIT);
+  ];
 }

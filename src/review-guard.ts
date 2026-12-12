@@ -221,8 +221,8 @@ function lookupNote(payload: JsonObject, platform: string, root: string): string
   const docs = searched.length ? relatedDocs(repo, searched) : [];
   if (!docs.length) return undefined;
   return [
-    `編輯 ${searched.map(displayText).join("、")} 的程式檔案前後可以讀的相關文件（前 5 筆）：`,
-    ...docs.map((doc) => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這個路徑、沒有卡片）：${displayText(doc.description)}`),
+    `編輯 ${searched.map(displayText).join("、")} 的程式檔案前後可以讀的相關文件：`,
+    ...docs.map((doc) => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這個路徑、沒有卡片）`),
     "收尾順序：review → final-check → 結束。"
   ].join("\n");
 }

@@ -249,7 +249,8 @@ function titleOf(lines: string[]): string {
   return "";
 }
 
-export function relatedUnindexed(root: string, docRoot: string, requested: string[], visitLimit = UNINDEXED_VISIT_LIMIT): JsonObject {
+// The Lookup command keeps UNINDEXED_LIMIT results; a caller that lists every related document passes Infinity.
+export function relatedUnindexed(root: string, docRoot: string, requested: string[], visitLimit = UNINDEXED_VISIT_LIMIT, limit = UNINDEXED_LIMIT): JsonObject {
   const tiers = unindexedKeys(root, requested.slice(0, UNINDEXED_PATH_LIMIT));
   const patterns = tiers.map((keys) => tierPattern(keys));
   const byLower = tiers.map((keys) => new Map(keys.map((key) => [key.toLowerCase(), key])));
@@ -275,8 +276,8 @@ export function relatedUnindexed(root: string, docRoot: string, requested: strin
     }
   }
   hits.sort((left, right) => left.tier - right.tier || left.path.localeCompare(right.path));
-  const related = hits.slice(0, UNINDEXED_LIMIT).map((hit) => ({ path: hit.path, title: hit.title, matched: hit.matched, matched_by: hit.matched_by }));
-  return { related_unindexed: related, ...(hits.length > UNINDEXED_LIMIT ? { related_unindexed_truncated: hits.length - UNINDEXED_LIMIT } : {}), ...(scan.incomplete || requested.length > UNINDEXED_PATH_LIMIT ? { related_unindexed_incomplete: true } : {}) } as unknown as JsonObject;
+  const related = hits.slice(0, limit).map((hit) => ({ path: hit.path, title: hit.title, matched: hit.matched, matched_by: hit.matched_by }));
+  return { related_unindexed: related, ...(hits.length > limit ? { related_unindexed_truncated: hits.length - limit } : {}), ...(scan.incomplete || requested.length > UNINDEXED_PATH_LIMIT ? { related_unindexed_incomplete: true } : {}) } as unknown as JsonObject;
 }
 
 // The index block in the architecture document is generated from the cards, so it is never edited by

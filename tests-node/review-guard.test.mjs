@@ -139,7 +139,7 @@ test("the first edit of a code file directory gets the related documents with th
   assert.equal(first.hookSpecificOutput.hookEventName, "PostToolUse");
   const note = noteOf(first);
   assert.match(note, /^- docs\/modules\/app\.md：應用程式入口，改到 src 前先讀$/m);
-  assert.match(note, /^- docs\/notes\.md（提到這個路徑、沒有卡片）：應用程式筆記$/m);
+  assert.match(note, /^- docs\/notes\.md（提到這個路徑、沒有卡片）$/m, "a document that only mentions the path is listed by path alone");
   assert.match(note.split("\n").at(-1), /^收尾順序：review → final-check → 結束。$/);
 
   // The directory is recorded, so the next edits there and a Codex patch to it get nothing.
@@ -160,11 +160,14 @@ test("Codex gets the note before the patch as PreToolUse additionalContext, with
   assert.equal(edit("Codex", patch("src/ledger/entry.js")), undefined);
 });
 
-test("the note lists at most 5 documents, the ones whose card covers the path first", (t) => {
+test("the note lists every related document without a cap, the ones whose card covers the path first", (t) => {
   const { edit } = lookupFixture(t, { extraCards: 6 });
-  const lines = noteOf(edit("Claude", { tool_name: "Edit", tool_input: { file_path: "src/ledger/entry.js" } })).split("\n").filter((line) => line.startsWith("- docs/"));
-  assert.equal(lines.length, 5);
-  assert.ok(lines.every((line) => /^- docs\/modules\//.test(line)), lines.join("\n"));
+  const note = noteOf(edit("Claude", { tool_name: "Edit", tool_input: { file_path: "src/ledger/entry.js" } }));
+  const lines = note.split("\n").filter((line) => line.startsWith("- docs/"));
+  assert.equal(lines.length, 8, "7 cards and the note that only mentions the path");
+  assert.ok(lines.slice(0, 7).every((line) => /^- docs\/modules\//.test(line)), lines.join("\n"));
+  assert.equal(lines[7], "- docs/notes.md（提到這個路徑、沒有卡片）");
+  assert.doesNotMatch(note, /前 5 筆/);
 });
 
 test("a directory that no document covers, and a file in the repository root, get no note but are recorded as looked up", (t) => {

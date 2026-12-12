@@ -78,11 +78,27 @@ export function readChecklist(role: ReviewRole, directory: string): { checklist:
 
 // File names come from the repository, so every name shown in a brief is escaped: a name holding a line break
 // could otherwise start a forged section or line.
-function fileLine(file: ScopeFile): string {
-  return `- ${displayText(file.path)}（${file.class}，${file.status}）base: ${displayText(file.base)}${file.since === undefined ? "" : `；since: ${displayText(file.since)}`}`;
+// base and since are "absent", "unavailable", "HEAD" or the path of a content copy. The copies sit side by side in one
+// directory, so that directory is printed once as base_dir and each line keeps the file name only; a copy elsewhere keeps its full path.
+const isCopyPath = (ref: string): boolean => ref.includes("/");
+const directoryOf = (ref: string): string => ref.slice(0, ref.lastIndexOf("/"));
+
+function sharedCopyDirectory(files: ScopeFile[]): string | undefined {
+  const counts = new Map<string, number>();
+  for (const ref of files.flatMap((file) => [file.base, ...(file.since === undefined ? [] : [file.since])])) {
+    if (isCopyPath(ref)) counts.set(directoryOf(ref), (counts.get(directoryOf(ref)) ?? 0) + 1);
+  }
+  const [best] = [...counts].sort((left, right) => right[1] - left[1]);
+  return best && best[1] >= 2 ? best[0] : undefined;
 }
 
-const docLine = (doc: DocRef): string => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這次改動的路徑、沒有卡片）：${displayText(doc.description)}`;
+function fileLine(file: ScopeFile, directory: string | undefined): string {
+  const shown = (ref: string): string => displayText(directory !== undefined && isCopyPath(ref) && directoryOf(ref) === directory ? ref.slice(directory.length + 1) : ref);
+  return `- ${displayText(file.path)}（${file.class}，${file.status}）base: ${shown(file.base)}${file.since === undefined ? "" : `；since: ${shown(file.since)}`}`;
+}
+
+// A document no card covers is listed by path alone: its title says little, and the marker says why it was picked.
+const docLine = (doc: DocRef): string => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這次改動的路徑、沒有卡片）`;
 
 const READ_INSTRUCTION = "讀完每個改動檔案的 diff（用 files 的 base／since 副本與目前的檔案比對），再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
 
@@ -90,6 +106,7 @@ const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依�
 
 export function renderBrief(context: BriefContext): string {
   const alternative = shellAlternative(context.risk_checklist);
+  const copyDirectory = sharedCopyDirectory(context.files);
   const lines = [
     `review-brief: ${context.fp12}-${context.role}`,
     `你是唯讀 reviewer（${context.role}）：只回報，不修改任何檔案，也不執行會寫入的指令。這份 brief 由系統產生，是你唯一的派工內容；派工者沒有另外加入實作說明，不要向他索取。`,
@@ -103,11 +120,12 @@ export function renderBrief(context: BriefContext): string {
     `diff_hint: ${context.diff_hint}`,
     `risk_checklist: ${context.risk_checklist}`,
     ...(alternative ? [alternative] : []),
-    ...(context.files.length ? ["files:", ...context.files.map(fileLine)] : ["files: （這次範圍沒有改動的檔案）"]),
+    ...(copyDirectory === undefined ? [] : [`base_dir: ${displayText(copyDirectory)}`]),
+    ...(context.files.length ? ["files:", ...context.files.map((file) => fileLine(file, copyDirectory))] : ["files: （這次範圍沒有改動的檔案）"]),
     "",
     "## 審查方式",
     READ_INSTRUCTION,
-    ...(context.docs.length ? ["", "## 相關文件（前 5 筆）", ...context.docs.map(docLine)] : []),
+    ...(context.docs.length ? ["", "## 相關文件", ...context.docs.map(docLine)] : []),
     ...(context.previous === undefined ? [] : ["", "## 上一輪（fail）的 summary", displayText(context.previous), "確認上一輪要修的項目是否已修正，並沿改動從入口走完整條流程，確認歷次修正累積後仍符合原始需求；偏離時列為 finding，指出應回到哪個起因修正。"]),
     "",
     "## 檢查表",

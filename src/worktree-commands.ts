@@ -97,8 +97,8 @@ export function finalCheck(values: Options): number {
 
 type FileEntry = ScopeFile;
 
-const DIFF_HINT = "base/since 是內容副本路徑時：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，無從比對，請依改動的檔案讀目前的檔案";
-const SPEC_HELP = "--spec <檔案或文字>：內容是使用者的原始需求原文與確認過的規格（從對話複製，不轉述）；同一個基準下第一次 --prepare 必須帶，之後沿用，帶了新的就更新";
+const DIFF_HINT = "base/since 是內容副本路徑時（只有檔名的在 base_dir 底下）：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，無從比對，請依改動的檔案讀目前的檔案";
+const SPEC_HELP = "--spec <檔案或文字>：一句需求目標加規格文件的路徑與章節（規格還沒寫成文件時，才寫確認過的規格與具體例子）；同一個基準下第一次 --prepare 必須帶，之後沿用，帶了新的就更新";
 const portable = (path: string): string => path.replaceAll("\\", "/");
 
 // --spec names a file whose content is the spec, or is the spec itself when it is not an existing file.
@@ -168,6 +168,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
       spec: state.review_spec!.text,
       base_commit: state.baseline.head_sha,
       files,
+      scope_paths: new Set(reviewed.map((change) => change.path)),
       round: reviews.length + 1,
       scope: last ? "delta" as const : "full" as const,
       // Only a round that failed leaves something to carry; the pass of an earlier round has nothing to fix.
@@ -179,7 +180,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
   const checklist = readChecklist(role, directory);
   const brief: BriefContext = {
     role, fp12: first.fingerprint.slice(0, 12), spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: displayText(portable(resolve(directory, "risk-checklist.md"))),
-    files: first.files, docs: relatedDocs(repo, first.lookup_paths), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
+    files: first.files, docs: relatedDocs(repo, first.lookup_paths).filter((doc) => !first.scope_paths.has(doc.path)), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
     ...(first.lastFail === undefined ? {} : { previous: first.lastFail })
   };
   const built = buildRoleRun(brief);

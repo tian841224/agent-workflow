@@ -144,11 +144,12 @@ test("a code brief holds the spec verbatim, the changed files with their copies,
 });
 
 // A directory name that is neither short nor generic, so documents that merely mention it are found.
-function ledgerFixture(t, cards) {
+function ledgerFixture(t, cards, extraNotes = 0) {
   const box = fixture(t);
   box.write("src/ledger/entry.js", "export const entry = 1;\n");
   for (let index = 1; index <= cards; index += 1) box.write(`docs/modules/m${index}.md`, CARD(`模組${index}`, "src/ledger/"));
   box.write("docs/notes/plain.md", "# Plain\n\n提到 src/ledger/ 這個目錄的筆記。\n");
+  for (let index = 1; index <= extraNotes; index += 1) box.write(`docs/notes/extra${index}.md`, `# Extra ${index}\n\n也提到 src/ledger/ 這個目錄。\n`);
   box.git("add", "-A");
   box.git("commit", "-q", "-m", "docs");
   box.hook("session-start", { hook_event_name: "SessionStart", source: "startup" });
@@ -156,21 +157,51 @@ function ledgerFixture(t, cards) {
   return box;
 }
 
-test("a brief lists at most 5 related documents, the ones that cover the changed paths first", (t) => {
-  const box = ledgerFixture(t, 6);
+test("a brief lists every related document without a cap, the ones that cover the changed paths first", (t) => {
+  const box = ledgerFixture(t, 8, 7);
   const text = box.prepare().json.briefs[0].text;
+  assert.match(text, /^## 相關文件$/m);
+  assert.doesNotMatch(text, /前 5 筆/);
   const listed = [...text.matchAll(/^- (docs\/\S+?)[：（]/gm)].map((match) => match[1]);
-  assert.equal(listed.length, 5, text);
-  assert.ok(listed.every((path) => /^docs\/modules\/m\d\.md$/.test(path)), "carded documents fill the 5 slots before unindexed ones");
+  assert.equal(listed.length, 8 + 1 + 7, text);
+  assert.ok(listed.slice(0, 8).every((path) => /^docs\/modules\/m\d\.md$/.test(path)), "carded documents come before unindexed ones");
   assert.match(text, /模組1 的說明/);
 });
 
-test("a related document that no card covers is listed after the covering ones when there is room", (t) => {
+test("a related document that no card covers is listed after the covering ones, by path alone", (t) => {
   const box = ledgerFixture(t, 2);
   const text = box.prepare().json.briefs[0].text;
   const listed = [...text.matchAll(/^- (docs\/\S+?)[：（]/gm)].map((match) => match[1]);
   assert.deepEqual(listed, ["docs/modules/m1.md", "docs/modules/m2.md", "docs/notes/plain.md"]);
-  assert.match(text, /docs\/notes\/plain\.md（提到這次改動的路徑、沒有卡片）：Plain/);
+  assert.match(text, /^- docs\/notes\/plain\.md（提到這次改動的路徑、沒有卡片）$/m, "no title after the marker");
+});
+
+test("a changed document is listed once, as a changed file, not again as a related document", (t) => {
+  const box = ledgerFixture(t, 2);
+  box.write("docs/modules/m1.md", `${CARD("模組1", "src/ledger/")}\n補充\n`);
+  const text = box.prepare().json.briefs[0].text;
+  assert.match(text, /^- docs\/modules\/m1\.md（doc，modified）/m);
+  assert.doesNotMatch(text, /^- docs\/modules\/m1\.md：/m);
+  assert.match(text, /^- docs\/modules\/m2\.md：/m, "an unchanged covering document is still listed");
+});
+
+test("copies under one directory are named once in base_dir and by file name on each line", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  const text = box.prepare().json.briefs[0].text;
+  const directory = /^base_dir: (.+)$/m.exec(text)?.[1];
+  assert.ok(directory, text);
+  assert.equal(text.split(directory).length - 1, 1, "the directory appears once, not on every file line");
+  assert.doesNotMatch(directory, /\\/, "forward slashes so a Codex reviewer's allow list accepts them on Windows");
+  const lib = /^- src\/lib\.js（code，modified）base: (\S+)$/m.exec(text)?.[1];
+  assert.match(lib, /^[0-9a-f]+$/, "the line holds the copy's file name only");
+  assert.equal(readFileSync(join(directory, lib), "utf8"), LIB, "base_dir plus the name is the committed content");
+});
+
+test("no base_dir is printed when no two copies share a directory", (t) => {
+  const box = fixture(t);
+  box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
+  assert.doesNotMatch(box.prepare().json.briefs[0].text, /^base_dir:/m);
 });
 
 test("invalid installation metadata cannot erase a prepared review or its captured boundary", (t) => {

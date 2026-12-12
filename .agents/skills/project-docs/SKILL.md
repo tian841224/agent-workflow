@@ -9,7 +9,7 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 
 ## 1. 動手前：Lookup 與評估
 
-對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會在那次編輯時附上前 5 筆相關文件與收尾順序，需要時讀這些文件。用 shell 修改、Antigravity，或要看完整結果時，自行執行 Lookup 指令：
+對本次要動的路徑執行 Lookup。Claude／Codex 第一次編輯某目錄的程式檔時，hook 會在那次編輯時附上全部相關文件與收尾順序，需要時讀這些文件。用 shell 修改、Antigravity，或要看完整結果時，自行執行 Lookup 指令：
 
 ```text
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'

@@ -6,13 +6,13 @@
 
 文件同步後做一次，時機與檢查的先後依 [testing](../testing/SKILL.md) 的測試流程。範圍只有本次開發產生的變更（含文件），不含使用者原有的修改或其他人的 commit；reviewer 可以讀任何需要的程式判斷影響，沒改到的呼叫端因本次修改而出錯，仍算本次的 finding。順帶看到的既有問題附帶一提，不算 finding。
 
-reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修改前副本、前 5 筆相關文件、檢查表（[review-checklists.md](review-checklists.md)）、回報格式。派工時不寫實作說明、不轉述需求，也不替 reviewer 預先判斷。
+reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修改前副本、相關文件、檢查表（[review-checklists.md](review-checklists.md)）、回報格式。派工時不寫實作說明、不轉述需求，也不替 reviewer 預先判斷。
 
-UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的原文後另列「UI 驗證紀錄」，寫明操作、預期與實際結果，以及無法驗證的項目。UI 有變更時更新紀錄，保留需求與規格原文。
+UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的內容後另列「UI 驗證紀錄」，寫明操作、預期與實際結果，以及無法驗證的項目。UI 有變更時更新紀錄，保留原本的需求與規格。
 
 ## 每一輪
 
-1. 準備：`agent-workflow review-mark --prepare --spec "<需求與規格>"`。`--spec` 是使用者的原始需求原文與確認過的規格，從對話完整複製，不轉述；內容長時存成檔案、給檔案路徑。同一個基準下第一次 `--prepare` 必須帶，之後沿用，需求或規格有變動時帶新的。輸出的 `briefs` 是要交給 reviewer 的全文。
+1. 準備：`agent-workflow review-mark --prepare --spec "<需求與規格>"`。`--spec` 寫一句需求目標，加上規格文件的路徑與章節（例如「實作 roadmap 3.3，規格見 docs/design/03-party.md §11」），reviewer 自己讀文件；不貼使用者的流程指示，也不重抄已寫在文件裡的決定。規格還沒寫成文件時（小修改、口頭確認），才寫確認過的規格與具體例子，內容長時存成檔案、給檔案路徑。同一個基準下第一次 `--prepare` 必須帶，之後沿用，需求或規格有變動時帶新的。輸出的 `briefs` 是要交給 reviewer 的全文。
 2. 派 reviewer：
    - **Claude Code**：以 `code-reviewer` agent 類型派 subagent，`prompt` 隨便寫（hook 會換成 brief）。reviewer 在背景執行時，可以先結束回合等完成通知，這時不宣告完成。
    - **Codex、Antigravity**：把 brief 原封不動貼給 reviewer（Codex 用 `code-reviewer` 類型，Antigravity 用一般 subagent 並要求只讀）。

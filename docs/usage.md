@@ -60,7 +60,7 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 
 ## 編輯前的 Lookup
 
-Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不擋編輯，在那次編輯的結果旁附上前 5 筆相關文件（命中的文件在前，再補提到該路徑但沒有卡片的文件）與一行收尾順序「review → final-check → 結束」；同一目錄之後的編輯不再附加，根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息。用 shell 修改或使用 Antigravity 時沒有這道提示，agent 自行執行 Lookup 指令。結束時不檢查 Lookup。
+Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不擋編輯，在那次編輯的結果旁附上全部相關文件（命中的文件在前，再補提到該路徑但沒有卡片的文件，後者只列路徑）與一行收尾順序「review → final-check → 結束」；同一目錄之後的編輯不再附加，根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息。用 shell 修改或使用 Antigravity 時沒有這道提示，agent 自行執行 Lookup 指令。結束時不檢查 Lookup。
 
 ## 派原生 subagent
 
