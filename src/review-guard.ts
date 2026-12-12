@@ -14,10 +14,11 @@
 // agent did not start as one of these two agent types is never matched. The text is never parsed as
 // shell: a command may contain only characters that the shell treats literally, so quoting, expansion,
 // redirection and chaining cannot occur, and what is left is split on spaces and checked word by word.
+import { existsSync } from "node:fs";
 import { posix, relative, resolve } from "node:path";
 import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, now, output, readJson, realPathOf, stateRoot } from "./core.js";
 import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
-import { WorktreeState, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, ANY_SESSION, recordEditorSession, recordLookupDirs, relatedDocs, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { WorktreeState, armShellProbe, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, ANY_SESSION, recordEditorSession, recordLookupDirs, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 // SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
@@ -238,7 +239,30 @@ export function runLookupContext(payload: JsonObject, platform = "Claude", root 
   if (note) output({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: note } });
 }
 
+const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+const SHELL_PROBE_WAIT_MS = 5000;
+
+// Runs before every tool call (Codex: shell calls): settles the previous shell command's probe and, for a shell call, arms
+// a new one. Only an existing state is touched, and a failure here never holds the tool call.
+function trackShellEdits(payload: JsonObject, root: string): void {
+  try {
+    const repo = worktreeRoot(realPathOf(hookCwd(payload)));
+    if (!repo || !existsSync(statePath(root, repo))) return;
+    const state = peekWorktreeState(root, repo);
+    const shell = typeof payload.tool_name === "string" && SHELL_TOOLS.has(payload.tool_name);
+    if (!state?.shell_probe && !shell) return;
+    // As for edits, a subagent's id does not say which session delegated the command.
+    const subagent = typeof payload.agent_id === "string" || typeof payload.agent_type === "string";
+    const session = subagent ? ANY_SESSION : hookSessionId(payload);
+    withWorktreeState(root, repo, (locked) => {
+      resolveShellProbe(repo, locked);
+      if (shell && session) armShellProbe(repo, locked, session);
+    }, { waitMs: SHELL_PROBE_WAIT_MS });
+  } catch { /* an unreadable state is reported by the session and stop hooks */ }
+}
+
 export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
+  trackShellEdits(payload, root);
   const reason = reviewGuardReason(payload, platform);
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   const dispatch = platform.toLowerCase() === "claude" ? reviewerDispatch(payload, root) : undefined;

@@ -727,6 +727,22 @@ test("uninstall leaves alone a directory that an old target's parent was relinke
   assert.equal(existsSync(join(state, "managed-runtime.json")), false);
 });
 
+test("uninstall with an unparsable hook file fails before removing the runtime or the install record", () => {
+  const root = fixtureTemp("agent-workflow-broken-hooks-");
+  const home = join(root, "home"); const state = join(root, "state"); const claude = join(root, "claude");
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const run = (action) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--target-agent", "Claude", "--state-root", state, "--claude-target", claude], { encoding: "utf8", env });
+  assert.equal(run("install").status, 0);
+  writeFileSync(join(claude, "settings.json"), "{ not json");
+  const entrypoint = join(claude, "CLAUDE.md");
+  const entrypointBefore = existsSync(entrypoint) ? readFileSync(entrypoint, "utf8") : undefined;
+  assert.notEqual(run("uninstall").status, 0);
+  assert.ok(existsSync(join(state, "runtime")), "the runtime the hooks point at stays");
+  assert.ok(existsSync(join(state, "managed-runtime.json")), "the install record stays so uninstall can be retried");
+  assert.ok(lstatSync(join(claude, "skills", "workflow")).isSymbolicLink(), "managed links stay while hooks cannot be cleaned");
+  if (entrypointBefore !== undefined) assert.equal(readFileSync(entrypoint, "utf8"), entrypointBefore);
+});
+
 test("platform target relocation removes old managed links and keeps other platform records", () => {
   const root = fixtureTemp("agent-workflow-relocate-");
   const state = join(root, "state"); const oldCodex = join(root, "codex-a"); const newCodex = join(root, "codex-b");

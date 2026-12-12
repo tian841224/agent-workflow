@@ -3,7 +3,7 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
-import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -134,6 +134,7 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         if (message) state.notices.push(`上一次結束時：${message}`);
         return { allow: true, notices: [] };
       };
+      resolveShellProbe(worktree, state);
       const evaluation = evaluate(root, worktree, state);
       if (state.unconfirmed_paths) {
         evaluation.missing.unshift({

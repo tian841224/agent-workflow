@@ -920,6 +920,21 @@ export function uninstall(options: InstallOptions): number {
     }
     hookFiles.set(platform, path);
   }
+  // Every hook file is read and parsed before anything is removed, so an unreadable one fails the uninstall with the runtime, links and record intact for a retry. Each file is written once, and only when something of ours was in it.
+  const hookWrites: Array<[string, JsonObject]> = [];
+  for (const [platform, hookFile] of hookFiles) {
+    if (linkedAncestor(hookFile, guardRoots)) throw new Error(`hook path changed during uninstall: ${hookFile}`);
+    if (!existsSync(hookFile)) continue;
+    const current = readJson(hookFile); const cleaned = removeOwnHooks(current, join(state, "runtime")) as JsonObject; const permissions = cleaned.permissions as JsonObject | undefined;
+    if (platform === "Claude" && permissions && Array.isArray(permissions.additionalDirectories)) permissions.additionalDirectories = permissions.additionalDirectories.filter((item) => resolve(String(item)) !== resolve(join(state, "orchestration")));
+    if (platform === "Claude" && permissions) for (const list of ["ask", "allow"]) {
+      const added = new Set(Array.isArray(((managed.claude_permissions || {}) as JsonObject)[list]) ? ((managed.claude_permissions as JsonObject)[list] as string[]).map(String) : []);
+      const rules = permissions[list];
+      if (Array.isArray(rules) && added.size) permissions[list] = rules.filter((item) => !added.has(String(item)));
+    }
+    if (JSON.stringify(cleaned) !== JSON.stringify(current)) hookWrites.push([hookFile, cleaned]);
+  }
+  if (!options.dryRun) for (const [hookFile, cleaned] of hookWrites) writeJson(hookFile, cleaned);
   for (const item of Array.isArray(managed.files) ? managed.files : []) {
     if (!item || typeof item !== "object") continue;
     const record = item as JsonObject;
@@ -942,19 +957,6 @@ export function uninstall(options: InstallOptions): number {
       }
       removed += 1;
     }
-  }
-  // Hooks go before the runtime they point at; each platform's hook file is read and written once, and only when something of ours was in it.
-  for (const [platform, hookFile] of hookFiles) {
-    if (linkedAncestor(hookFile, guardRoots)) throw new Error(`hook path changed during uninstall: ${hookFile}`);
-    if (!existsSync(hookFile)) continue;
-    const current = readJson(hookFile); const cleaned = removeOwnHooks(current, join(state, "runtime")) as JsonObject; const permissions = cleaned.permissions as JsonObject | undefined;
-    if (platform === "Claude" && permissions && Array.isArray(permissions.additionalDirectories)) permissions.additionalDirectories = permissions.additionalDirectories.filter((item) => resolve(String(item)) !== resolve(join(state, "orchestration")));
-    if (platform === "Claude" && permissions) for (const list of ["ask", "allow"]) {
-      const added = new Set(Array.isArray(((managed.claude_permissions || {}) as JsonObject)[list]) ? ((managed.claude_permissions as JsonObject)[list] as string[]).map(String) : []);
-      const rules = permissions[list];
-      if (Array.isArray(rules) && added.size) permissions[list] = rules.filter((item) => !added.has(String(item)));
-    }
-    if (!options.dryRun && JSON.stringify(cleaned) !== JSON.stringify(current)) writeJson(hookFile, cleaned);
   }
   if (!options.dryRun && existsSync(join(state, "runtime"))) rmSync(join(state, "runtime"), { recursive: true, force: true });
   if (!options.dryRun) rmSync(managedPath);

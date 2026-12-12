@@ -68,7 +68,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `review-mark --result pass|fail --summary > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同；security 的 pass 另要求 security 的 brief 存在）> code：資安邊界取 hook 讀到的，否則 --security-boundary；兩者不同時以 hook 為準並附警告；兩者都沒有：拒絕 > 保存本輪內容副本與 file_digests（下一輪 delta 的比對點）> 以 review 指紋記錄結果、summary 與資安邊界`
 
-`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案，若有待核對的程式路徑則列為缺少基準 > 未通過時，有 session id 且不在非空 `editor_sessions` 裡的 session 放行並提示未修改（不消耗暫停、不計入連續擋下；名單為空或損毀、沒有 session id、Antigravity 照舊擋下；subagent 的編輯記為 `*`，分不出是哪個 session 派的，所以全部照舊擋下）> 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | review 進行中：放行並說明，不計入連續擋下 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
+`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案，若有待核對的程式路徑則列為缺少基準 > 未通過時，有 session id 且不在非空 `editor_sessions` 裡的 session 放行並提示未修改（不消耗暫停、不計入連續擋下；名單為空或損毀、沒有 session id、Antigravity 照舊擋下；subagent 的編輯記為 `*`，分不出是哪個 session 派的，所以全部照舊擋下；shell 指令沒有編輯工具可記，`review-guard` 在每次工具呼叫前（Claude 全部工具，Codex 的 shell）先結算上一個 shell 指令的 `shell_probe`：程式相對指令前有變就把當時的 session 記進 `editor_sessions`，再為這次 shell 呼叫記下目前的程式指紋；`stop-check` 也先結算，所以最後一個 shell 指令的修改同樣算數）> 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | review 進行中：放行並說明，不計入連續擋下 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
 
 條件 A（開發完畢）需要同時成立：
 

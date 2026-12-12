@@ -23,7 +23,7 @@ covers:
 
 `review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。reviewer 的唯讀判斷只看 payload，不讀狀態檔、不取鎖、不跑 git；主 agent 其他工具呼叫維持這條快速路徑，只有「主 agent 派 reviewer」這一種呼叫（Claude）與 Codex 編輯程式檔案的提示會讀狀態：`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不對 reviewer 做限制。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob` 與交回報告用的 `SubagentHandback`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
 
-編輯時的 Lookup 提示不擋編輯，並把編輯過程式檔的 session id 記進狀態檔 `editor_sessions`（基準重建時清空），Stop 據此只擋修改過的 session：主 agent 的編輯工具（Claude `Edit`／`Write`／`MultiEdit`／`NotebookEdit`、Codex `apply_patch`）經 `worktreeRoot` 與工作樹狀態檔中的 `lookup_dirs` 檢查該程式目錄是否已查過；沒有時，hook 記錄這些目錄，並輸出 `additionalContext`：全部相關文件（`covers` 命中的在前，再補提到該路徑但沒有卡片的）與一行「收尾順序：review → final-check → 結束。」。Claude 由 `lookup-context` 以 `PostToolUse` 的 `hookSpecificOutput.additionalContext` 附在那次編輯的結果旁；Codex 由 `review-guard` 以 `PreToolUse` 的 `additionalContext` 在套用 patch 前附上，兩者都不輸出 `permissionDecision`。根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息，但仍記錄已查過；任何錯誤都不輸出（不影響編輯）。編輯目標與 cwd 都先轉成實際路徑再比對（目標不存在時取最近存在的上層目錄），`project-doc --action Lookup` 記錄目錄時也從實際路徑解析，避免 macOS 的 `/var` 與 `/private/var` 這類 symlink 路徑造成比對失敗。用 shell 修改或 Antigravity 沒有這道提示，要自行執行 Lookup 指令。
+編輯時的 Lookup 提示不擋編輯，並把編輯過程式檔的 session id 記進狀態檔 `editor_sessions`（基準重建時清空），Stop 據此只擋修改過的 session（shell 指令改程式的 session 另由 `review-guard` 的 `shell_probe` 記入：Claude 的 `Bash`／`PowerShell` 與 Codex 的 shell 呼叫前記下程式指紋，下一次 hook 或 Stop 發現程式有變就把該 session 記為編輯者；每次 shell 呼叫多算一次指紋）：主 agent 的編輯工具（Claude `Edit`／`Write`／`MultiEdit`／`NotebookEdit`、Codex `apply_patch`）經 `worktreeRoot` 與工作樹狀態檔中的 `lookup_dirs` 檢查該程式目錄是否已查過；沒有時，hook 記錄這些目錄，並輸出 `additionalContext`：全部相關文件（`covers` 命中的在前，再補提到該路徑但沒有卡片的）與一行「收尾順序：review → final-check → 結束。」。Claude 由 `lookup-context` 以 `PostToolUse` 的 `hookSpecificOutput.additionalContext` 附在那次編輯的結果旁；Codex 由 `review-guard` 以 `PreToolUse` 的 `additionalContext` 在套用 patch 前附上，兩者都不輸出 `permissionDecision`。根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息，但仍記錄已查過；任何錯誤都不輸出（不影響編輯）。編輯目標與 cwd 都先轉成實際路徑再比對（目標不存在時取最近存在的上層目錄），`project-doc --action Lookup` 記錄目錄時也從實際路徑解析，避免 macOS 的 `/var` 與 `/private/var` 這類 symlink 路徑造成比對失敗。用 shell 修改或 Antigravity 沒有這道提示，要自行執行 Lookup 指令。
 
 Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，不註冊 Git guard hook。Claude 另由安裝器把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，由平台跳出確認。
 
@@ -47,7 +47,7 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 `install / repair > ensureClaudeRules > settings.json permissions.ask／allow`：`ask` 補上 `adapters/claude/settings.permissions.json` 的規則；`allow` 補上一條只涵蓋副本目錄的 `Read(<state root>/worktrees/*/blobs/**)`（state root 在家目錄下寫成 `~/…`，否則寫成 `//` 開頭的絕對路徑），讓 Claude reviewer 在一般權限模式下讀得到 `review-mark --prepare` 的內容副本，同一 state root 下規則字串改變（例如家目錄變動）時移除舊規則。已存在的規則不重複，新增的記在 `managed-runtime.json` 的 `claude_permissions.ask`／`allow`，uninstall 只移除記錄的規則。
 
-`uninstall > removeOwnHooks > 寫入平台設定`（每個記錄的平台，在刪除 runtime 之前）：只移除 agent-workflow 寫入的 hook 與記錄的 `permissions.ask`／`allow` 規則，使用者的 hook 與設定保留；沒有變化時不寫檔。
+`uninstall > removeOwnHooks > 寫入平台設定`（每個記錄的平台；先全部解析成功，才寫入並移除受管檔案與 runtime）：只移除 agent-workflow 寫入的 hook 與記錄的 `permissions.ask`／`allow` 規則，使用者的 hook 與設定保留；沒有變化時不寫檔。
 
 ## Shared state
 

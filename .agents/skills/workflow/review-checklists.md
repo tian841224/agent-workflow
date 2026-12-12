@@ -13,7 +13,7 @@
 | 文件 | 被改的行為，用關鍵字搜尋 `docs/` 有沒有其他敘述需要同步（brief 的相關文件是起點）；新功能是否缺 flow 文件、新的取捨是否缺 decision 文件、新增或修改的對外 API 是否缺 `docs/api/` 文件 |
 | 資安邊界 | 改動碰到下列其中一項才判斷「是」：(1) 認證或授權判斷：登入、token／session 驗證、角色或權限檢查、存取範圍、工具或指令的放行清單；(2) 密鑰、憑證或個資的產生、儲存、寫進 log、傳輸或回傳，以及把 stack trace、SQL 等內部細節回傳給呼叫端；(3) 金流：金額計算、扣款、入帳、退款；(4) 外部可控的輸入（HTTP 參數、檔案內容、CLI 參數、webhook、hook payload）在沒有既有驗證或參數化保護下，流向 SQL、shell 指令、檔案路徑、反序列化、模板或重導向（只以雜湊值或已驗證的值進入時不算）；(5) 移除或放寬上述任何一項既有的驗證或限制。寫不出具體觸及點就寫「否」；「是」會讓結束前多一次 security review |
 | 條件觸發 | 改名或移除識別字時，依 [refactor-sweep](../refactor-sweep/SKILL.md) 檢查殘留引用；註解有明顯事實錯誤或契約失準時，依 [clean-comments](../clean-comments/SKILL.md) 核對 |
-| UI | 專案有 e2e 時，規格中 UI 的具體例子有對應的 e2e 測試；沒有 e2e 時，UI 行為列為驗證缺口（主 agent 的瀏覽器驗證不在 brief 中，不必核對） |
+| UI | 專案有 e2e 時，規格中 UI 的具體例子有對應的 e2e 測試；沒有 e2e 時，UI 行為列為驗證缺口；`--spec` 內主 agent 的「UI 驗證紀錄」，核對涵蓋的範圍、實際結果與列出的缺口，reviewer 不自己操作瀏覽器 |
 
 ## security-reviewer 檢查表
 

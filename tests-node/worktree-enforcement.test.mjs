@@ -217,6 +217,45 @@ test("a Codex apply_patch records its session as an editor, and a reviewer subag
   assert.equal(blocked(box.stop({ session_id: "codex-editor" }, "Codex")), true);
 });
 
+// A shell command has no edit tool to record; a session whose shell command changed code is listed when the next hook runs.
+const shell = (box, sessionId, tool = "Bash", command = "node format.js") => box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command }, session_id: sessionId });
+
+test("a session whose shell command changed code is blocked at Stop; one whose shell command changed nothing is not", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "editor");
+  shell(box, "scripted", "PowerShell");
+  box.write("src/generated.js", "export const generated = true;\n");
+  shell(box, "inspector");
+  assert.equal(blocked(box.stop({ session_id: "scripted" })), true, "its command changed code after the probe");
+  assert.deepEqual(editors(box).sort(), ["editor", "scripted"]);
+  assert.equal(blocked(box.stop({ session_id: "inspector" })), false, "the inspector's command ran after the change and changed nothing");
+  assert.equal(blocked(box.stop({ session_id: "reader" })), false);
+});
+
+test("a shell change is attributed when another session's shell command starts, before any Stop", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "editor");
+  shell(box, "first");
+  box.write("src/app.js", "export const value = 3;\n");
+  shell(box, "second");
+  assert.deepEqual(editors(box).sort(), ["editor", "first"]);
+});
+
+test("a shell command that only changes documents does not make its session an editor", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "editor");
+  shell(box, "docs-only");
+  box.write("notes.md", "docs\n");
+  assert.equal(blocked(box.stop({ session_id: "docs-only" })), false);
+  assert.deepEqual(editors(box), ["editor"]);
+});
+
 test("an edit by a subagent keeps every session blocked, since its parent cannot be told from its session id", (t) => {
   const box = sandbox(t);
   box.start();

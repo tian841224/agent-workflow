@@ -75,7 +75,7 @@ managed-runtime.json 的 selected_skills 記錄 repo 選取結果，不代表每
 - Repair 僅移除不再適用且仍指向預期 canonical 的 managed 連結；不透過 Junction 刪除檔案。舊普通副本只清除雜湊未變的 managed 檔案，保留使用者修改及未納管檔案。
 - 來源已刪除檔案的清理只套用在本次有重新寫入的 canonical 技能（選取的技能與選取平台上已存在的 catalog 技能）；本次未重新寫入的技能（退役技能，以及未選取且不在選取平台上的技能）其 canonical 實體與紀錄維持原狀，供回復與其他平台的退役判斷使用。
 - 若 hook 檔或其上層路徑改成連結，Uninstall 會在清理前停止並回報路徑，保留安裝紀錄與 runtime 供還原路徑後重試。Uninstall 成功時移除 `managed-runtime.json`，避免單平台重裝沿用已移除的目標。保留 canonical 技能實體與 migrations 備份，僅移除仍屬預期目標的 managed 平台連結。錯誤目標、使用者替換的目錄或未知連結保留。
-- Uninstall 在刪除 runtime 之前，對 `managed-runtime.json` 記錄的每個平台移除 agent-workflow 寫入的 hook（Claude `settings.json`、Codex `hooks.json`、Antigravity `config/hooks.json`），使用者自己的 hook 與設定原樣保留；Claude 的 orchestration `additionalDirectories` 項目在同一次讀寫中移除。內容沒有變化就不寫檔，dry-run 不寫檔。
+- Uninstall 先讀取並解析所有記錄平台的 hook 設定檔，任一檔無法解析時整體失敗，受管檔案、連結、runtime 與安裝紀錄都保留，修好設定檔後可重試；全部解析成功才寫入 hook 清理結果並移除受管檔案與 runtime。對 `managed-runtime.json` 記錄的每個平台移除 agent-workflow 寫入的 hook（Claude `settings.json`、Codex `hooks.json`、Antigravity `config/hooks.json`），使用者自己的 hook 與設定原樣保留；Claude 的 orchestration `additionalDirectories` 項目在同一次讀寫中移除。內容沒有變化就不寫檔，dry-run 不寫檔。
 - Claude 與 Antigravity 的共用規則來自引入，Codex 的來自入口檔的指標，`~/.agents/AGENTS.md` 不存在時三者都讀不到共用規則。舊安裝缺少入口紀錄時 Verify 提示 Repair。
 - 舊版安裝在 managed state 留有 `platform-rule` 紀錄（`agent-workflow/delegation.md`）。選取該平台的 Install／Repair 改寫入口並移除雜湊未變的規則檔，使用者改過的檔案保留；未選取的平台維持原狀。Uninstall 保留該檔，因為舊入口仍引用它。
 - `tests-node/claude-delegation.test.mjs` 與 `tests-node/antigravity-delegation.test.mjs` 檢查平台入口的引入內容；`tests-node/platform-isolation.test.mjs` 檢查平台 adapter 檔案不進入共用 runtime。所有平台 adapter 的檔案（含設定與 hook template）亦不複製至 shared runtime，只有 `adapters/` 最上層的 manifest 在 runtime；hooks 從安裝來源產生於各自的平台根目錄。

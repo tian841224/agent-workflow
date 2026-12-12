@@ -36,6 +36,9 @@ export type WorktreeState = {
   unconfirmed_paths?: string[];
   // Sessions that edited code since the baseline; Stop lets through a session that is not in it (see isForeignSession).
   editor_sessions?: string[];
+  // The last shell command seen before it ran: the session that ran it and the code fingerprint at that moment. The next
+  // hook compares it with the worktree; a change makes that session an editor (see resolveShellProbe).
+  shell_probe?: { session: string; fingerprint: string };
   final_check?: FinalCheckRecord;
   reviews: ReviewRecord[];
   pause: { reason: string; at: string } | null;
@@ -363,6 +366,25 @@ export function recordEditorSession(root: string, repo: string, sessionId: strin
   });
 }
 
+// A shell command leaves no edit tool call to record, so the session that ran it is listed when the code differs after it.
+// Called inside the state lock by every hook that sees the next tool call and by Stop; with no probe pending it costs nothing.
+export function resolveShellProbe(repo: string, state: WorktreeState): void {
+  const probe = state.shell_probe;
+  if (!probe) return;
+  state.shell_probe = undefined;
+  if (codeFingerprint(repo, state) === probe.fingerprint) return;
+  const listed = Array.isArray(state.editor_sessions) ? state.editor_sessions.filter((item): item is string => typeof item === "string") : [];
+  if (!listed.includes(probe.session)) state.editor_sessions = [...listed, probe.session];
+}
+
+export function armShellProbe(repo: string, state: WorktreeState, session: string): void {
+  state.shell_probe = { session, fingerprint: codeFingerprint(repo, state) };
+}
+
+function codeFingerprint(repo: string, state: WorktreeState): string {
+  return fingerprint(diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)).filter((change) => change.class === "code"));
+}
+
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
 function evaluateChanges(root: string, state: WorktreeState, changes: Change[]): Evaluation {
@@ -454,6 +476,7 @@ export function rebaseline(root: string, repo: string, state: WorktreeState, ori
   state.baseline = { ...taken, created_at: now(), origin };
   state.lookup_dirs = [];
   state.editor_sessions = undefined;
+  state.shell_probe = undefined;
   state.review_spec = undefined;
   state.final_check = undefined;
   state.reviews = [];
