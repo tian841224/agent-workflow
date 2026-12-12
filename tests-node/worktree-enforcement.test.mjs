@@ -98,7 +98,7 @@ function sandbox(t) {
     lookup: (dir = "src/") => cli(["project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", dir]),
     // A review is recorded against the scope --prepare handed out, so the helper prepares first. The judgement that the change
     // touches no security boundary comes from the flag, which is the path of a platform without the Claude hook.
-    review: (summary = "reviewed", result = "pass", boundary = "no") => { cli(["review-mark", "--prepare", "--spec", specFile]); return cli(["review-mark", "--result", result, "--summary", summary, ...(result === "pass" ? ["--security-boundary", boundary] : [])]); },
+    review: (summary = "reviewed", result = "pass", boundary = "no") => { cli(["review-mark", "--prepare", "--spec", specFile]); return cli(["review-mark", "--result", result, "--summary", summary, "--security-boundary", boundary]); },
     // The security review follows a code review that judged the change to touch the security boundary.
     securityReview: (summary = "security ok", result = "pass") => { cli(["review-mark", "--prepare", "--role", "security", "--spec", specFile]); return cli(["review-mark", "--result", result, "--role", "security", "--summary", summary]); },
     stateFile: () => join(state, "worktrees", readdirSync(join(state, "worktrees")).find((name) => name.endsWith(".json")))
@@ -107,6 +107,48 @@ function sandbox(t) {
 }
 
 const blocked = (result) => result.decision === "block";
+
+test("missing SessionStart blocks dirty code until a new session, with one-stop pause and no ownership guess", (t) => {
+  const box = sandbox(t);
+  box.write("src/unknown.js", "unknown\n");
+  box.write("notes.md", "docs\n");
+  const first = box.stop({}, "Codex");
+  assert.equal(first.decision, "block");
+  assert.match(first.reason, /基準遺失.*src\/unknown\.js/);
+  assert.doesNotMatch(first.reason, /notes\.md|review-mark|final-check/);
+  assert.match(first.reason, /pause/);
+  box.start({ source: "compact" });
+  assert.equal(box.stop({ terminationReason: "NO_TOOL_CALL" }, "Antigravity").decision, "continue");
+  assert.equal(box.cli(["pause", "--reason", "確認異動範圍"]).status, 0);
+  assert.match(box.stop().systemMessage, /確認異動範圍/);
+  assert.equal(blocked(box.stop()), true);
+  assert.match(box.start().hookSpecificOutput.additionalContext, /基準遺失.*src\/unknown\.js/);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("missing SessionStart is remembered when a CLI command created the state, and later edits stay in scope", (t) => {
+  const box = sandbox(t);
+  box.write("src/unknown.js", "unknown\n");
+  box.prepare();
+  assert.equal(blocked(box.stop()), true);
+  box.write("src/later.js", "new\n");
+  assert.match(box.start().hookSpecificOutput.additionalContext, /基準遺失/);
+  assert.deepEqual(box.filesOf(box.prepare()).map((item) => item.path), ["src/later.js"]);
+  const released = box.stop();
+  assert.equal(blocked(released), false, "a prepared review for the remaining scope counts as in progress");
+  assert.match(released.systemMessage, /review 進行中/);
+});
+
+test("missing SessionStart allows docs alone and respects the consecutive block limit for unconfirmed code", (t) => {
+  const box = sandbox(t);
+  box.write("notes.md", "docs\n");
+  assert.equal(blocked(box.stop()), false);
+  const dirty = sandbox(t);
+  dirty.write("src/app.js", "new\n");
+  for (let index = 0; index < 8; index++) assert.equal(blocked(dirty.stop()), true);
+  assert.match(dirty.stop().systemMessage, /基準遺失/);
+  assert.equal(blocked(dirty.stop()), true);
+});
 
 test("an untracked code file is a change; ignored files, images, VCS config and plain docs are not", (t) => {
   const box = sandbox(t);
@@ -1385,7 +1427,7 @@ test("a prepared review no longer counts as in progress once the code or a docum
   for (const after of [
     (box) => box.write("src/app.js", "export const value = 3;\n"),
     (box) => box.write("docs/modules/app.md", `${MODULE_DOC}\nmore\n`),
-    (box) => assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 要修"]).status, 0)
+    (box) => assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 要修", "--security-boundary", "no"]).status, 0)
   ]) {
     const box = sandbox(t);
     box.start();
@@ -1552,7 +1594,7 @@ test("review scope covers only the agent's edits to a file the user had already 
   assert.equal(readFileSync(app.base, "utf8"), "export const value = 1;\nexport const user = true;\n", "the base is the user's version, not HEAD");
   assert.equal(files.find((file) => file.path === "src/agent.js").base, "absent");
   assert.match(json.briefs[0].text, /^risk_checklist: .*risk-checklist\.md$/m);
-  assert.ok(json.briefs[0].text.split("\n").some((line) => line.startsWith("risk_checklist: ") && line.endsWith(join(".agents", "skills", "workflow", "risk-checklist.md"))));
+  assert.ok(json.briefs[0].text.split("\n").some((line) => line.startsWith("risk_checklist: ") && line.endsWith(".agents/skills/workflow/risk-checklist.md")));
   assert.match(json.briefs[0].text, /^- docs\/modules\/app\.md：App$/m);
 });
 
@@ -1656,6 +1698,21 @@ test("concurrent recorders do not lose each other's records", async (t) => {
   assert.deepEqual(reasons, Array.from({ length: 8 }, (_, index) => `reason ${index}`).sort());
 });
 
+test("malformed unconfirmed paths do not let dirty code pass Stop", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  for (const invalid of ["not an array", [null]]) {
+    const state = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+    writeFileSync(box.stateFile(), JSON.stringify({ ...state, unconfirmed_paths: invalid }));
+    const result = box.stop();
+    assert.equal(blocked(result), true);
+    assert.match(result.reason, /基準遺失/);
+    assert.match(result.reason, /unconfirmed_paths/);
+    assert.equal(blocked(box.stop()), true);
+  }
+});
+
 test("an unreadable state file is replaced by a fresh baseline instead of disabling the check", (t) => {
   const box = sandbox(t);
   box.start();
@@ -1670,8 +1727,9 @@ test("an unreadable state file is replaced by a fresh baseline instead of disabl
   assert.equal(blocked(box.stop()), true);
   writeFileSync(join(directory, file), JSON.stringify({ version: 99 }));
   const foreign = box.stop();
-  assert.equal(blocked(foreign), false, "a foreign-version state starts a new baseline");
-  assert.match(foreign.systemMessage, /狀態檔/);
+  assert.equal(blocked(foreign), true, "a foreign-version state cannot establish a trusted baseline for dirty code at Stop");
+  assert.match(foreign.reason, /狀態檔/);
+  assert.match(foreign.reason, /基準遺失/);
 });
 
 test("stop-check lets the agent go after 8 consecutive blocks over the same missing items, and every stop is checked", (t) => {

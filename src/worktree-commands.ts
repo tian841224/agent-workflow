@@ -5,9 +5,9 @@ import { resolve } from "node:path";
 import { flag, now, option, output, readText, runShell, stateRoot, type OptionValue } from "./core.js";
 import { BriefContext, RoleRun, ScopeFile, buildRoleRun, readChecklist } from "./review-brief.js";
 import { ciOnlyFiles } from "./test-plan.js";
-import { USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
+import { USAGE_FAIL, USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, riskChecklistPath, withWorktreeState, worktreeRoot
+  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, workflowDirectory, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -126,6 +126,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     spec = specText(cwd, option(values, "spec"));
     if (!spec.trim()) return refuseUsage(`review-mark --prepare: --spec 是空的；${SPEC_HELP}`, USAGE_PREPARE);
   }
+  const directory = workflowDirectory(root, repo);
   const first = withWorktreeState(root, repo, (state) => {
     if (spec === undefined && !state.review_spec) return `review-mark --prepare 缺少 --spec：這個基準下還沒有需求與規格。${SPEC_HELP}\n用法範例：${USAGE_PREPARE}`;
     const evaluation = evaluate(root, repo, state);
@@ -175,9 +176,9 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     };
   });
   if (typeof first === "string") return refuse(first);
-  const checklist = readChecklist(role);
+  const checklist = readChecklist(role, directory);
   const brief: BriefContext = {
-    role, fp12: first.fingerprint.slice(0, 12), spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: riskChecklistPath(),
+    role, fp12: first.fingerprint.slice(0, 12), spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: displayText(portable(resolve(directory, "risk-checklist.md"))),
     files: first.files, docs: relatedDocs(repo, first.lookup_paths), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
     ...(first.lastFail === undefined ? {} : { previous: first.lastFail })
   };
@@ -243,13 +244,13 @@ export function reviewMark(values: Options): number {
         const read = run?.security_boundary?.answer;
         boundary = read ?? flagged;
         if (read && flagged && read !== flagged) warnings.push(`--security-boundary ${flagged} 與 hook 從 code-reviewer 回報讀到的「資安邊界：${read === "yes" ? "是" : "否"}」不同，以 hook 讀到的為準`);
-        if (result === "pass" && !boundary) return { refused: `review-mark --result pass: 還沒有 code reviewer 的資安邊界判斷。Claude 的 hook 會從 code-reviewer 回報的最後一行「資安邊界：是／否＋依據」讀取；hook 沒讀到，或在 Codex、Antigravity 上，照 reviewer 回報的判斷加 --security-boundary yes|no（要照實填，系統無法驗證）\n用法範例：${USAGE_RESULT}` };
+        if (!boundary) return { refused: `review-mark --result ${result}: 還沒有 code reviewer 的資安邊界判斷。Claude 的 hook 會從 code-reviewer 回報的最後一行「資安邊界：是／否＋依據」讀取；hook 沒讀到，或在 Codex、Antigravity 上，照 reviewer 回報的判斷加 --security-boundary yes|no（要照實填，系統無法驗證）\n用法範例：${result === "fail" ? USAGE_FAIL : USAGE_RESULT}` };
       }
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
       state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
     } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, check_fingerprint: evaluation.checkFingerprint, at: now() });
-    const next = boundary === "yes" && result === "pass" ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;
+    const next = role === "code" && result === "pass" && (boundary === "yes" || evaluation.securityReviewRequired) ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;
     return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, ...(boundary ? { security_boundary: boundary } : {}), ...(next ? { next } : {}) };
   });
   if ("refused" in recorded) return refuse(recorded.refused);

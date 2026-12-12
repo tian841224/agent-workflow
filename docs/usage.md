@@ -17,8 +17,8 @@
  +-- 文件同步 ---- 更新涵蓋改動路徑的 docs/
  |
  +-- review ------ review-mark --prepare --spec <需求與規格> -> 系統產生 brief -> 獨立 reviewer 回報 findings
- |                 有要修的 finding：--result fail，修正（只跑改到的部分）-> 下一輪只審 delta
- |                 沒有：review-mark --result pass --summary "<結論>" [--security-boundary yes|no]
+ |                 有要修的 finding：--result fail --summary "<待修問題>" --security-boundary yes|no，修正（只跑改到的部分）-> 下一輪只審 delta
+ |                 沒有：review-mark --result pass --summary "<結論>" --security-boundary yes|no（兩種結果在 Claude hook 已讀到判斷時皆可省略）
  |                 code reviewer 判斷涉及資安邊界：結束前再一次 security review
  |
  +-- 最後的檢查 -- review 全部通過後 agent-workflow final-check，只跑一次
@@ -46,6 +46,8 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 缺少的 review 都已經 `review-mark --prepare`、還沒記錄結果時，hook 判為 review 進行中而放行，讓 agent 結束回合等 reviewer 回報；這不算完成。
 
 其他都不符合的情況，hook 擋下 agent 並列出缺少的項目與補救指令，agent 會接著補完。同一組缺少項目連續擋下 8 次後放行一次，結束回報會說明還缺什麼。
+
+若首次建立基準時已錯過 SessionStart 且工作樹已有程式變更，Stop 會要求核對範圍並提示如何暫停及重新開始 session。
 
 基準在 session 開始時建立；前一個 session 留下未完成的變更時沿用舊基準，所以中斷或暫停的工作不會被當成新的起點。使用者 commit、切換分支或 pull 後，以新的 HEAD 重建基準，不要求替這些 commit 補檢查；工作樹裡還沒 review 的修改繼續追蹤，已被 commit 的才不再追蹤，下一次結束時提示一次。
 

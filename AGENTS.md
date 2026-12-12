@@ -4,6 +4,8 @@
 
 ## 開發
 
+維護本 repo 時，同名 skill 優先讀取本專案 `.agents/skills/` 內的版本。<!-- repo-only -->
+
 修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下 review 紀錄與通過的 `agent-workflow final-check`，或執行暫停。純文件與唯讀分析直接處理。
 
 **小修改**同時符合：只改既有檔案的局部邏輯，不新增檔案、模組、依賴或對外介面；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義。例：修正文案、調整常數、修一個條件判斷、補 log。反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查。小修改省去事前成本（正式規格、設計檢查、動手前的文件評估），review 照常；只有純非邏輯變更可以略過 review。
@@ -32,7 +34,7 @@
 
 - 唯讀派工：讀取量大到會擠滿主對話，而主對話只需要結論與位置。
 - 平行實作：兩件以上互不相依、各自要讀寫多個檔案的工作，同一次派出，寫入範圍不重疊。
-- 複審：需要不受主對話推論影響的獨立判斷，用 `code-reviewer`、`security-reviewer` 兩種唯讀 agent 類型派 subagent。
+- 複審：需要不受主對話推論影響的獨立判斷，用 `code-reviewer`、`security-reviewer` 兩種唯讀 agent 類型派 subagent。平台未提供這些類型時依 [review](.agents/skills/workflow/review.md) 處理。
 
 派工前依 [delegation](.agents/skills/delegation/SKILL.md) 選模型、寫 brief，回報核對後才採用。<!-- skill:delegation -->
 

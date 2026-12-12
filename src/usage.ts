@@ -2,6 +2,7 @@
 // matching line, so the caller sees the right way to call it without reading the docs again.
 export const USAGE_PREPARE = "agent-workflow review-mark --prepare --spec \"<使用者的需求原文與確認過的規格，或檔案路徑>\"";
 export const USAGE_RESULT = "agent-workflow review-mark --result pass --summary \"<結論>\" --security-boundary yes|no";
+export const USAGE_FAIL = "agent-workflow review-mark --result fail --summary \"<要修的 findings>\" --security-boundary yes|no";
 export const USAGE_SKIP = "agent-workflow review-mark --skip-reason \"<純非邏輯變更的理由>\"";
 export const USAGE_FINAL = "agent-workflow final-check --command \"<指令>\"（多個指令就重複 --command，依序執行）";
 

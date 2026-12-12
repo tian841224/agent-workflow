@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { accessSync, chmodSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
@@ -175,34 +175,71 @@ function linkSkill(target: string, destination: string, backup: string, records:
   records.push({ path: destination, target: resolve(target), sha256: sha256(resolve(target)), kind: "platform-skill-link" });
 }
 function npmBinDirectory(options: InstallOptions): string | undefined {
-  if (process.env.AGENT_WORKFLOW_CLI_DIR) return process.env.AGENT_WORKFLOW_CLI_DIR;
-  if (stateRoot(options.root) !== stateRoot()) return undefined;
+  const override = process.env.AGENT_WORKFLOW_CLI_DIR;
+  // An isolated --state-root only installs a CLI into an explicitly provisioned directory.
+  if (stateRoot(options.root) !== stateRoot() && (!override || !existsSync(override))) return undefined;
+  if (override) return resolve(override);
   const result = spawnSync("npm prefix -g", { encoding: "utf8", shell: true });
   const prefix = result.status === 0 ? String(result.stdout || "").trim() : "";
-  if (!prefix) return undefined;
+  if (!isAbsolute(prefix)) throw new Error("CLI installation failed: npm prefix -g did not return an absolute directory");
   return process.platform === "win32" ? prefix : join(prefix, "bin");
 }
 function installCliShims(runtimeBundle: string, options: InstallOptions, records: FileRecord[]): string | undefined {
   const binDirectory = npmBinDirectory(options);
-  if (!binDirectory || !existsSync(binDirectory)) return undefined;
-  const staged: FileRecord[] = [];
+  if (!binDirectory) return undefined;
   try {
     const cli = join(binDirectory, "agent-workflow");
-    copyFile(runtimeBundle, cli, staged, "cli-shim", options.dryRun);
+    copyFile(runtimeBundle, cli, records, "cli-shim", options.dryRun);
     // writeAtomic leaves the file 0644; without the execute bit a POSIX shell cannot run the command by name.
     // The recorded sha256 is of the content, so the mode change does not affect it.
     if (process.platform !== "win32" && !options.dryRun) chmodSync(cli, 0o755);
     if (process.platform === "win32") {
       const shim = `@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n"${process.execPath}" "%~dp0agent-workflow" %*\r\nexit /b %ERRORLEVEL%\r\n`;
       if (!options.dryRun) writeAtomic(join(binDirectory, "agent-workflow.cmd"), Buffer.from(shim));
-      staged.push({ path: join(binDirectory, "agent-workflow.cmd"), sha256: sha256(Buffer.from(shim)), kind: "cli-shim" });
+      records.push({ path: join(binDirectory, "agent-workflow.cmd"), sha256: sha256(Buffer.from(shim)), kind: "cli-shim" });
     }
     return binDirectory;
-  } catch {
-    return undefined;
-  } finally {
-    records.push(...staged);
+  } catch (error) {
+    throw new Error(`CLI installation failed in ${binDirectory}: ${(error as Error).message}`);
   }
+}
+
+function executableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch { return false; }
+}
+
+// Resolve the first executable without running a potentially unrelated command from PATH.
+function executableOnPath(name: string): string | undefined {
+  const extensions = process.platform === "win32" ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
+  for (const directory of (process.env.PATH || "").split(delimiter)) {
+    for (const extension of extensions) {
+      const candidate = join(directory.replace(/^"|"$/g, ""), name + extension);
+      if (executableFile(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function cliErrors(managed: JsonObject, state: string): string[] {
+  const shims = (Array.isArray(managed.files) ? managed.files : [])
+    .filter((item): item is FileRecord => !!item && typeof item === "object" && !Array.isArray(item) && item.kind === "cli-shim" && typeof item.path === "string");
+  if (!shims.length && state !== stateRoot()) return [];
+  const cli = shims.find((record) => basename(record.path) === "agent-workflow");
+  if (!cli) return ["managed CLI record is missing"];
+  const windows = process.platform === "win32";
+  const command = windows ? cli.path + ".cmd" : cli.path;
+  if (windows && !shims.some((record) => pathKey(record.path) === pathKey(command))) return ["managed CLI launcher record is missing"];
+  const nodeAvailable = windows ? typeof managed.node === "string" && executableFile(managed.node) : executableOnPath("node");
+  if (!nodeAvailable) return ["managed CLI Node executable is missing or inaccessible"];
+  if (!executableFile(command)) return [`managed CLI is not executable: ${command}`];
+  if (!process.env.AGENT_WORKFLOW_CLI_DIR) {
+    const found = executableOnPath("agent-workflow");
+    if (!found || rootIdentity(found) !== rootIdentity(command)) return [`PATH does not resolve to the managed CLI: ${command}`];
+  }
+  return [];
 }
 function pruneRuntime(runtime: string, records: FileRecord[], dryRun: boolean): void {
   if (dryRun) return;
@@ -553,29 +590,36 @@ const MANAGED_ENTRY_BLOCK = /<!-- agent-workflow v[45678] managed:start -->[\s\S
 function managedEntryBlock(value: string): string | undefined {
   return value.match(MANAGED_ENTRY_BLOCK)?.[0];
 }
+function withoutManagedRules(value: string, firstOnly = false): string {
+  // The installer surrounds its block with two leading LF characters and one trailing LF.
+  const blocks = new RegExp(String.raw`(?:\n\n)?${MANAGED_ENTRY_BLOCK.source}\r?\n?`, firstOnly ? "" : "g");
+  return value.replace(blocks, (match, offset: number) => {
+    const end = offset + match.length;
+    return offset && end < value.length && !/[\r\n]/.test(value[offset - 1] + value[end]) ? "\n" : "";
+  });
+}
 function removeManagedEntryBlock(path: string, digest: string, dryRun: boolean, roots: string[]): boolean {
   if (linkedAncestor(path, roots) || !existsSync(path)) return false;
   const raw = readFileSync(path, "utf8"); const block = managedEntryBlock(raw);
   if (!block || sha256(block) !== digest) return false;
-  if (!dryRun) writeAtomic(path, raw.replace(block, "").trim());
+  if (!dryRun) writeAtomic(path, withoutManagedRules(raw, true));
   return true;
 }
 // `imports` maps a destination to the lines that replace the copied body in its managed block: an
 // import line for a platform that can include the canonical file, or a pointer line telling the agent
 // to read it for a platform that cannot. Only a destination without an entry carries the body itself.
-function managedEntrypoint(source: string, canonical: string, destinations: { path: string; tracked: boolean }[], records: FileRecord[], dryRun: boolean, presentSkills: string[], imports: Map<string, string> = new Map()): void {
+function managedEntrypoint(source: string, canonical: string, records: FileRecord[], dryRun: boolean, presentSkills: string[], imports: Map<string, string>): void {
   const begin = "<!-- agent-workflow v8 managed:start -->", end = "<!-- agent-workflow v8 managed:end -->";
-  const strip = (value: string) => value.replace(new RegExp(`\\r?\\n?${MANAGED_ENTRY_BLOCK.source}\\r?\\n?`, "g"), "").trim();
   const body = installedEntryBody(readFileSync(source, "utf8").trim(), presentSkills);
-  for (const { path, tracked } of [{ path: canonical, tracked: false }, ...destinations]) {
+  for (const path of [canonical, ...imports.keys()]) {
     const managed = imports.get(path) ?? body;
     const block = `${begin}\n${managed}\n${end}`;
     // Each file preserves its own unmanaged content, so platform-specific rules stay at their source.
     if (!dryRun) {
-      const own = existsSync(path) ? strip(readFileSync(path, "utf8")) : "";
+      const own = existsSync(path) ? withoutManagedRules(readFileSync(path, "utf8")) : "";
       writeAtomic(path, `${own ? `${own}\n\n` : ""}${block}\n`);
     }
-    if (tracked) records.push({ path, sha256: sha256(block), kind: "platform-entrypoint" });
+    records.push({ path, sha256: sha256(block), kind: "platform-entrypoint" });
   }
 }
 export async function install(options: InstallOptions): Promise<number> {
@@ -687,7 +731,6 @@ export async function install(options: InstallOptions): Promise<number> {
     copyTree(sourceSkill, shared, records, "canonical-skill", options.dryRun);
   }
   for (const exposure of exposures) linkSkill(join(sharedSkills, exposure.name), exposure.destination, join(skillBackup, exposure.platform, exposure.name), records, options.dryRun, guardRoots);
-  const destinations = selected.map((platform) => ({ path: join(targetRoots[platform], platforms[platform].entrypoint), tracked: platform === "Codex" }));
   const entrySource = existsSync(join(source, "AGENTS.md")) ? join(source, "AGENTS.md") : join(runtime, "AGENTS.md");
   const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
   const previousRoots = { ...targetRoots, ...Object.fromEntries(Object.entries(previousTargets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)])) };
@@ -709,7 +752,7 @@ export async function install(options: InstallOptions): Promise<number> {
       : `@[AGENTS.md](${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")})`;
     entryImports.set(entry, shared);
   }
-  if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), destinations, records, options.dryRun, presentSkills, entryImports);
+  if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), records, options.dryRun, presentSkills, entryImports);
   const node = process.execPath;
   const recordedRules = (list: string): string[] => Array.isArray(((previous.claude_permissions || {}) as JsonObject)[list]) ? ((previous.claude_permissions as JsonObject)[list] as string[]).map(String) : [];
   let claudeAskRecorded = recordedRules("ask"); let claudeAllowRecorded = recordedRules("allow");
@@ -755,14 +798,21 @@ export async function install(options: InstallOptions): Promise<number> {
   const failed = native?.some((item) => (item.results as Json[]).some((result) => (result as JsonObject).status === "failed")) || false;
   output({ ok: !failed, action: options.action, runtime, cli: cliDirectory || null, selected_skills: selectedSkills, retired_skills: retirements, native, notices, skill_backup: !options.dryRun && existsSync(skillBackup) ? skillBackup : null }); return failed ? 1 : 0;
 }
-function codexHookErrors(source: string, target: string, state: string, runtime: string, node: string): string[] {
-  const path = join(target, ...platforms.Codex.hook);
-  const template = join(source, "adapters", "codex", "hooks.json");
+function platformHookErrors(platform: Platform, source: string, target: string, state: string, runtime: string, node: string): string[] {
+  const path = join(target, ...platforms[platform].hook);
+  const template = join(source, "adapters", platform.toLowerCase(), platform === "Claude" ? "settings.hooks.json" : "hooks.json");
   try {
-    if (!existsSync(path)) return [`managed Codex hooks are missing: ${path}`];
-    if (!existsSync(template)) return [`managed Codex hook template is missing: ${template}`];
-    const expected = (renderHook(readJson(template), runtime, state, node, "Codex").hooks ?? {}) as JsonObject;
-    const actual = (readJson(path).hooks ?? {}) as JsonObject;
+    if (!existsSync(path)) return [`managed ${platform} hooks are missing: ${path}`];
+    if (!existsSync(template)) return [`managed ${platform} hook template is missing: ${template}`];
+    const rendered = renderHook(readJson(template), runtime, state, node, platform);
+    const config = readJson(path);
+    if (platform === "Antigravity") {
+      return Object.keys(rendered)
+        .filter(key => canonicalJson(rendered[key]) !== canonicalJson(config[key] ?? null))
+        .map(key => `managed Antigravity hook mismatch (${key}): ${path}`);
+    }
+    const expected = (rendered.hooks ?? {}) as JsonObject;
+    const actual = (config.hooks ?? {}) as JsonObject;
     const needle = runtime.replaceAll("\\", "/").toLowerCase();
     function handlers(groups: Json | undefined, managedOnly: boolean): string[] {
       if (!Array.isArray(groups)) return [];
@@ -775,9 +825,9 @@ function codexHookErrors(source: string, target: string, state: string, runtime:
     }
     return [...new Set([...Object.keys(expected), ...Object.keys(actual)])]
       .filter((event) => canonicalJson(handlers(expected[event], false)) !== canonicalJson(handlers(actual[event], true)))
-      .map((event) => `managed Codex hook mismatch (${event}): ${path}`);
+      .map((event) => `managed ${platform} hook mismatch (${event}): ${path}`);
   } catch {
-    return [`managed Codex hooks cannot be verified: ${path}`];
+    return [`managed ${platform} hooks cannot be verified: ${path}`];
   }
 }
 
@@ -803,13 +853,21 @@ export function verify(options: InstallOptions): number {
     const managed = readJson(managedPath);
     const guardRoots = managedRoots(state, managed);
     if (managed.runtime_kind !== "node") errors.push("managed runtime is not Node");
+    errors.push(...cliErrors(managed, state));
     const bundle = join(runtime, "agent-workflow.mjs");
     if (!existsSync(bundle)) errors.push("runtime bundle is missing"); else if (managed.runtime_hash !== sha256(readFileSync(bundle))) errors.push("runtime bundle hash mismatch");
     const source = typeof managed.source === "string" ? managed.source : "";
     if (!source || !existsSync(join(source, "dist", "agent-workflow.mjs"))) errors.push("recorded source bundle is missing");
     else if (existsSync(bundle) && sha256(readFileSync(join(source, "dist", "agent-workflow.mjs"))) !== sha256(readFileSync(bundle))) errors.push("source and installed runtime bundle differ");
-    const codex = (managed.targets as JsonObject | undefined)?.Codex;
-    if (source && typeof codex === "string" && typeof managed.node === "string") errors.push(...codexHookErrors(source, codex, state, runtime, managed.node));
+    const targets = recordedTargets(managed);
+    if (typeof managed.node !== "string" || !isAbsolute(managed.node) || !executableFile(managed.node)) errors.push("invalid Node executable record");
+    const entries = new Set([join(home(), ".agents", "AGENTS.md")]);
+    for (const platform of Object.keys(platforms) as Platform[]) {
+      const target = targets[platform];
+      if (!target) continue;
+      entries.add(join(target, platforms[platform].entrypoint));
+      if (source && typeof managed.node === "string") errors.push(...platformHookErrors(platform, source, target, state, runtime, managed.node));
+    }
     const manifest = join(runtime, "adapters", "managed-manifest.json");
     const optionalSkills = new Set<string>();
     const retiredSkills = new Set<string>();
@@ -833,12 +891,14 @@ export function verify(options: InstallOptions): number {
         if (record.kind === "platform-skill-link") {
           if (!safeSkillLink(record, managed, guardRoots) || typeof record.target !== "string" || record.sha256 !== sha256(resolve(record.target)) || !linkMatches(record.path, record.target)) errors.push(`managed skill link mismatch: ${record.path}`);
         } else if (record.kind === "platform-entrypoint") {
+          entries.delete(record.path);
           if (!existsSync(record.path) || sha256(managedEntryBlock(readFileSync(record.path, "utf8")) || "") !== record.sha256) errors.push(`managed entrypoint block mismatch: ${record.path}`);
         } else if (!existsSync(record.path)) errors.push(`managed file is missing: ${record.path}`);
         else if (sha256(readFileSync(record.path)) !== record.sha256) errors.push(`managed file hash mismatch: ${record.path}`);
-        else if (codex && Object.hasOwn(catalog, skill) && record.path.endsWith(".md")) errors.push(...skillReferenceErrors(record.path, optionalSkills));
+        else if (Object.hasOwn(catalog, skill) && record.path.endsWith(".md")) errors.push(...skillReferenceErrors(record.path, optionalSkills));
       } catch { errors.push(`managed path cannot be verified: ${record.path}`); }
     }
+    for (const path of entries) errors.push(`missing managed entrypoint record, run repair: ${path}`);
   }
   // Verify cannot see Codex's own trust state, so a Codex install always carries the reminder.
   const codexInstalled = existsSync(managedPath) && typeof recordedTargets(readJson(managedPath)).Codex === "string";
@@ -848,11 +908,22 @@ export function uninstall(options: InstallOptions): number {
   const state = stateRoot(options.root); const managedPath = join(state, "managed-runtime.json"); if (!existsSync(managedPath)) { output({ ok: true, removed: 0 }); return 0; }
   const managed = readJson(managedPath); let removed = 0;
   const guardRoots = managedRoots(state, managed);
+  const targets = recordedTargets(managed);
+  const hookFiles = new Map<Platform, string>();
+  for (const platform of Object.keys(platforms) as Platform[]) {
+    const root = targets[platform];
+    if (!root) continue;
+    const path = join(root, ...platforms[platform].hook);
+    if (linkedAncestor(path, guardRoots)) {
+      output({ ok: false, removed: 0, errors: [`Restore the original hook file and its parent directories before retrying uninstall: linked path ${path}`] });
+      return 1;
+    }
+    hookFiles.set(platform, path);
+  }
   for (const item of Array.isArray(managed.files) ? managed.files : []) {
     if (!item || typeof item !== "object") continue;
     const record = item as JsonObject;
-    // An entrypoint written by an earlier install may still import its "platform-rule" file, and Uninstall
-    // leaves that entrypoint in place.
+    // A user-edited or untracked entrypoint may still import a legacy platform rule.
     if (typeof record.path !== "string" || typeof record.sha256 !== "string" || record.kind === "canonical-skill" || record.kind === "platform-rule") continue;
     if (record.kind === "platform-skill-link") {
       if (safeSkillLink(record, managed, guardRoots) && typeof record.target === "string" && linkMatches(record.path, record.target)) { if (!options.dryRun) unlinkSync(record.path); removed += 1; }
@@ -873,11 +944,9 @@ export function uninstall(options: InstallOptions): number {
     }
   }
   // Hooks go before the runtime they point at; each platform's hook file is read and written once, and only when something of ours was in it.
-  const targets = managed.targets && typeof managed.targets === "object" && !Array.isArray(managed.targets) ? managed.targets as JsonObject : {};
-  for (const platform of Object.keys(platforms) as Platform[]) {
-    const root = targets[platform]; if (typeof root !== "string") continue;
-    const hookFile = join(root, ...platforms[platform].hook);
-    if (linkedAncestor(hookFile, guardRoots) || !existsSync(hookFile)) continue;
+  for (const [platform, hookFile] of hookFiles) {
+    if (linkedAncestor(hookFile, guardRoots)) throw new Error(`hook path changed during uninstall: ${hookFile}`);
+    if (!existsSync(hookFile)) continue;
     const current = readJson(hookFile); const cleaned = removeOwnHooks(current, join(state, "runtime")) as JsonObject; const permissions = cleaned.permissions as JsonObject | undefined;
     if (platform === "Claude" && permissions && Array.isArray(permissions.additionalDirectories)) permissions.additionalDirectories = permissions.additionalDirectories.filter((item) => resolve(String(item)) !== resolve(join(state, "orchestration")));
     if (platform === "Claude" && permissions) for (const list of ["ask", "allow"]) {
@@ -888,5 +957,6 @@ export function uninstall(options: InstallOptions): number {
     if (!options.dryRun && JSON.stringify(cleaned) !== JSON.stringify(current)) writeJson(hookFile, cleaned);
   }
   if (!options.dryRun && existsSync(join(state, "runtime"))) rmSync(join(state, "runtime"), { recursive: true, force: true });
+  if (!options.dryRun) rmSync(managedPath);
   output({ ok: true, removed, preserved: ["projects", "worktrees", "skills", "migrations"] }); return 0;
 }

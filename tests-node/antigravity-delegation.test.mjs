@@ -63,10 +63,11 @@ test("repair keeps the user's own Antigravity rules and does not repeat the refe
   for (const path of [join(target.claude, "CLAUDE.md"), join(target.codex, "AGENTS.md"), join(target.canonical, "AGENTS.md")]) assert.ok(!readFileSync(path, "utf8").includes("my own antigravity rule"), path);
 });
 
-test("uninstall keeps the Antigravity entrypoint", () => {
+test("uninstall removes the Antigravity import and keeps personal instructions", () => {
   const target = installed("uninstall");
+  appendFileSync(target.entry, "personal rules\n");
   ok(target.run("uninstall"));
-  assert.deepEqual(managedLines(target.entry), [sharedImport(target.entry, target.canonical)]);
+  assert.equal(readFileSync(target.entry, "utf8"), "personal rules\n");
 });
 
 test("moving the Antigravity target installs a resolvable reference in the new root", () => {

@@ -37,6 +37,8 @@
    agent-workflow verify
    ```
 
+一般安裝無法寫入 CLI 時會回報失敗。確認 npm 全域目錄可寫並加入 PATH 後重跑安裝。`verify` 會檢查 CLI、共用規則、各平台入口、hook 與技能參照。舊版若缺入口紀錄，請先對已安裝的平台執行 `repair`，再驗證或解除安裝。
+
 安裝會依平台寫入下列內容：
 
 | 平台 | 入口規則 | skills | hooks |
@@ -55,7 +57,7 @@ Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` �
 
 - 重跑 `npm run setup`（或 `agent-workflow repair`）即更新；`retired_skills` 列出的舊技能與舊版 hooks 會一併移除，使用者改過的檔案保留。
 - 從舊版升級時，舊的 task 資料夾與共用記憶原樣保留、不再讀取，可以自行刪除。
-- `agent-workflow uninstall` 移除受管的平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態與備份。
+- `agent-workflow uninstall` 移除未被修改的共用與平台入口受管區塊、平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態與備份。
 - 加上 `--dry-run` 只列出會做的事，不寫入。
 
 ## 選用的上游整合

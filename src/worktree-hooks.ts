@@ -14,16 +14,17 @@ export const MAX_CONSECUTIVE_BLOCKS = 8;
 // platform timeout (Codex Stop, 15 s), so the hook answers itself instead of the timeout deciding.
 const HOOK_LOCK_WAIT_MS = 5000;
 const listed = (paths: string[]): string => `${paths.slice(0, LIST_LIMIT).map(displayText).join("、")}${paths.length > LIST_LIMIT ? ` 等 ${paths.length} 個` : ""}`;
+const baselineWarning = (paths: string[]): string => `基準遺失，無法判斷下列程式變更是否屬於本次工作，請核對修改範圍：${listed(paths)}`;
 
 function missingLines(evaluation: Evaluation): string[] {
-  const label = { check: "檢查", review: "review" } as const;
+  const label = { check: "檢查", review: "review", baseline: "基準" } as const;
   return evaluation.missing.flatMap((item) => [`- ${label[item.item]}：${item.detail}`, `  補救：${item.remedy}`]);
 }
 
 // Names only the kinds of item actually missing, e.g. a passed review is not reported as unfinished.
 function missingSummary(evaluation: Evaluation): string {
   const kinds = new Set(evaluation.missing.map((item) => item.item));
-  return [kinds.has("check") ? "檢查尚未通過" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+  return [kinds.has("baseline") ? "基準遺失" : "", kinds.has("check") ? "檢查尚未通過" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
 }
 
 function lockBusyMessage(error: LockBusyError): string {
@@ -48,13 +49,17 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
     // Antigravity's stop release cannot carry a message, so what it kept back is shown here.
     const result = repo ? withWorktreeState(root, repo, (state, created): { pending?: Evaluation; notices: string[] } => {
       const notices = antigravity ? state.notices.splice(0) : [];
+      if (state.unconfirmed_paths) {
+        notices.push(baselineWarning(state.unconfirmed_paths));
+        if (payload.source !== "compact") delete state.unconfirmed_paths;
+      }
       if (created) return { notices };
       const evaluation = evaluate(root, repo, state);
       if (!evaluation.passed) return { pending: evaluation, notices };
       rebaseline(root, repo, state, "session-start");
       state.pause = null;
       return { notices };
-    }, { waitMs: HOOK_LOCK_WAIT_MS }) : undefined;
+    }, { waitMs: HOOK_LOCK_WAIT_MS, sessionStart: payload.source !== "compact" }) : undefined;
     if (result?.pending) {
       const paths = [...result.pending.code, ...result.pending.docs].map((change) => change.path);
       lines.push(`這個工作樹有${missingSummary(result.pending)}的變更，沿用先前的基準：${listed(paths)}。補齊下列項目後再結束：`, ...missingLines(result.pending));
@@ -123,6 +128,13 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
       const pause = state.pause;
       state.pause = null;
       const evaluation = evaluate(root, worktree, state);
+      if (state.unconfirmed_paths) {
+        evaluation.missing.unshift({
+          item: "baseline", detail: baselineWarning(state.unconfirmed_paths),
+          remedy: "請先確認哪些修改屬於本次工作，保留使用者的修改。記錄暫停並向使用者說明未驗證的範圍，重新開啟 session 後再繼續。"
+        });
+        evaluation.passed = false;
+      }
       if (evaluation.passed) {
         state.stop_blocks = null;
         if (evaluation.code.length) rebaseline(root, worktree, state, "condition-a");
@@ -184,13 +196,13 @@ function busyBlock(payload: JsonObject, root: string, repo: string, antigravity:
 
 function blockReason(root: string, repo: string, evaluation: Evaluation, notices: string[], count: number): string {
   const changed = [...evaluation.code, ...evaluation.docs].map((change) => change.path);
-  const lookup = docLookup(repo, evaluation.code.map((change) => change.path));
+  const lookup = evaluation.code.length ? docLookup(repo, evaluation.code.map((change) => change.path)) : { docs: [], uncovered: [] };
   const lookupParts = [
     lookup.docs.length ? `相關文件 ${lookup.docs.slice(0, LIST_LIMIT).map((doc) => `${displayText(doc.path)}（${doc.matched_by.map(displayText).join("、")}）`).join("、")}` : "",
     lookup.uncovered.length ? `沒有文件涵蓋：${listed(lookup.uncovered)}` : ""
   ].filter(Boolean);
   return [
-    `agent-workflow stop-check：相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed)}），${missingSummary(evaluation)}，也沒有暫停紀錄。`,
+    `agent-workflow stop-check：${evaluation.code.length ? `相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed)}），` : ""}${missingSummary(evaluation)}，也沒有暫停紀錄。`,
     "缺少：",
     ...missingLines(evaluation),
     `需要停下來詢問使用者時，先執行 ${remedyCommand(root, "pause", "--reason \"<理由>\"")}，並在回覆中寫明暫停原因。`,

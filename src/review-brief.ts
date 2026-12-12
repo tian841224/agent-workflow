@@ -5,9 +5,10 @@
 // is the code reviewer's closing "資安邊界" line (security-boundary hook), which decides whether a security
 // review follows. Runs inside the hook bundle too, so it imports no scanning code.
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { ReviewRole } from "./worktree-state.js";
-import { displayText, reviewChecklistsPath } from "./worktree-state.js";
+import { displayText } from "./worktree-state.js";
 
 export type ScopeFile = { path: string; class: string; status: string; base: string; since?: string };
 // A related document: `covers` is a document whose card covers a changed path, `unindexed` one that only mentions it.
@@ -46,21 +47,30 @@ function section(source: string, title: string): string | undefined {
   return [`### ${title}`, ...(end < 0 ? rest : rest.slice(0, end))].join("\n").trim();
 }
 
-// A brief has no directory of its own, so a relative Markdown link in the checklist is resolved against the checklist file.
-function absoluteLinks(text: string, base: string): string {
-  return text.replace(/\]\((?![a-z][a-z0-9+.-]*:|\/|#)([^)\s]+)\)/gi, (_, target: string) => `](${resolve(base, target).replaceAll("\\", "/")})`);
+function shellAlternative(path: string): string {
+  if (!/\s/.test(path)) return "";
+  const home = homedir().replaceAll("\\", "/") + "/";
+  const skills = ".agents/skills/";
+  if (path.startsWith(home + skills)) return `（唯讀指令可用 ~/${path.slice(home.length)}）`;
+  const start = path.lastIndexOf("/" + skills);
+  return start < 0 ? "" : `（從框架根目錄可用 ${path.slice(start + 1)}）`;
 }
 
-// The role's checklist and the severity levels, or the reason they are missing. A missing or unreadable file
-// never stops --prepare; the brief says so and the reviewer works from the rest.
-export function readChecklist(role: ReviewRole): { checklist: string; missing?: string } {
-  const path = reviewChecklistsPath();
+// A missing or unreadable checklist is reported in the brief so the reviewer can work from the rest.
+export function readChecklist(role: ReviewRole, directory: string): { checklist: string; missing?: string } {
+  const path = join(directory, "review-checklists.md");
   try {
     if (!existsSync(path)) return { checklist: "", missing: `找不到 ${path}` };
     const source = readFileSync(path, "utf8");
     const parts = [section(source, `${role === "code" ? "code" : "security"}-reviewer 檢查表`), section(source, "P1～P3 定義")];
     if (parts.some((part) => part === undefined)) return { checklist: "", missing: `${path} 缺少「${role}-reviewer 檢查表」或「P1～P3 定義」段落` };
-    return { checklist: absoluteLinks(parts.join("\n\n"), dirname(path)) };
+    // A brief has no directory of its own, so a relative Markdown link in the checklist is resolved against the checklist file.
+    const checklist = parts.join("\n\n").replace(/\]\((?![a-z][a-z0-9+.-]*:|\/|#)([^)\s#]+)(#[^)\s]*)?\)/gi, (_, reference: string, anchor = "") => {
+      const file = displayText(resolve(dirname(path), reference).replaceAll("\\", "/"));
+      const target = file + anchor;
+      return /[\s()]/.test(target) ? `](<${target}>)${shellAlternative(file)}` : `](${target})`;
+    });
+    return { checklist };
   } catch (error) {
     return { checklist: "", missing: `無法讀取 ${path}：${(error as Error).message}` };
   }
@@ -79,6 +89,7 @@ const READ_INSTRUCTION = "讀完每個改動檔案的 diff（用 files 的 base�
 const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依據」：依檢查表「資安邊界」列出的觸及點判斷，「是」的依據點名項目與檔案，例如「資安邊界：是，(1) src/auth.ts 改動權限檢查」或「資安邊界：否，只改文件說明」；沒有 finding 時寫 PASS，其後仍要有這一行。";
 
 export function renderBrief(context: BriefContext): string {
+  const alternative = shellAlternative(context.risk_checklist);
   const lines = [
     `review-brief: ${context.fp12}-${context.role}`,
     `你是唯讀 reviewer（${context.role}）：只回報，不修改任何檔案，也不執行會寫入的指令。這份 brief 由系統產生，是你唯一的派工內容；派工者沒有另外加入實作說明，不要向他索取。`,
@@ -91,6 +102,7 @@ export function renderBrief(context: BriefContext): string {
     `round: ${context.round}（scope: ${context.scope}）`,
     `diff_hint: ${context.diff_hint}`,
     `risk_checklist: ${context.risk_checklist}`,
+    ...(alternative ? [alternative] : []),
     ...(context.files.length ? ["files:", ...context.files.map(fileLine)] : ["files: （這次範圍沒有改動的檔案）"]),
     "",
     "## 審查方式",

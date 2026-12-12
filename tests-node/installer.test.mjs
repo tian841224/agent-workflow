@@ -24,6 +24,94 @@ function delegationFixture(copySource = false, prefix) {
   return { root, source, run, manifestPath: join(source, "adapters", "managed-manifest.json") };
 }
 
+test("verify rejects missing Node metadata even for an isolated install", () => {
+  const { root, run } = delegationFixture();
+  assert.equal(run("install", "Claude").status, 0);
+  const file = join(root, "state", "managed-runtime.json");
+  const managed = JSON.parse(readFileSync(file, "utf8"));
+  delete managed.node;
+  writeFileSync(file, JSON.stringify(managed));
+  const checked = run("verify");
+  assert.equal(checked.status, 1);
+  assert.match(checked.stdout, /Node.*record/);
+});
+
+test("uninstall followed by a single platform install verifies only the new targets", () => {
+  const { run } = delegationFixture();
+  assert.equal(run("install").status, 0);
+  assert.equal(run("uninstall").status, 0);
+  assert.equal(run("install", "Claude").status, 0);
+  const result = run("verify");
+  assert.equal(result.status, 0, result.stdout.slice(0, 400));
+  assert.deepEqual(JSON.parse(result.stdout).notices, []);
+});
+
+test("removing a managed block keeps adjacent personal rules on separate lines", () => {
+  const { root, run } = delegationFixture();
+  const path = join(root, "claude", "CLAUDE.md");
+  mkdirSync(join(root, "claude"));
+  writeFileSync(path, "規則甲");
+  assert.equal(run("install", "Claude").status, 0);
+  writeFileSync(path, readFileSync(path, "utf8") + "規則乙\n");
+  assert.equal(run("repair", "Claude").status, 0);
+  assert.equal(run("uninstall").status, 0);
+  assert.equal(readFileSync(path, "utf8"), "規則甲\n規則乙\n");
+});
+
+test("repair and uninstall retain indented Markdown and trailing whitespace around managed rules", () => {
+  const { root, run } = delegationFixture();
+  const path = join(root, "claude", "CLAUDE.md");
+  mkdirSync(join(root, "claude"));
+  const before = "    code  \r\n";
+  const after = "    example  \n";
+  writeFileSync(path, before);
+  assert.equal(run("install", "Claude").status, 0);
+  writeFileSync(path, readFileSync(path, "utf8") + after);
+  assert.equal(run("repair", "Claude").status, 0);
+  assert.equal(run("uninstall").status, 0);
+  assert.equal(readFileSync(path, "utf8"), before + after);
+});
+
+test("verify reports missing shared and platform rules and missing Stop handlers together", () => {
+  const { root, run } = delegationFixture();
+  assert.equal(run("install").status, 0);
+  const shared = join(root, "home", ".agents", "AGENTS.md");
+  const claude = join(root, "claude", "settings.json");
+  const gemini = join(root, "gemini", "config", "hooks.json");
+  const settings = JSON.parse(readFileSync(claude, "utf8"));
+  const hooks = JSON.parse(readFileSync(gemini, "utf8"));
+  settings.hooks.Stop.push({ hooks: [{ type: "command", command: "user-hook" }] });
+  hooks.other = { Stop: [{ type: "command", command: "user-hook" }] };
+  writeFileSync(claude, JSON.stringify(settings));
+  writeFileSync(gemini, JSON.stringify(hooks));
+  assert.equal(run("verify").status, 0);
+  settings.hooks.Stop.shift();
+  delete hooks["agent-workflow-stop-check"];
+  writeFileSync(claude, JSON.stringify(settings));
+  writeFileSync(gemini, JSON.stringify(hooks));
+  const entries = [shared, join(root, "claude", "CLAUDE.md"), join(root, "gemini", "GEMINI.md")];
+  for (const path of entries) unlinkSync(path);
+  const checked = run("verify");
+  assert.equal(checked.status, 1, checked.stdout);
+  const { errors } = JSON.parse(checked.stdout);
+  for (const path of [...entries, claude, gemini]) assert.ok(errors.some(error => error.includes(path)), path);
+  assert.equal(run("repair").status, 0);
+  assert.equal(run("verify").status, 0);
+  writeFileSync(shared, "personal rules\n" + readFileSync(shared, "utf8"));
+  assert.equal(run("uninstall").status, 0);
+  assert.equal(readFileSync(shared, "utf8"), "personal rules\n");
+});
+
+test("verify checks skill references without a Codex installation", () => {
+  const { source, run } = delegationFixture(true);
+  const path = join(source, ".agents", "skills", "workflow", "SKILL.md");
+  writeFileSync(path, readFileSync(path, "utf8") + "\n[missing](./broken.md)\n");
+  assert.equal(run("install", "Claude").status, 0);
+  const result = run("verify", "Claude");
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /broken\.md/);
+});
+
 test("verify identifies missing or changed Codex handlers while accepting user hooks", () => {
   const { root, run } = delegationFixture();
   const installed = run("install", "Codex");
@@ -147,7 +235,8 @@ test("Codex delegation installs only the reviewer definitions and leaves other p
       const sharedManifest = readFileSync(join(root, "state", "runtime", "adapters", "managed-manifest.json"), "utf8");
       assert.doesNotMatch(sharedManifest, /"codex"\s*:|coordinator_source|model_reasoning_effort|adapters\/codex|"planner"\s*:/);
       const records = JSON.parse(readFileSync(join(root, "state", "managed-runtime.json"), "utf8")).files;
-      assert.deepEqual(records.filter((record) => record.kind === "platform-entrypoint").map((record) => record.path), [entries[2]]);
+      assert.deepEqual(records.filter((record) => record.kind === "platform-entrypoint").map((record) => record.path).sort(),
+        (target === "All" ? [...entries] : [entries[0], entries[2]]).sort());
       assert.deepEqual(records.filter((record) => record.kind === "platform-agent"), []);
       const verified = run("verify", target);
       assert.equal(verified.status, 0, verified.stdout + verified.stderr);
@@ -624,10 +713,18 @@ test("uninstall leaves alone a directory that an old target's parent was relinke
   }, { movedSkillIsLink: true, relinkedParentIsLink: true, targetRealPathMoved: true }, "the relinked fixture is in place");
   const before = readFileSync(join(elsewhere, "claude", "settings.json"), "utf8");
   const uninstalled = run("uninstall");
-  assert.equal(uninstalled.status, 0, uninstalled.stderr);
+  assert.equal(uninstalled.status, 1, uninstalled.stderr);
+  assert.match(uninstalled.stdout, /settings\.json/);
   assert.ok(lstatSync(join(elsewhere, "claude", "skills", "workflow")).isSymbolicLink(), "skill links behind the relinked parent stay");
   assert.equal(readFileSync(join(elsewhere, "claude", "settings.json"), "utf8"), before, "hooks behind the relinked parent stay");
-  assert.equal(existsSync(join(state, "runtime")), false, "what is still under a trusted root is removed");
+  assert.ok(existsSync(join(state, "runtime")), "keep the runtime available until hooks can be cleaned up");
+  assert.ok(existsSync(join(state, "managed-runtime.json")));
+  unlinkSync(old);
+  renameSync(elsewhere, old);
+  assert.equal(run("uninstall").status, 0);
+  assert.doesNotMatch(readFileSync(join(claude, "settings.json"), "utf8"), /agent-workflow-hook\.mjs/);
+  assert.equal(existsSync(join(state, "runtime")), false);
+  assert.equal(existsSync(join(state, "managed-runtime.json")), false);
 });
 
 test("platform target relocation removes old managed links and keeps other platform records", () => {
@@ -772,13 +869,13 @@ test("a global CLI shim resolves its recorded source from the managed state root
   const cliRecords = JSON.parse(readFileSync(join(state, "managed-runtime.json"))).files.filter((record) => record.kind === "cli-shim");
   assert.ok(cliRecords.length);
   assert.ok(cliRecords.every((record) => record.path.startsWith(bin)));
-  copyFileSync(join(state, "runtime", "agent-workflow.mjs"), join(bin, "agent-workflow"));
+  assert.ok(existsSync(join(bin, "agent-workflow")), "verify with the installed shim and its original file mode");
   const run = spawnSync(process.execPath, [join(bin, "agent-workflow"), "verify", "--non-interactive"], {
     cwd: root,
     env,
     encoding: "utf8"
   });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /"valid":true/);
 });
 

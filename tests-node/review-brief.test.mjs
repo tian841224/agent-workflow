@@ -16,12 +16,12 @@ const USE = "import { compute } from \"./lib.js\";\n\nexport function run(input)
 const UTIL = "export function helper(x) {\n  return x * 2;\n}\n";
 const CARD = (name, covers = "src/") => `---\ndoc_type: module\ndescription: ${name} 的說明，改到 ${covers} 前先讀\ncovers:\n  - ${covers}\n---\n# ${name}\n\n## Responsibility\nx\n## Entrypoints\nx\n## Flow\nx\n## Shared state\nx\n## Invariants and gotchas\nx\n## Unverified\nx\n`;
 
-function fixture(t, { checklist = true } = {}) {
+function fixture(t, { checklist = true, homeName = "home" } = {}) {
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-brief-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const state = join(base, "state");
-  const home = join(base, "home");
+  const home = join(base, homeName);
   const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, AGENT_WORKFLOW_STATE_ROOT: state };
   if (checklist) {
     const target = join(home, ".agents", "skills", "workflow");
@@ -173,6 +173,49 @@ test("a related document that no card covers is listed after the covering ones w
   assert.match(text, /docs\/notes\/plain\.md（提到這次改動的路徑、沒有卡片）：Plain/);
 });
 
+test("invalid installation metadata cannot erase a prepared review or its captured boundary", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  assert.equal(box.prepare().status, 0);
+  box.ask("code-reviewer", reply("資安邊界：是，權限"));
+  writeFileSync(join(box.state, "managed-runtime.json"), "{");
+  assert.notEqual(box.prepare().status, 0);
+  const recorded = box.cli(["review-mark", "--result", "pass", "--summary", "ok"]);
+  assert.equal(recorded.status, 0, recorded.stdout);
+  assert.equal(recorded.json.security_boundary, "yes");
+});
+
+test("only the recorded framework source uses its own review and risk checklists", (t) => {
+  const box = fixture(t);
+  const relative = ".agents/skills/workflow/";
+  const source = readFileSync(join(process.cwd(), relative, "review-checklists.md"), "utf8");
+  box.write(relative + "review-checklists.md", source.replace("## code-reviewer 檢查表", "## code-reviewer 檢查表\nLOCAL_ONLY"));
+  box.write(relative + "risk-checklist.md", "local");
+  assert.doesNotMatch(box.prepare().json.briefs[0].text, /LOCAL_ONLY/);
+  writeFileSync(join(box.state, "managed-runtime.json"), JSON.stringify({ source: box.repo }));
+  const text = box.prepare().json.briefs[0].text;
+  assert.ok(text.includes("LOCAL_ONLY"));
+  assert.ok(text.includes("risk_checklist: " + box.repo.replaceAll("\\", "/") + "/" + relative + "risk-checklist.md"));
+});
+
+test("checklist links in a detached brief point to the installed skills, independent of the reviewed repo", (t) => {
+  const box = fixture(t, { homeName: "review home" });
+  editForReview(box);
+  const skills = join(box.base, "review home", ".agents", "skills");
+  const checklist = join(skills, "workflow", "review-checklists.md");
+  const source = readFileSync(checklist, "utf8");
+  writeFileSync(checklist, source.replace("## code-reviewer 檢查表", "## code-reviewer 檢查表\n[例子](../sample/SKILL.md#example) [外部](https://example.org/)"));
+  const text = box.prepare().json.briefs[0].text;
+  const root = skills.replaceAll("\\", "/");
+  assert.ok(text.includes(`[例子](<${root}/sample/SKILL.md#example>)`));
+  assert.ok(text.includes("[外部](https://example.org/)"));
+  assert.ok(text.includes(`risk_checklist: ${root}/workflow/risk-checklist.md`));
+  assert.ok(text.includes("~/.agents/skills/workflow/risk-checklist.md"));
+  assert.ok(text.includes("~/.agents/skills/sample/SKILL.md"));
+  const allowed = box.hook("review-guard", { agent_type: "code-reviewer", tool_name: "Bash", tool_input: { command: "cat ~/.agents/skills/workflow/risk-checklist.md" } }, "Codex");
+  assert.equal(allowed?.hookSpecificOutput?.permissionDecision, undefined);
+});
+
 test("a missing checklist file is reported inside the brief and prepare still succeeds", (t) => {
   const box = fixture(t, { checklist: false });
   editForReview(box);
@@ -193,7 +236,7 @@ test("the second round's brief carries the previous fail's summary, and a pass l
   const box = fixture(t);
   editForReview(box);
   assert.equal(box.prepare().status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 compute 少處理 extra：回傳值要加上 extra"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 compute 少處理 extra：回傳值要加上 extra", "--security-boundary", "no"]).status, 0);
   box.write("src/lib.js", "export function compute(value, extra) {\n  return value * 2 + (extra ?? 0);\n}\n");
   const second = box.prepare().json;
   assert.equal(second.round, 2);
@@ -212,7 +255,7 @@ test("a later round lists only the files changed since the last review", (t) => 
   const box = fixture(t);
   editForReview(box);
   assert.equal(box.prepare().status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix lib"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix lib", "--security-boundary", "no"]).status, 0);
   box.write("src/lib.js", "export function compute(value, extra) {\n  return value * 3;\n}\n");
   const text = box.prepare().json.briefs[0].text;
   assert.match(text, /- src\/lib\.js（code，modified）.*since: /);
@@ -417,7 +460,23 @@ test("when the hook read a judgement and the flag disagrees, the hook's answer i
   assert.match(passed.json.warnings.join("\n"), /hook/);
 });
 
-test("a fail may carry the judgement too, and it stays for the rounds after it", (t) => {
+test("a code failure needs a judgement and a later delta pass still directs the agent to security review", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  assert.equal(box.prepare().status, 0);
+  const fail = ["review-mark", "--result", "fail", "--summary", "fix F1"];
+  const refused = box.cli(fail);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /用法範例：agent-workflow review-mark --result fail --summary .* --security-boundary yes\|no/);
+  assert.equal(box.cli([...fail, "--security-boundary", "yes"]).json.round, 1);
+  box.write("src/lib.js", "export function compute(value) { return value * 2; }\n");
+  assert.equal(box.prepare().json.scope, "delta");
+  const passed = box.cli(["review-mark", "--result", "pass", "--summary", "fixed F1", "--security-boundary", "no"]);
+  assert.equal(passed.status, 0);
+  assert.match(passed.json.next, /--prepare --role security/);
+});
+
+test("a fail uses the judgement captured by the hook without requiring a flag", (t) => {
   const box = fixture(t);
   editForReview(box);
   box.prepare();

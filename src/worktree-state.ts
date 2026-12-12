@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix, relative, resolve } from "node:path";
+import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { JsonObject, git, isWithin, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
 import { isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
@@ -33,6 +33,7 @@ export type WorktreeState = {
   version: 1;
   worktree: string;
   baseline: Snapshot & { created_at: string; origin: string };
+  unconfirmed_paths?: string[];
   final_check?: FinalCheckRecord;
   reviews: ReviewRecord[];
   pause: { reason: string; at: string } | null;
@@ -249,7 +250,7 @@ function fingerprint(changes: Change[]): string {
   return sha256(changes.map((change) => `${change.path}\0${change.digest}`).sort().join("\n"));
 }
 
-export type Missing = { item: "check" | "review"; detail: string; remedy: string };
+export type Missing = { item: "check" | "review" | "baseline"; detail: string; remedy: string };
 export type Evaluation = {
   changes: Change[];
   code: Change[];
@@ -567,6 +568,9 @@ function readState(path: string): { state?: WorktreeState; problem?: string } {
   let parsed: WorktreeState;
   try { parsed = readJson(path) as unknown as WorktreeState; } catch (error) { return { problem: (error as Error).message }; }
   if (parsed.version !== 1 || !parsed.baseline || typeof parsed.baseline.file_digests !== "object") return { problem: `unsupported state version ${JSON.stringify(parsed.version ?? null)}` };
+  if (parsed.unconfirmed_paths !== undefined && (!Array.isArray(parsed.unconfirmed_paths) || parsed.unconfirmed_paths.some(item => typeof item !== "string"))) {
+    return { problem: "invalid unconfirmed_paths" };
+  }
   // Fields an older version wrote and this one no longer reads are dropped, and so is a brief of the old shape: it
   // is not the text the hooks compare a reply with, so the next --prepare writes a new one.
   const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown; checks?: unknown; legacy_noted?: unknown };
@@ -596,11 +600,17 @@ export function peekWorktreeState(root: string, repo: string): WorktreeState | u
 // Locked read-modify-write of a worktree's state. A missing state starts from a baseline of the
 // current worktree; a moved HEAD is reconciled before the callback sees the state. waitMs bounds
 // the wait for another process holding the state (LockBusyError past it).
-export function withWorktreeState<T>(root: string, repo: string, fn: (state: WorktreeState, created: boolean) => T, options: { waitMs?: number } = {}): T {
+export function withWorktreeState<T>(root: string, repo: string, fn: (state: WorktreeState, created: boolean) => T, options: { waitMs?: number; sessionStart?: boolean } = {}): T {
   const path = statePath(root, repo);
   return withFileLock(`${path}.lock`, () => {
     const { state: existing, problem } = readState(path);
     const state = existing || freshState(root, repo, "initial");
+    if (!existing && !options.sessionStart) {
+      const paths = Object.keys(state.baseline.file_digests);
+      const skills = skillDirectories(paths);
+      const code = paths.filter((path) => classify(repo, path, skills) === "code");
+      if (code.length) state.unconfirmed_paths = code;
+    }
     if (problem) state.notices.push(`agent-workflow 的工作樹狀態檔無法讀取（${displayText(problem)}），已以目前的工作樹重建基準；先前的檢查、review 與暫停紀錄都已失效，重建前尚未完成的變更不再追蹤，請在結束回報中告知使用者。`);
     if (existing) syncHead(root, repo, state);
     const result = fn(state, !existing);
@@ -614,8 +624,15 @@ export function withWorktreeState<T>(root: string, repo: string, fn: (state: Wor
 // since the state itself cannot be read then.
 export function busyCounterPath(root: string, repo: string): string { return `${statePath(root, repo)}.busy`; }
 
-export function riskChecklistPath(): string { return join(homedir(), ".agents", "skills", "workflow", "risk-checklist.md"); }
-export function reviewChecklistsPath(): string { return join(homedir(), ".agents", "skills", "workflow", "review-checklists.md"); }
+export function workflowDirectory(root: string, repo: string): string {
+  // Only the installation source may supply its own reviewer instructions.
+  const managed = join(root, "managed-runtime.json");
+  if (existsSync(managed)) {
+    const source = readJson(managed).source;
+    if (typeof source === "string" && isAbsolute(source) && relative(source, repo) === "") return join(repo, ".agents", "skills", "workflow");
+  }
+  return join(homedir(), ".agents", "skills", "workflow");
+}
 
 // Read-only Lookup reminder: project documents that cover the changed paths, and changed paths no
 // document covers (tests, generated files and repository metadata excluded). Nothing is recorded.

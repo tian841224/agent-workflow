@@ -55,6 +55,8 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 ## Invariants and gotchas
 
+- 若首次建立工作樹狀態的是 Stop、CLI 或其他非正常啟動事件，當時已有的程式變更可能包含使用者的工作。Stop 會擋下並列出待核對的路徑。先確認修改範圍，必要時以 `pause` 暫停一次，向使用者說明無法驗證的部分。下一次正常 SessionStart 會提醒核對並解除基準警示，壓縮對話不會解除。暫存基準之後的新修改仍須通過 review 與最後檢查。只有文件變更時不擋，連續擋下的上限照常適用。
+
 - 安裝器以 runtime 的 bundle 路徑與 hook 子指令辨識自有 handler；Antigravity 另以 `agent-workflow-` 開頭的頂層 key 辨識。升級時舊版的 handler（`git-guard`、`locale-lint`、`locale-reminder`、`skill-guard`、已改名的 `review-capture`，以及 v7 的 session 起點、清理與提醒 hook）一併移除，再寫入目前的註冊。 <!-- contract-lint:allow=retired-name -->
 - templates 以反斜線連接 runtime 目錄與 bundle 名稱。POSIX 的 shell 在雙引號內保留反斜線，Node 會把它當成檔名的一部分，所以 `renderHook` 在 POSIX 改用 `/`，Windows 維持 `\`。
 - Codex 只在原有群組與 handler 位置更新相符的 hook，缺少的才追加，保留使用者 hook 的位置供 Codex 對應信任狀態。Codex 對新增或變更的 hook 要在 `/hooks` 重新核准後才會執行，install 在 hooks 有變化時、verify 在已安裝 Codex 時都輸出這則提醒。

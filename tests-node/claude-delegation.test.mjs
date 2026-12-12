@@ -93,10 +93,11 @@ test("AC6 repair keeps the user's own Claude rules and does not repeat the impor
   }
 });
 
-test("uninstall keeps the Claude entrypoint", () => {
+test("uninstall removes the Claude import and keeps personal instructions", () => {
   const target = installed("uninstall");
+  appendFileSync(target.claudeEntry, "personal rules\n");
   ok(target.run("uninstall"));
-  assert.deepEqual(managedLines(target.claudeEntry), IMPORTS);
+  assert.equal(readFileSync(target.claudeEntry, "utf8"), "personal rules\n");
   assert.equal(existsSync(join(target.claude, "agents", "agent-workflow-worker.md")), false);
 });
 

@@ -8,6 +8,8 @@
 
 reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修改前副本、前 5 筆相關文件、檢查表（[review-checklists.md](review-checklists.md)）、回報格式。派工時不寫實作說明、不轉述需求，也不替 reviewer 預先判斷。
 
+UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的原文後另列「UI 驗證紀錄」，寫明操作、預期與實際結果，以及無法驗證的項目。UI 有變更時更新紀錄，保留需求與規格原文。
+
 ## 每一輪
 
 1. 準備：`agent-workflow review-mark --prepare --spec "<需求與規格>"`。`--spec` 是使用者的原始需求原文與確認過的規格，從對話完整複製，不轉述；內容長時存成檔案、給檔案路徑。同一個基準下第一次 `--prepare` 必須帶，之後沿用，需求或規格有變動時帶新的。輸出的 `briefs` 是要交給 reviewer 的全文。
@@ -26,7 +28,7 @@ reviewer 只看系統產生的 brief：需求與規格、改動的檔案與修�
    記 `pass` 時，每條不修的 finding 都要在 `--summary` 寫明理由。最後再核對一次 reviewer 缺乏脈絡而判斷不了的部分：與既有慣例是否一致、是否和既有功能重複或互相覆蓋。
 4. 記錄這一輪（從第 1 步到記錄之間不可再改程式或文件）：
    - 沒有要修的 finding：`agent-workflow review-mark --result pass --summary "<結論>"`。Codex、Antigravity，或 Claude 上 hook 沒讀到 reviewer 回報最後一行的資安邊界判斷（reviewer 在背景執行時常見）時，另加 `--security-boundary yes|no`，照 reviewer 回報的最後一行填。
-   - 有要修的 finding：`--result fail --summary "<要修的 findings>"`，修正後回到第 1 步；summary 會帶進下一輪的 brief，下一輪只審修正的部分。
+   - 有要修的 finding：`--result fail --summary "<要修的 findings>"`（資安邊界判斷與 `pass` 相同：hook 讀到的，或 `--security-boundary yes|no`），修正後回到第 1 步；summary 會帶進下一輪的 brief，下一輪只審修正的部分。
 5. 第二輪起，修正前先依 [fix-convergence](../fix-convergence/SKILL.md) 判斷歷次修正是否同一個起因；修正後的測試依 [testing](../testing/SKILL.md) 的測試流程。
 
 ## 資安 review
