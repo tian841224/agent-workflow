@@ -68,7 +68,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `review-mark --result pass|fail --summary > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同；security 的 pass 另要求 security 的 brief 存在）> code：資安邊界取 hook 讀到的，否則 --security-boundary；兩者不同時以 hook 為準並附警告；兩者都沒有：拒絕 > 保存本輪內容副本與 file_digests（下一輪 delta 的比對點）> 以 review 指紋記錄結果、summary 與資安邊界`
 
-`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案，若有待核對的程式路徑則列為缺少基準 > 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | review 進行中：放行並說明，不計入連續擋下 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
+`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案，若有待核對的程式路徑則列為缺少基準 > 未通過時，有 session id 且不在非空 `editor_sessions` 裡的 session 放行並提示未修改（不消耗暫停、不計入連續擋下；名單為空或損毀、沒有 session id、Antigravity 照舊擋下；subagent 的編輯記為 `*`，分不出是哪個 session 派的，所以全部照舊擋下）> 通過：有程式變更就推進基準並放行 | 有暫停紀錄：消耗並放行 | review 進行中：放行並說明，不計入連續擋下 | 否則擋下，列出缺少項目、補救指令與只讀的文件 Lookup 提醒`
 
 條件 A（開發完畢）需要同時成立：
 
@@ -83,7 +83,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 | 位置 | 內容 | 寫入者 |
 |---|---|---|
-| `<state-root>/worktrees/<工作樹路徑雜湊>.json` | 基準快照 `{ head_sha, file_digests }`、最近一次 `final_check` 紀錄、review 紀錄（結果、summary、檔案 digest，code 的資安邊界判斷 `security_boundary`、只算程式的 `check_fingerprint`）、基準下的需求與規格原文 `review_spec`、最近一次 `--prepare` 的完整指紋與各角色的 brief、hook 讀到的資安邊界判斷 `prepared.roles`、暫停、一次性通知、連續擋下計數 | `session-start`、`stop-check`、`final-check`、`review-mark`、`pause`，以及 `review-guard`（主 agent 派 reviewer 時）、`security-boundary` 與 `lookup-context`，都經同一個檔案鎖（同名 `.lock` 目錄） |
+| `<state-root>/worktrees/<工作樹路徑雜湊>.json` | 基準快照 `{ head_sha, file_digests }`、最近一次 `final_check` 紀錄、review 紀錄（結果、summary、檔案 digest，code 的資安邊界判斷 `security_boundary`、只算程式的 `check_fingerprint`）、基準下的需求與規格原文 `review_spec`、最近一次 `--prepare` 的完整指紋與各角色的 brief、hook 讀到的資安邊界判斷 `prepared.roles`、暫停、基準遺失時待核對的程式路徑 `unconfirmed_paths`、編輯過程式的 session 名單 `editor_sessions`、一次性通知、連續擋下計數 | `session-start`、`stop-check`、`final-check`、`review-mark`、`pause`，以及 `review-guard`（主 agent 派 reviewer 時）、`security-boundary` 與 `lookup-context`，都經同一個檔案鎖（同名 `.lock` 目錄） |
 | `<state-root>/worktrees/<工作樹路徑雜湊>.json.busy` | 狀態檔鎖被占用時 `stop-check` 連續擋下的次數 | `stop-check`；取得鎖時刪除 |
 | `<state-root>/worktrees/<工作樹路徑雜湊>/blobs/<sha256>` | 已有未提交修改的檔案在基準當下的內容副本、每輪 review 時的內容，以及 `--prepare` 為基準時乾淨的檔案從基準 commit 取出的內容；依內容雜湊存放 | 同上；條件 A 放行或其他原因重建基準時，刪除不再被基準或 review 紀錄引用的副本 |
 | `<state-root>/scratch/<UUID>` 與 `<UUID>.json` | `final-check` 每個指令的 TEMP 目錄與擁有者紀錄 | `src/scratch.ts` |
@@ -107,7 +107,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - 連續擋下以「同一輪、同一組缺少項目」計數（Codex 另以 `turn_id` 區分輪次，`stop_hook_active: false` 重新計數）。第 8 次之後的結束放行一次並列出仍缺的項目，不推進基準。指紋刻意不納入計數，否則邊改邊不完成會一直卡住。
 - **review 進行中**（`reviewsInProgress`）：沒有通過也沒有暫停紀錄，但每個缺少的 review 角色都已在目前的完整指紋上 `--prepare`（`prepared.roles` 有該角色的 brief、基準沒有在那之後重建），而且 prepare 之後該角色沒有任何結果時，放行並說明「review 進行中，不要宣告完成」，清空連續擋下計數、不推進基準。這時能缺的另一項只有 final-check，它本來就要等 review 通過。判斷只讀 CLI 寫的紀錄，三個平台一致；它看不出 reviewer 是否真的派出，agent 因此能做的不超過原本隨時可用的 `pause`。用途是讓 desktop app 在背景跑 reviewer 時，主 agent 等完成通知不被反覆擋下；記下結果（`pass` 或 `fail`）或改了程式、文件之後就不再適用。
 - 補救指令在 hook 的 state root 不是 CLI 預設值時，會自動帶上 `--state-root`。
-- 讀不到或版本不符的狀態檔以目前工作樹建立新基準，並留下一則通知在下一次結束時顯示；`stop-check` 自身出錯時放行並以 `systemMessage` 說明原因，不讓 agent 卡在結束迴圈。
+- 讀不到、版本不符或 `unconfirmed_paths` 格式錯誤的狀態檔以目前工作樹建立新基準，並留下一則通知在下一次結束時顯示；`stop-check` 自身出錯時放行並以 `systemMessage` 說明原因，不讓 agent 卡在結束迴圈。
 - **狀態檔鎖**是 `.lock` 目錄加 `owner` 紀錄（token、pid、hostname；Linux 另記 `/proc/<pid>/stat` 的程序啟動時間、boot id 與 `/proc/self/ns/pid` 的 pid namespace）。同一台機器上擁有者 pid 已不存在，或在 Linux 上 pid 雖存在但已是 zombie（`/proc/<pid>/stat` 狀態 `Z`／`X`）、啟動時間或 boot id 不同（pid 已被重用）時立即回收；紀錄的 pid namespace 與目前不同（或目前讀不到）時 pid 在本處沒有意義，改依存在時間判定，超過 5 分鐘才回收；其他平台只看 pid 是否存在；沒有 owner 紀錄超過 3 秒視為遺留；其他機器的鎖超過 5 分鐘才回收；pid 仍存在的鎖不因時間回收。回收前先以 `mkdir <鎖>.reclaim` 取得回收互斥，在互斥內重新判定一次再移走鎖，互斥已被某個等待者持有時其他等待者不會移走鎖；回收互斥內寫有建立者的 token，只有建立者自己移除它，超過 2 秒視為遺留，判定遺留後刪除前再核對 token，不同就不刪（核對與刪除之間仍有極短的空檔，無法完全排除）。Windows 上刪除中的鎖目錄（仍有其他程序開著裡面的檔案）會讓建立同名目錄或寫入 owner 紀錄回傳 EPERM、EACCES 或 EBUSY，這時當成鎖正在交接、照樣等待；其他平台這些錯誤代表權限問題，立即失敗。建好目錄卻寫不進 owner 紀錄時先移除自己建的目錄再重試，不留下沒有 owner 的鎖。hook（`session-start`、`stop-check`）最多等 5 秒，CLI 最多等 30 秒。`stop-check` 等不到時擋下並說明狀態檔被占用，不交給平台逾時決定；這種擋下另計次（`.busy`），同樣連續 8 次後放行。CLI 等不到時回報錯誤。
 - Codex 解析 Stop 輸出時拒絕未知欄位，`stop-check` 只輸出 `decision`、`reason` 與 `systemMessage`；Antigravity 以 `{"decision":"continue"}` 擋下、`{"decision":"stop"}` 放行，取消、錯誤與預算耗盡一律放行並重設連續擋下計數。Antigravity 的 Stop 輸出沒有已知可在放行時帶訊息的欄位，所以放行時不消耗通知；暫停理由、連續 8 次放行的說明與 HEAD 移動等通知保留在狀態檔，於下一次 Antigravity `session-start` 或下一次擋下時顯示。
 - hook 輸出中的檔名、紀錄標題與暫停理由會跳脫控制字元與換行（例如 `\n`、U+2028、C1 控制字元），補救指令中加引號的參數也一樣，無法偽造新的指示行。

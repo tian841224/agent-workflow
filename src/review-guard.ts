@@ -15,9 +15,9 @@
 // shell: a command may contain only characters that the shell treats literally, so quoting, expansion,
 // redirection and chaining cannot occur, and what is left is split on spaces and checked word by word.
 import { posix, relative, resolve } from "node:path";
-import { JsonObject, LockBusyError, hookCwd, isWithin, now, output, readJson, realPathOf, stateRoot } from "./core.js";
+import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, now, output, readJson, realPathOf, stateRoot } from "./core.js";
 import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
-import { WorktreeState, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, recordLookupDirs, relatedDocs, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { WorktreeState, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, ANY_SESSION, recordEditorSession, recordLookupDirs, relatedDocs, remedyCommand, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 // SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
@@ -199,14 +199,21 @@ function lookupNote(payload: JsonObject, platform: string, root: string): string
   let state: WorktreeState | undefined;
   try { state = readJson(statePath(root, repo)) as unknown as WorktreeState; } catch { state = undefined; }
   const missingDirs: string[] = [];
+  let editedCode = false;
   for (const rawTarget of targets) {
     const abs = realPathOf(resolve(cwd, rawTarget));
     if (!isWithin(abs, repo)) continue;
     const rel = relative(repo, abs).replaceAll("\\", "/");
     if (!rel || classify(repo, rel) !== "code") continue;
+    editedCode = true;
     const dir = posix.dirname(rel);
     if (!isDirCoveredByLookup(dir, state?.lookup_dirs) && !missingDirs.includes(dir)) missingDirs.push(dir);
   }
+  // A subagent's session id does not say which session delegated the edit, so its edit is recorded as ANY_SESSION, which
+  // keeps every session blocked.
+  const subagent = typeof payload.agent_id === "string" || typeof payload.agent_type === "string";
+  const sessionId = subagent ? ANY_SESSION : hookSessionId(payload);
+  if (editedCode && sessionId && !(Array.isArray(state?.editor_sessions) && state.editor_sessions.includes(sessionId))) recordEditorSession(root, repo, sessionId);
   if (!missingDirs.length) return undefined;
   const paths = missingDirs.map((dir) => dir === "." ? "." : `${dir}/`);
   recordLookupDirs(root, repo, paths);

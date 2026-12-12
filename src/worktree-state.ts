@@ -34,6 +34,8 @@ export type WorktreeState = {
   worktree: string;
   baseline: Snapshot & { created_at: string; origin: string };
   unconfirmed_paths?: string[];
+  // Sessions that edited code since the baseline; Stop lets through a session that is not in it (see isForeignSession).
+  editor_sessions?: string[];
   final_check?: FinalCheckRecord;
   reviews: ReviewRecord[];
   pause: { reason: string; at: string } | null;
@@ -352,6 +354,15 @@ export function recordLookupDirs(root: string, repo: string, rawPaths: string[])
   });
 }
 
+export const ANY_SESSION = "*";
+
+export function recordEditorSession(root: string, repo: string, sessionId: string): void {
+  withWorktreeState(root, repo, (state) => {
+    const listed = Array.isArray(state.editor_sessions) ? state.editor_sessions.filter((item): item is string => typeof item === "string") : [];
+    if (!listed.includes(sessionId)) state.editor_sessions = [...listed, sessionId];
+  });
+}
+
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
 function evaluateChanges(root: string, state: WorktreeState, changes: Change[]): Evaluation {
@@ -442,6 +453,7 @@ export function rebaseline(root: string, repo: string, state: WorktreeState, ori
   for (const path of tracked) delete taken.file_digests[path];
   state.baseline = { ...taken, created_at: now(), origin };
   state.lookup_dirs = [];
+  state.editor_sessions = undefined;
   state.review_spec = undefined;
   state.final_check = undefined;
   state.reviews = [];

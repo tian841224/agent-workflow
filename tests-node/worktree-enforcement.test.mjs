@@ -150,6 +150,87 @@ test("missing SessionStart allows docs alone and respects the consecutive block 
   assert.equal(blocked(dirty.stop()), true);
 });
 
+// A session that never edited code is let through while another session's unfinished changes stay in the worktree.
+const edit = (box, sessionId, file = "src/app.js") => box.hook("lookup-context", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: join(box.repo, file) }, session_id: sessionId });
+const editors = (box) => JSON.parse(readFileSync(box.stateFile(), "utf8")).editor_sessions;
+
+test("only a session that edited code is blocked; another session is let through with a one-line note", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "editor");
+  edit(box, "editor", "src/other.js");
+  assert.deepEqual(editors(box), ["editor"], "a session is listed once");
+  const other = box.stop({ session_id: "reader" });
+  assert.equal(blocked(other), false);
+  assert.match(other.systemMessage, /這個 session 未修改/);
+  assert.equal(blocked(box.stop({ session_id: "editor" })), true);
+  assert.equal(blocked(box.stop({ session_id: "reader" })), false, "the reader is let through again, not counted as a block");
+});
+
+test("a second editing session is listed and blocked too, and a pause is not consumed by a session that did not edit", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "first");
+  edit(box, "second");
+  assert.deepEqual(editors(box), ["first", "second"]);
+  assert.equal(blocked(box.stop({ session_id: "second" })), true);
+  assert.equal(box.cli(["pause", "--reason", "等使用者決定"]).status, 0);
+  assert.equal(blocked(box.stop({ session_id: "third" })), false);
+  const paused = box.stop({ session_id: "first" });
+  assert.equal(blocked(paused), false);
+  assert.match(paused.systemMessage, /等使用者決定/);
+});
+
+test("without a usable editor list every session is blocked as before", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(blocked(box.stop({ session_id: "anyone" })), true, "no editor recorded");
+  edit(box, "editor");
+  assert.equal(blocked(box.stop({ session_id: "" })), true, "no session id in the payload");
+  assert.equal(box.stop({ conversationId: "reader", terminationReason: "NO_TOOL_CALL", session_id: undefined }, "Antigravity").decision, "continue", "Antigravity keeps the current behaviour");
+  for (const broken of ["not a list", [1, null]]) {
+    const state = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+    writeFileSync(box.stateFile(), JSON.stringify({ ...state, editor_sessions: broken }));
+    assert.equal(blocked(box.stop({ session_id: "reader" })), true, JSON.stringify(broken));
+  }
+});
+
+test("a Codex apply_patch records its session as an editor, and a reviewer subagent does not", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const patch = { hook_event_name: "PreToolUse", tool_name: "apply_patch", tool_input: { input: "*** Begin Patch\n*** Update File: src/app.js\n@@\n-x\n+y\n*** End Patch" } };
+  box.hook("review-guard", { ...patch, session_id: "reviewer", agent_type: "code-reviewer" }, "Codex");
+  assert.equal(editors(box), undefined);
+  box.hook("review-guard", { ...patch, session_id: "codex-editor" }, "Codex");
+  assert.deepEqual(editors(box), ["codex-editor"]);
+  assert.equal(blocked(box.stop({ session_id: "other" }, "Codex")), false);
+  assert.equal(blocked(box.stop({ session_id: "codex-editor" }, "Codex")), true);
+});
+
+test("an edit by a subagent keeps every session blocked, since its parent cannot be told from its session id", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.hook("lookup-context", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: join(box.repo, "src/app.js") }, session_id: "child-session", agent_id: "worker-1", agent_type: "general-purpose" });
+  assert.equal(blocked(box.stop({ session_id: "parent-session" })), true, "the parent delegated the edit");
+  assert.equal(blocked(box.stop({ session_id: "child-session" })), true);
+});
+
+test("the editor list starts over with a new baseline", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "editor");
+  assert.equal(box.review().status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop({ session_id: "editor" })), false);
+  assert.deepEqual(editors(box) ?? [], []);
+});
+
 test("an untracked code file is a change; ignored files, images, VCS config and plain docs are not", (t) => {
   const box = sandbox(t);
   box.start();

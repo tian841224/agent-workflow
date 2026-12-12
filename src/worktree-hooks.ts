@@ -3,7 +3,7 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
-import { Evaluation, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -25,6 +25,15 @@ function missingLines(evaluation: Evaluation): string[] {
 function missingSummary(evaluation: Evaluation): string {
   const kinds = new Set(evaluation.missing.map((item) => item.item));
   return [kinds.has("baseline") ? "基準遺失" : "", kinds.has("check") ? "檢查尚未通過" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+}
+
+// A session with an id that is missing from a non-empty, readable editor list did not edit the code that is unfinished.
+// Every other case (listed, no list, a damaged list, no session id, Antigravity) keeps the blocking behaviour.
+function isForeignSession(state: WorktreeState, payload: JsonObject, antigravity: boolean): boolean {
+  const sessionId = hookSessionId(payload);
+  const list = state.editor_sessions;
+  if (antigravity || !sessionId || !Array.isArray(list) || !list.length || list.some((item) => typeof item !== "string")) return false;
+  return !list.includes(sessionId) && !list.includes(ANY_SESSION);
 }
 
 function lockBusyMessage(error: LockBusyError): string {
@@ -125,8 +134,6 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         if (message) state.notices.push(`上一次結束時：${message}`);
         return { allow: true, notices: [] };
       };
-      const pause = state.pause;
-      state.pause = null;
       const evaluation = evaluate(root, worktree, state);
       if (state.unconfirmed_paths) {
         evaluation.missing.unshift({
@@ -135,6 +142,10 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         });
         evaluation.passed = false;
       }
+      // Before the pause is read: a session that is not the editor must not use up the editor's pause.
+      if (!evaluation.passed && isForeignSession(state, payload, antigravity)) return release("agent-workflow stop-check：這個 session 未修改程式，工作樹的未完成變更由修改的 session 負責，已放行。");
+      const pause = state.pause;
+      state.pause = null;
       if (evaluation.passed) {
         state.stop_blocks = null;
         if (evaluation.code.length) rebaseline(root, worktree, state, "condition-a");
