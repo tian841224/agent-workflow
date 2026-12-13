@@ -46,7 +46,7 @@ Style prohibitions without a stated reason ("don't be verbose", banned-phrase li
 ## Register and specificity
 
 - Write at normal volume. `MUST`/`CRITICAL`/caps are a scoped fix for one instruction shown to be underweighted, with its reason; when every rule is critical the markers carry no information and the output turns rigid.
-- Write requirements as requirements: "Include a summary." Hedges like "try to" or "if possible" get read as permission to skip.
+- Write skill steps as direct actions. Keep conditions, constraints and examples that affect decisions. Omit speculative explanations.
 - Match specificity to fragility: judgment tasks get the goal, constraints, and how to verify; exact step scripts only where exactly one sequence is safe (destructive commands, auth, compliance).
 - Examples get copied in length, tone, and structure. Use several varied ones labeled illustrative, or only ones that pin a format-sensitive output.
 

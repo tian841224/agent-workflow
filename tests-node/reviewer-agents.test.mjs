@@ -40,6 +40,7 @@ test("install writes the Codex reviewer definitions without disabling the shell 
     // A Windows checkout may hand the source over with CRLF line ends; TOML reads either.
     const body = installed.replaceAll("\r\n", "\n");
     assert.match(body, new RegExp(`^name = "${role}"\\ndescription = ".+"\\ndeveloper_instructions = """\\n`));
+    assert.match(body, /^description = ".*僅可執行允許清單內的唯讀指令/m);
     assert.match(body, /只能執行唯讀指令/);
     assert.doesNotMatch(body, /shell_tool|\[features\]/);
   }
