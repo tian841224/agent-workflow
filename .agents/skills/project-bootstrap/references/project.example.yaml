@@ -1,0 +1,35 @@
+schema_version: 1
+project:
+  id: inventory
+  name: 庫存管理系統
+  type: multi-repository
+knowledge:
+  repository: example/inventory-specs
+  branch: main
+  entrypoint: docs/knowledge.yaml
+repositories:
+  frontend:
+    repository: example/inventory-frontend
+    type: frontend
+  backend:
+    repository: example/inventory-backend
+    type: backend
+management:
+  provider: github
+  owner: example
+  project_number: 5
+contracts:
+  openapi:
+    repository: example/inventory-specs
+    path: contracts/openapi.yaml
+design:
+  provider: penpot
+  project_id: inventory-ui
+  file_id: inventory-web
+verification:
+  frontend:
+    provider: playwright
+policy:
+  spec_changes: review_required
+  architecture_changes: review_required
+  merge: human_review

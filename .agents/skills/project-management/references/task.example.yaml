@@ -1,0 +1,23 @@
+schema_version: 1
+project_id: inventory
+title: 訂單詳情頁依出貨狀態顯示取消操作
+component: frontend
+specification:
+  revision: "0123456789abcdef0123456789abcdef01234567"
+  references: [REQ-012, BR-008, UI-001]
+dependencies:
+  - example/inventory-specs#12
+scope:
+  - 訂單詳情的取消按鈕、成功與拒絕狀態
+acceptance_criteria:
+  - 未出貨的訂單取消成功後顯示已取消
+  - 已出貨的訂單無法操作取消，並顯示原因
+  - 送出時若訂單剛出貨，顯示拒絕原因並重新取得狀態
+verification: [contract_test, functional, responsive, visual]
+route: /orders/42
+design:
+  provider: penpot
+  file_id: inventory-web
+  board_id: order-detail
+  revision: "1.2.0"
+  snapshot: design/references/order-detail/1.2.0/shipped-desktop.png

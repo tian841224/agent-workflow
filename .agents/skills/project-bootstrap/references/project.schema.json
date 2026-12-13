@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project", "knowledge", "repositories"],
+  "if": { "properties": { "project": { "properties": { "type": { "const": "monorepo" } } } } },
+  "then": {
+    "properties": {
+      "repositories": { "additionalProperties": { "required": ["path"] } }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "repo": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+    "path": { "type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\:]+(?:/[^/\\\\:]+)*$" }
+  },
+  "properties": {
+    "schema_version": { "const": 1 },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "type"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "name": { "$ref": "#/$defs/text" },
+        "type": { "enum": ["single-repository", "monorepo", "multi-repository"] }
+      }
+    },
+    "knowledge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "branch", "entrypoint"],
+      "properties": {
+        "repository": { "$ref": "#/$defs/repo" },
+        "branch": { "$ref": "#/$defs/text" },
+        "entrypoint": { "$ref": "#/$defs/path" }
+      }
+    },
+    "repositories": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repository", "type"],
+        "properties": {
+          "repository": { "$ref": "#/$defs/repo" },
+          "type": { "enum": ["frontend", "backend", "service", "shared", "infrastructure", "fullstack"] },
+          "path": { "$ref": "#/$defs/path" }
+        }
+      }
+    },
+    "management": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "owner", "project_number"],
+      "properties": {
+        "provider": { "const": "github" },
+        "owner": { "$ref": "#/$defs/text" },
+        "project_number": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "contracts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["openapi"],
+      "properties": {
+        "openapi": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repository", "path"],
+          "properties": {
+            "repository": { "$ref": "#/$defs/repo" },
+            "path": { "$ref": "#/$defs/path" }
+          }
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "project_id", "file_id"],
+      "properties": {
+        "provider": { "const": "penpot" },
+        "project_id": { "$ref": "#/$defs/text" },
+        "file_id": { "$ref": "#/$defs/text" }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frontend"],
+      "properties": {
+        "frontend": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider"],
+          "properties": { "provider": { "const": "playwright" } }
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec_changes": { "const": "review_required" },
+        "architecture_changes": { "const": "review_required" },
+        "merge": { "const": "human_review" }
+      }
+    }
+  }
+}

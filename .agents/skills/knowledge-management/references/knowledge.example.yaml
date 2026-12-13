@@ -1,0 +1,14 @@
+schema_version: 1
+project_id: inventory
+entries:
+  REQ-012: # 取消訂單
+    path: docs/flows/cancel-order.md
+    status: Approved
+    references: [BR-008]
+  BR-008: # 已出貨的訂單不得取消
+    path: docs/flows/cancel-order.md
+    status: Approved
+  UI-001: # 訂單詳情頁的取消操作
+    path: design/order-cancel.md
+    status: Approved
+    references: [REQ-012]

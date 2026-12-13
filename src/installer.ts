@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as outputStream } from "node:process";
 import { linkedWithin } from "./path-guard.js";
+import { prepareMcp } from "./installer-mcp.js";
 import { Json, JsonObject, PRODUCT_VERSION, canonicalJson, now, output, readJson, sha256, stateRoot, writeAtomic, writeJson } from "./core.js";
 
-type Platform = "Claude" | "Codex" | "Antigravity";
+export type Platform = "Claude" | "Codex" | "Antigravity";
 type FileRecord = { path: string; sha256: string; kind: string; target?: string };
 type InstallOptions = { action: "Install" | "Repair" | "Verify" | "Uninstall"; target: string; root: string; skills?: string; integrations: string[]; nonInteractive: boolean; dryRun: boolean; claude: string; codex: string; antigravity: string; };
 
@@ -134,8 +135,11 @@ function managedRoots(state: string, previous: JsonObject, requested: string[] =
 }
 // True when `path` or an ancestor up to the outermost managed root containing it is a link.
 function linkedAncestor(path: string, roots: string[]): boolean { return linkedWithin(path, roots) !== undefined; }
+function linkPointsTo(path: string, target: string): boolean {
+  return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) && rootIdentity(resolve(dirname(path), readlinkSync(path))) === rootIdentity(target);
+}
 function linkMatches(path: string, target: string): boolean {
-  return Boolean(lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) && rootIdentity(resolve(dirname(path), readlinkSync(path))) === rootIdentity(target) && existsSync(target);
+  return linkPointsTo(path, target) && existsSync(target);
 }
 function skillEntries(directory: string): Map<string, string> {
   const entries = new Map<string, string>();
@@ -161,7 +165,7 @@ function unchangedSkill(directory: string, previous: JsonObject, kind: string): 
       recorded.some((item) => pathKey(String(item.path)) === pathKey(join(directory, path)) && item.sha256 === digest));
   } catch { return false; }
 }
-function linkSkill(target: string, destination: string, backup: string, records: FileRecord[], dryRun: boolean, roots: string[]): void {
+function linkSkill(target: string, destination: string, backup: string, records: FileRecord[], dryRun: boolean, roots: string[]): (() => void) | undefined {
   if (linkedAncestor(dirname(destination), roots)) throw new Error(`skills root must be an ordinary directory: ${dirname(destination)}`);
   const existing = lstatSync(destination, { throwIfNoEntry: false });
   if (existing?.isSymbolicLink() && !linkMatches(destination, target)) throw new Error(`unexpected skill link: ${destination}; expected ${target}`);
@@ -173,6 +177,15 @@ function linkSkill(target: string, destination: string, backup: string, records:
     catch (error) { if (existing) renameSync(backup, destination); throw error; }
   }
   records.push({ path: destination, target: resolve(target), sha256: sha256(resolve(target)), kind: "platform-skill-link" });
+  if (dryRun || existing?.isSymbolicLink()) return;
+  return () => {
+    if (linkedAncestor(dirname(destination), roots) || (existing && linkedAncestor(backup, roots))) throw new Error("skill path redirected");
+    if (lstatSync(destination, { throwIfNoEntry: false })) {
+      if (!linkPointsTo(destination, target)) throw new Error("skill link replaced");
+      unlinkSync(destination);
+    }
+    if (existing) renameSync(backup, destination);
+  };
 }
 function npmBinDirectory(options: InstallOptions): string | undefined {
   const override = process.env.AGENT_WORKFLOW_CLI_DIR;
@@ -329,7 +342,7 @@ function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonic
     const skillRoot = record.kind === "canonical-skill" ? rewritten.find((root) => key.startsWith(root + sep)) : undefined;
     if (record.kind === "canonical-skill" && !skillRoot) continue;
     if (record.kind === "platform-skill-link") {
-      if (typeof record.target === "string" && safeSkillLink(record, previous, roots) && linkMatches(path, record.target) && !dryRun) unlinkSync(path);
+      if (typeof record.target === "string" && safeSkillLink(record, previous, roots) && linkPointsTo(path, record.target) && !dryRun) unlinkSync(path);
       continue;
     }
     if (record.kind === "platform-entrypoint") {
@@ -367,31 +380,49 @@ function safeSkillLink(record: JsonObject, managed: JsonObject, roots: string[])
   return (Object.keys(platforms) as Platform[]).some((platform) => typeof targets[platform] === "string" && pathKey(record.path as string) === pathKey(join(resolve(targets[platform] as string), ...platforms[platform].skills, name)) && !linkedAncestor(dirname(record.path as string), roots));
 }
 function requiredSkills(value: Record<string, JsonObject>): string[] { return Object.entries(value).filter(([, meta]) => meta.required === true).map(([name]) => name); }
-async function selectSkills(value: Record<string, JsonObject>, options: InstallOptions, previous: JsonObject): Promise<string[]> {
-  let requested = options.skills;
+const sdlcBundle = "agentic-sdlc";
+
+async function askSdlc(enabled: number, total: number): Promise<boolean | undefined> {
+  const hint = enabled === 0 ? "y/N" : enabled === total ? "Y/n" : "y/n，Enter 沿用各平台選擇";
+  const reader = createInterface({ input, output: outputStream });
+  try {
+    outputStream.write("選裝包含 5 個 skill，並設定 GitHub、Penpot、Playwright MCP。\n");
+    for (;;) {
+      const answer = (await reader.question(`是否安裝 AI 驅動的專案生命週期管理系統？[${hint}] `)).trim().toLowerCase();
+      if (!answer) return undefined;
+      if (["y", "yes", "是"].includes(answer)) return true;
+      if (["n", "no", "否"].includes(answer)) return false;
+      outputStream.write("請輸入 y 或 n，或按 Enter 使用預設選擇。\n");
+    }
+  } finally { reader.close(); }
+}
+
+async function selectSkills(value: Record<string, JsonObject>, options: InstallOptions, previous: JsonObject, selected: Platform[]) {
+  const members = Object.keys(value).filter(name => value[name].bundle === sdlcBundle);
   const previousSelection = Array.isArray(previous.selected_skills)
-    ? previous.selected_skills.filter((x): x is string => typeof x === "string" && Boolean(value[x]))
+    ? previous.selected_skills.filter((x): x is string => typeof x === "string" && Object.hasOwn(value, x))
     : [];
-  if (!requested && options.action === "Repair" && Array.isArray(previous.selected_skills)) {
-    requested = previousSelection.length ? previousSelection.join(",") : requiredSkills(value).join(",");
-  }
-  if (!requested && !options.nonInteractive && input.isTTY && outputStream.isTTY) {
-    const names = Object.keys(value);
-    process.stdout.write("請選擇要安裝的 optional skills（可輸入編號並以逗號分隔，0=全部）：\n");
-    names.forEach((name, index) => process.stdout.write(`[${index + 1}] ${name}${value[name].required === true ? "（必裝）" : ""}：${String(value[name].description || "無說明")}\n`));
-    const reader = createInterface({ input, output: outputStream });
-    const answer = (await reader.question("選擇：")).trim(); reader.close();
-    requested = answer === "0" ? "all" : answer.split(",").map((item) => names[Number(item.trim()) - 1]).filter(Boolean).join(",");
-  }
-  // "all" installs every optional skill. With no request at all, a re-install keeps whatever the
-  // previous install selected, because dropping to the required set here would silently uninstall
-  // optional skills the user already had. Only a genuinely fresh install falls back to the
-  // manifest's required set, instead of pulling in every optional skill's reference tree.
-  const fallback = previousSelection.length ? previousSelection : requiredSkills(value);
-  const names = requested === "all" ? Object.keys(value) : !requested ? fallback : requested.split(",").map((item) => item.trim()).filter(Boolean);
-  const unknown = names.filter((name) => !value[name]);
+  const requested = options.skills;
+  const names = requested === "all" ? Object.keys(value) : requested ? requested.split(",").map(item => item.trim()).filter(Boolean) : previousSelection;
+  const unknown = names.filter(name => !Object.hasOwn(value, name));
   if (unknown.length) throw new Error(`unknown skill(s): ${unknown.join(", ")}`);
-  return [...new Set([...names, ...requiredSkills(value)])].sort();
+
+  // The shared selection is a union. The recorded links distinguish prior choices after a single-platform install.
+  const targets = recordedTargets(previous);
+  const links = new Set((Array.isArray(previous.files) ? previous.files : []).flatMap(item =>
+    item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-skill-link" && typeof item.path === "string" ? [pathKey(item.path)] : []));
+  const includesBundle = members.some(name => names.includes(name));
+  let enabled = selected.filter(platform => {
+    if (requested || !targets[platform]) return includesBundle;
+    return members.some(name => links.has(pathKey(join(targets[platform], ...platforms[platform].skills, name))));
+  });
+  if (!requested && members.length && options.action === "Install" && !options.nonInteractive && input.isTTY && outputStream.isTTY) {
+    const choice = await askSdlc(enabled.length, selected.length);
+    if (choice !== undefined) enabled = choice ? selected : [];
+  }
+  const skills = new Set([...names.filter(name => !members.includes(name)), ...requiredSkills(value)]);
+  if (enabled.length) for (const name of members) skills.add(name);
+  return { selectedSkills: [...skills].sort(), enabled };
 }
 const OWN_HOOK_MARKER = "[agent-workflow managed:";
 // Every hook action an install has ever written: the current ones are replaced in place and the
@@ -640,8 +671,11 @@ export async function install(options: InstallOptions): Promise<number> {
   const manifest = readJson(join(source, "adapters", "managed-manifest.json"));
   const retiredSkills = manifest.retired_skills || [];
   if (!Array.isArray(retiredSkills) || retiredSkills.some((name) => typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || skillCatalog[name])) throw new Error("invalid retired_skills: expected non-catalog skill names");
-  const selected = targetPlatforms(options.target); const selectedSkills = await selectSkills(skillCatalog, options, previous); const records: FileRecord[] = []; const notices: string[] = [];
+  const selected = targetPlatforms(options.target);
+  const { selectedSkills, enabled } = await selectSkills(skillCatalog, options, previous, selected);
+  const records: FileRecord[] = []; const notices: string[] = [];
   const canonical = join(home(), ".agents"); const sharedSkills = join(canonical, "skills"); const targetRoots = roots(options);
+  const mcpPlans = enabled.map(platform => ({ platform, ...prepareMcp(platform, targetRoots[platform], guardRoots) }));
   const skillBackup = join(state, "migrations", `skills-${now().replace(/[:.]/g, "-")}-${process.pid}`);
   const imports = new Map<string, string[]>();
   const materializedSkills = new Set(selectedSkills);
@@ -654,6 +688,11 @@ export async function install(options: InstallOptions): Promise<number> {
   // Preflight every exposure before writing: unknown skills have no authoritative version to pick.
   for (const platform of selected) {
     const skillRoot = join(targetRoots[platform], ...platforms[platform].skills);
+    const hookPath = join(targetRoots[platform], ...platforms[platform].hook);
+    if (existsSync(hookPath)) {
+      try { readJson(hookPath); }
+      catch { throw new Error(`Cannot read hook configuration: ${hookPath}`); }
+    }
     if (linkedAncestor(skillRoot, guardRoots)) throw new Error(`skills root must be an ordinary directory: ${skillRoot}`);
     for (const name of retiredSkills as string[]) {
       const destination = join(skillRoot, name); const shared = join(sharedSkills, name);
@@ -672,7 +711,9 @@ export async function install(options: InstallOptions): Promise<number> {
       // Prevent generic pruning from deleting a preserved, user-modified retirement candidate.
       if (!safe) records.push(...oldRecords);
     }
-    const names = new Set(selectedSkills.filter((skill) => !Array.isArray(skillCatalog[skill].platforms) || (skillCatalog[skill].platforms as Json[]).includes(platform)));
+    const names = new Set(selectedSkills.filter(skill =>
+      (skillCatalog[skill].bundle !== sdlcBundle || enabled.includes(platform)) &&
+      (!Array.isArray(skillCatalog[skill].platforms) || (skillCatalog[skill].platforms as Json[]).includes(platform))));
     const recordedLinks = new Set(
       (Array.isArray(previous.files) ? previous.files : [])
         .filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-skill-link" && typeof item.path === "string"))
@@ -681,6 +722,12 @@ export async function install(options: InstallOptions): Promise<number> {
     if (existsSync(skillRoot)) for (const name of readdirSync(skillRoot)) {
       const destination = join(skillRoot, name);
       if (recordedLinks.has(pathKey(destination))) continue;
+      if (skillCatalog[name]?.bundle === sdlcBundle) {
+        if (!names.has(name) && linkPointsTo(destination, join(sharedSkills, name))) {
+          throw new Error(`Unrecorded skill link: ${destination}. Confirm ownership and move the link aside before retrying.`);
+        }
+        continue;
+      }
       const allowed = skillCatalog[name]?.platforms;
       if (!retiredSkills.includes(name) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && (!Array.isArray(allowed) || allowed.includes(platform)) && existsSync(join(destination, "SKILL.md"))) names.add(name);
     }
@@ -712,6 +759,10 @@ export async function install(options: InstallOptions): Promise<number> {
     if (linkedAncestor(shared, guardRoots)) throw new Error(`shared skill must be an ordinary directory: ${shared}`);
     if (existsSync(shared)) skillDigest(shared);
   }
+  for (const plan of mcpPlans) {
+    if (!options.dryRun) plan.apply();
+    notices.push(`${plan.platform} MCP：${plan.added.length ? (options.dryRun ? "預計新增 " : "已新增 ") + plan.added.join("、") : "沿用既有設定"}`);
+  }
   if (!options.dryRun) for (const retire of retirementActions) retire();
   copyFile(join(source, "dist", "agent-workflow.mjs"), join(runtime, "agent-workflow.mjs"), records, "runtime", options.dryRun);
   copyFile(join(source, "dist", "agent-workflow-hook.mjs"), join(runtime, "agent-workflow-hook.mjs"), records, "runtime", options.dryRun);
@@ -730,7 +781,6 @@ export async function install(options: InstallOptions): Promise<number> {
     if (!options.dryRun && existsSync(shared) && skillDigest(sourceSkill) !== skillDigest(shared)) cpSync(shared, join(skillBackup, "canonical", skill), { recursive: true, errorOnExist: true, force: false });
     copyTree(sourceSkill, shared, records, "canonical-skill", options.dryRun);
   }
-  for (const exposure of exposures) linkSkill(join(sharedSkills, exposure.name), exposure.destination, join(skillBackup, exposure.platform, exposure.name), records, options.dryRun, guardRoots);
   const entrySource = existsSync(join(source, "AGENTS.md")) ? join(source, "AGENTS.md") : join(runtime, "AGENTS.md");
   const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
   const previousRoots = { ...targetRoots, ...Object.fromEntries(Object.entries(previousTargets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)])) };
@@ -752,47 +802,62 @@ export async function install(options: InstallOptions): Promise<number> {
       : `@[AGENTS.md](${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")})`;
     entryImports.set(entry, shared);
   }
-  if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), records, options.dryRun, presentSkills, entryImports);
-  const node = process.execPath;
-  const recordedRules = (list: string): string[] => Array.isArray(((previous.claude_permissions || {}) as JsonObject)[list]) ? ((previous.claude_permissions as JsonObject)[list] as string[]).map(String) : [];
-  let claudeAskRecorded = recordedRules("ask"); let claudeAllowRecorded = recordedRules("allow");
-  for (const platform of selected) {
-    const root = targetRoots[platform];
-    const fragment = readJson(join(source, "adapters", platform.toLowerCase(), platform === "Claude" ? "settings.hooks.json" : "hooks.json"));
-    const hooksChanged = mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
-    if (platform === "Codex" && hooksChanged) notices.push(CODEX_REVIEW_NOTICE);
-    if (!options.dryRun && platform !== "Antigravity") removeStaleAgentTemps(join(root, "agents"));
-    if (platform !== "Antigravity") installReviewerAgents(join(source, "adapters", platform.toLowerCase(), "agents"), join(root, "agents"), previous, records, notices, options.dryRun, guardRoots);
-    if (platform === "Claude") {
-      pruneClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
-      const rules = readJson(join(source, "adapters", "claude", "settings.permissions.json")).permissions as JsonObject;
-      claudeAskRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "ask", (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
-      claudeAllowRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "allow", [reviewCopyReadRule(state)], claudeAllowRecorded, options.dryRun, true);
+  const undoBundleLinks: { destination: string; undo: () => void }[] = [];
+  try {
+    for (const { name, platform, destination } of exposures) {
+      const undo = linkSkill(join(sharedSkills, name), destination, join(skillBackup, platform, name), records, options.dryRun, guardRoots);
+      if (undo && skillCatalog[name]?.bundle === sdlcBundle) undoBundleLinks.push({ destination, undo });
     }
-  }
-  const rewrittenSkillRoots = [...materializedSkills].map((skill) => join(sharedSkills, skill));
-  pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, options.dryRun, guardRoots);
-  // A single-platform repair must keep the other platforms visible to Verify and Uninstall.
-  for (const item of Array.isArray(previous.files) ? previous.files : []) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as FileRecord;
-    if (typeof record.path !== "string" || records.some((current) => pathKey(current.path) === pathKey(record.path))) continue;
-    // `records` already holds the full file list of every canonical skill rewritten this run. A
-    // source-deleted file still on disk with its recorded hash could not be removed; keeping its
-    // record lets the next run retry.
-    if (record.kind === "canonical-skill" && rewrittenSkillRoots.some((root) => pathKey(record.path).startsWith(pathKey(root) + sep))) {
-      let removalPending = false;
-      try { removalPending = existsSync(record.path) && sha256(readFileSync(record.path)) === record.sha256; } catch { /* an unreadable file is not retried */ }
-      if (!removalPending) continue;
+    if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), records, options.dryRun, presentSkills, entryImports);
+    const node = process.execPath;
+    const recordedRules = (list: string): string[] => Array.isArray(((previous.claude_permissions || {}) as JsonObject)[list]) ? ((previous.claude_permissions as JsonObject)[list] as string[]).map(String) : [];
+    let claudeAskRecorded = recordedRules("ask"); let claudeAllowRecorded = recordedRules("allow");
+    for (const platform of selected) {
+      const root = targetRoots[platform];
+      const fragment = readJson(join(source, "adapters", platform.toLowerCase(), platform === "Claude" ? "settings.hooks.json" : "hooks.json"));
+      const hooksChanged = mergeHook(fragment, join(root, ...platforms[platform].hook), runtime, state, node, options.dryRun, platform);
+      if (platform === "Codex" && hooksChanged) notices.push(CODEX_REVIEW_NOTICE);
+      if (!options.dryRun && platform !== "Antigravity") removeStaleAgentTemps(join(root, "agents"));
+      if (platform !== "Antigravity") installReviewerAgents(join(source, "adapters", platform.toLowerCase(), "agents"), join(root, "agents"), previous, records, notices, options.dryRun, guardRoots);
+      if (platform === "Claude") {
+        pruneClaudeOrchestrationDirectory(join(root, ...platforms[platform].hook), state, options.dryRun);
+        const rules = readJson(join(source, "adapters", "claude", "settings.permissions.json")).permissions as JsonObject;
+        claudeAskRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "ask", (rules.ask as string[]) || [], claudeAskRecorded, options.dryRun);
+        claudeAllowRecorded = ensureClaudeRules(join(root, ...platforms[platform].hook), "allow", [reviewCopyReadRule(state)], claudeAllowRecorded, options.dryRun, true);
+      }
     }
-    const inSelectedPlatform = selected.some((platform) => pathKey(record.path).startsWith(pathKey(previousRoots[platform]) + sep) || pathKey(record.path).startsWith(pathKey(targetRoots[platform]) + sep));
-    if (!inSelectedPlatform && record.kind !== "runtime" && record.kind !== "cli-shim" && record.kind !== "canonical-template") records.push(record);
+    const rewrittenSkillRoots = [...materializedSkills].map((skill) => join(sharedSkills, skill));
+    pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, options.dryRun, guardRoots);
+    // A single-platform repair must keep the other platforms visible to Verify and Uninstall.
+    for (const item of Array.isArray(previous.files) ? previous.files : []) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as FileRecord;
+      if (typeof record.path !== "string" || records.some((current) => pathKey(current.path) === pathKey(record.path))) continue;
+      // `records` already holds the full file list of every canonical skill rewritten this run. A
+      // source-deleted file still on disk with its recorded hash could not be removed; keeping its
+      // record lets the next run retry.
+      if (record.kind === "canonical-skill" && rewrittenSkillRoots.some((root) => pathKey(record.path).startsWith(pathKey(root) + sep))) {
+        let removalPending = false;
+        try { removalPending = existsSync(record.path) && sha256(readFileSync(record.path)) === record.sha256; } catch { /* an unreadable file is not retried */ }
+        if (!removalPending) continue;
+      }
+      const inSelectedPlatform = selected.some((platform) => pathKey(record.path).startsWith(pathKey(previousRoots[platform]) + sep) || pathKey(record.path).startsWith(pathKey(targetRoots[platform]) + sep));
+      if (!inSelectedPlatform && record.kind !== "runtime" && record.kind !== "cli-shim" && record.kind !== "canonical-template") records.push(record);
+    }
+    const targets = { ...previousTargets, ...Object.fromEntries(selected.map((name) => [name, targetRoots[name]])) } as Record<string, string>;
+    // Recorded after this run wrote into the targets, so the real path is the one Verify and Uninstall
+    // compare against to decide whether a recorded target can still be trusted as a managed root.
+    const targetRealpaths = Object.fromEntries(Object.entries(targets).filter(([, path]) => typeof path === "string").map(([name, path]) => [name, realTarget(path)]));
+    if (!options.dryRun) writeJson(managedPath, { schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded, allow: claudeAllowRecorded }, files: records });
+  } catch (error) {
+    const incomplete: string[] = [];
+    for (const { destination, undo } of undoBundleLinks.reverse()) {
+      try { undo(); }
+      catch { incomplete.push(destination); }
+    }
+    if (incomplete.length) throw new Error(`${(error as Error).message}\nCould not restore: ${incomplete.join(", ")}`, { cause: error });
+    throw error;
   }
-  const targets = { ...previousTargets, ...Object.fromEntries(selected.map((name) => [name, targetRoots[name]])) } as Record<string, string>;
-  // Recorded after this run wrote into the targets, so the real path is the one Verify and Uninstall
-  // compare against to decide whether a recorded target can still be trusted as a managed root.
-  const targetRealpaths = Object.fromEntries(Object.entries(targets).filter(([, path]) => typeof path === "string").map(([name, path]) => [name, realTarget(path)]));
-  if (!options.dryRun) writeJson(managedPath, { schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded, allow: claudeAllowRecorded }, files: records });
   const integrations = options.integrations;
   const native = integrations.length ? integrations.map((name) => installUpstreamIntegration(name, source, selected, options)) : null;
   const failed = native?.some((item) => (item.results as Json[]).some((result) => (result as JsonObject).status === "failed")) || false;

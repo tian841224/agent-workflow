@@ -59,7 +59,32 @@
     },
     "project-bootstrap": {
       "required": true,
-      "description": "專案沒有入口規則、開發規範文件或一條指令可跑的測試，或現有規範與實際架構不符時使用。"
+      "description": "初始化產品與 project.yaml、建立或補齊專案開發規範與測試入口時使用。"
+    },
+    "project-planning": {
+      "required": false,
+      "bundle": "agentic-sdlc",
+      "description": "討論產品需求、商業規則、架構取捨或 Roadmap，以及需求、畫面或排程定案時使用。"
+    },
+    "project-management": {
+      "required": false,
+      "bundle": "agentic-sdlc",
+      "description": "管理 GitHub Projects、Issues、任務依賴與進度，或核對合併狀態時使用。"
+    },
+    "knowledge-management": {
+      "required": false,
+      "bundle": "agentic-sdlc",
+      "description": "建立或查閱產品共用規格、商業規則與決策，或分析知識版本變更對任務的影響時使用。"
+    },
+    "design-management": {
+      "required": false,
+      "bundle": "agentic-sdlc",
+      "description": "建立或修改 Penpot 原生設計稿、核准設計快照，或依設計版本驗收前端任務時使用。"
+    },
+    "task-execution": {
+      "required": false,
+      "bundle": "agentic-sdlc",
+      "description": "接手、恢復指定 Issue 或持續處理專案 Ready 任務時使用。"
     },
     "delegation": {
       "required": true,

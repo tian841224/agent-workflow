@@ -1,9 +1,16 @@
 ---
 name: project-bootstrap
-description: "專案沒有入口規則、開發規範文件或一條指令可跑的測試，或現有規範與實際架構不符時使用。"
+description: "初始化產品與 project.yaml、建立或補齊專案開發規範與測試入口時使用。"
 ---
 
 # Project Bootstrap
+
+只補開發規範、測試或修正失準文件時，直接走下方流程，不建立產品資源。
+
+建立產品、串聯多個 repo 或補齊平台關聯時，先確認目前平台是否已選裝「AI 驅動的專案生命週期管理系統」。
+
+- 已選裝且需求未定時，先交給 [project-planning](../project-planning/SKILL.md)。產品範圍定案並完成下方探索與決策後，依[專案入口](references/manifest.md)直接透過 MCP 建立或沿用協作資源，用讀回結果建立或更新 `project.yaml`。
+- 未選裝時，說明缺少的選裝項目，先完成可獨立處理的開發規範與測試工作。
 
 ## 1. 探索與審查（先唯讀）
 
@@ -23,6 +30,8 @@ description: "專案沒有入口規則、開發規範文件或一條指令可跑
 不把尚未全面檢查、單純缺少文件、或與個人偏好不同視為 blocking。沒有 blocking 時直接進入文件建立，不要求額外核准。
 
 ## 3. 建立或補齊契約
+
+以下針對個別實作 repo。已有共用產品規格或 OpenAPI 時，保留來源與版本引用，個別文件只補實作細節。
 
 - 使用 [project-docs](../project-docs/SKILL.md) 的單一文件來源及 [doc-types](../project-docs/references/doc-types.md) 的 docs 佈局、frontmatter、covers 與索引；優先建立或補齊 `docs/architecture.md`。
 - 依已確認事實按需補充 module、flow、api、decision 文件；不要批次建立空白範本。Decision 文件僅在符合 doc-types 的三項條件時建立。

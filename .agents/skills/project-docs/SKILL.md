@@ -46,6 +46,8 @@ Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的�
 
 ## 2. Review 前：更新文件
 
+專案入口已指定共用規格、商業規則或 OpenAPI 來源時，直接核對受影響條目。已選裝 [knowledge-management](../knowledge-management/SKILL.md) 時，依該技能分析版本影響。下列 flow 與 API 文件對共用部分只引用該版本和位置，保留 repo 自身實作說明，避免兩處維護同一契約。
+
 實作完成後、送 review 前，依 Lookup 結果處理：
 
 | 查詢結果 | 處理 |

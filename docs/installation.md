@@ -1,3 +1,11 @@
+---
+description: 各平台的安裝、更新與移除步驟，以及選裝技能與 MCP 設定
+covers:
+  - src/installer.ts
+  - src/installer-mcp.ts
+  - adapters/managed-manifest.json
+---
+
 # 安裝與維護
 
 [回到首頁](../README.md)
@@ -19,7 +27,7 @@
    npm run build
    ```
 
-2. 執行安裝，依提示選擇選用的 skills：
+2. 執行安裝，依提示決定是否選裝 [AI 驅動的專案生命週期管理系統](#ai-驅動的專案生命週期管理系統)。
 
    ```powershell
    npm run setup
@@ -52,6 +60,23 @@
 Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` 定義到各自的 `agents/`；派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，模型由主 agent 依 delegation skill 判斷。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 
 技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink，同一技能的修改由所有適用平台共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。細節見 [managed skill installation](modules/managed-skill-installation.md)。
+
+## AI 驅動的專案生命週期管理系統
+
+`npm run setup` 只問一次，選擇套用到本次指定的平台。首次安裝按 Enter 預設選否，重裝按 Enter 沿用上次選擇。`repair` 和非互動安裝不詢問，未指定 `--skills` 時沿用已存選擇。
+
+- **否**（`n`）只安裝 14 個核心技能，包含 `project-bootstrap` 和 `project-docs`。重裝改選否時，移除所選平台上 5 個選裝技能的受管連結，保留共用技能檔案和 MCP 設定。
+- **是**（`y`）一併安裝 `project-planning`、`knowledge-management`、`project-management`、`design-management`、`task-execution`，並補齊下表的 MCP 設定。使用範例見[產品開發流程](flows/project-lifecycle.md)。
+
+需要明確指定時，`node dist/agent-workflow.mjs install --skills workflow` 只裝核心，`node dist/agent-workflow.mjs install --skills all` 安裝全部。指定組內任一技能也會選取整組。
+
+| MCP | 新增的設定 | 使用前準備 |
+| --- | --- | --- |
+| GitHub | [官方遠端服務](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)，包含 `projects` 工具組 | 在所用平台完成 GitHub 授權。 |
+| Penpot | `http://127.0.0.1:4401/mcp` | 啟動[本機 MCP 服務](https://help.penpot.app/mcp/)，在設計檔內連接 Penpot 外掛。 |
+| Playwright | `npx -y @playwright/mcp@0.0.87 --isolated --headless` | 確認平台可執行 `npx`，並備妥 [Playwright MCP](https://github.com/microsoft/playwright-mcp) 所需的瀏覽器。 |
+
+安裝器保留同名 MCP 設定。若選取平台的 MCP 設定檔無法解析，安裝器會在寫入前停止並指出檔案，修正後即可重跑。`verify` 不測試 MCP 連線，請在平台的 MCP 清單確認工具可用。
 
 ## 更新與移除
 

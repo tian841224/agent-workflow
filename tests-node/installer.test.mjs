@@ -24,6 +24,272 @@ function delegationFixture(copySource = false, prefix) {
   return { root, source, run, manifestPath: join(source, "adapters", "managed-manifest.json") };
 }
 
+const sdlcSkills = ["design-management", "knowledge-management", "project-management", "project-planning", "task-execution"];
+
+test("a fresh install only exposes core skills and leaves MCP alone", () => {
+  const { root, run } = delegationFixture();
+  const installed = run("install");
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(JSON.parse(installed.stdout).selected_skills.length, 14);
+  for (const name of sdlcSkills) {
+    assert.equal(existsSync(join(root, "home", ".agents", "skills", name)), false);
+    assert.ok(!readFileSync(join(root, "home", ".agents", "AGENTS.md"), "utf8").includes("skills/" + name + "/"));
+  }
+  for (const path of [["claude", ".claude.json"], ["codex", "config.toml"], ["gemini", "config", "mcp_config.json"]]) {
+    assert.equal(existsSync(join(root, ...path)), false);
+  }
+  assert.equal(run("verify").status, 0);
+});
+
+test("one selected member installs all lifecycle skills and contracts on all three platforms", () => {
+  const { root, run } = delegationFixture();
+  const installed = run("install", "All", ["--skills", "project-planning"]);
+  assert.equal(installed.status, 0, installed.stderr);
+  const selected = JSON.parse(installed.stdout).selected_skills;
+  const contracts = {
+    "project-bootstrap": "project", "knowledge-management": "knowledge", "project-management": "task"
+  };
+  for (const platform of ["claude", "codex", join("gemini", "config")]) {
+    const skills = join(root, platform, "skills");
+    for (const name of ["project-planning", "design-management", "task-execution", ...Object.keys(contracts)]) {
+      assert.ok(selected.includes(name), name);
+      assert.ok(existsSync(join(skills, name, "SKILL.md")), platform + "/" + name);
+    }
+    for (const [name, base] of Object.entries(contracts)) {
+      for (const suffix of [".schema.json", ".example.yaml"]) {
+        const asset = join(name, "references", base + suffix);
+        assert.deepEqual(readFileSync(join(skills, asset)), readFileSync(join(".agents", "skills", asset)));
+      }
+    }
+  }
+  assert.ok(existsSync(join(root, "codex", "config.toml")));
+});
+
+test("interactive setup asks once, defaults to no, remembers yes and preserves MCP on opt-out", () => {
+  const { root, run } = delegationFixture();
+  const state = join(root, "state");
+  const config = join(root, "home", ".codex", "config.toml");
+  const tty = "process.stdin.isTTY = process.stdout.isTTY = true";
+  function prompt(answer, expectedCount) {
+    const result = spawnSync(process.execPath, [
+      "--import", "data:text/javascript," + encodeURIComponent(tty), "dist/agent-workflow.mjs", "install",
+      "--target-agent", "Codex", "--state-root", state
+    ], { env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: state, AGENT_WORKFLOW_CLI_DIR: join(root, "cli") },
+      encoding: "utf8", input: answer + "\n", timeout: 15000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.split("是否安裝 AI 驅動的專案生命週期管理系統").length, 2, result.stdout);
+    assert.equal(JSON.parse(readFileSync(join(state, "managed-runtime.json"), "utf8")).selected_skills.length, expectedCount);
+  }
+  prompt("", 14);
+  assert.equal(existsSync(config), false);
+  prompt("y", 19);
+  const configured = readFileSync(config, "utf8");
+  prompt("", 19);
+  prompt("n", 14);
+  for (const name of sdlcSkills) assert.equal(existsSync(join(root, "home", ".codex", "skills", name)), false);
+  assert.equal(readFileSync(config, "utf8"), configured);
+  assert.equal(run("verify").status, 0);
+});
+
+test("repair respects separate platform choices and leaves unrelated skills in place", () => {
+  const { root, run } = delegationFixture();
+  assert.equal(run("install", "All", ["--skills", "all"]).status, 0);
+  const disabled = run("install", "Codex", ["--skills", "workflow"]);
+  assert.equal(disabled.status, 0, disabled.stderr);
+  for (const name of sdlcSkills) assert.equal(existsSync(join(root, "codex", "skills", name)), false);
+  const custom = join(root, "codex", "skills", "task-execution");
+  mkdirSync(custom);
+  writeFileSync(join(custom, "SKILL.md"), "user skill");
+  const repaired = run("repair");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  for (const name of sdlcSkills) {
+    assert.ok(existsSync(join(root, "claude", "skills", name, "SKILL.md")), name);
+    assert.ok(existsSync(join(root, "gemini", "config", "skills", name, "SKILL.md")), name);
+    if (name !== "task-execution") assert.equal(existsSync(join(root, "codex", "skills", name)), false);
+  }
+  assert.equal(readFileSync(join(custom, "SKILL.md"), "utf8"), "user skill");
+  assert.equal(run("verify").status, 0);
+});
+
+test("an MCP edit during setup cannot leave unrecorded skill links after a core-only retry", () => {
+  const { root, run } = delegationFixture();
+  const config = join(root, "codex", "config.toml");
+  mkdirSync(join(root, "codex"));
+  writeFileSync(config, "# initial");
+  const edit = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      const original = read(path, ...args);
+      if (path === process.env.TEST_CONFIG && original === "# initial") fs.writeFileSync(path, "# edited");
+      return original;
+    };
+    syncBuiltinESMExports();
+  `;
+  const failed = spawnSync(process.execPath, [
+    "--import", "data:text/javascript," + encodeURIComponent(edit), "dist/agent-workflow.mjs",
+    "install", "--skills", "all", "--target-agent", "Codex", "--codex-target", join(root, "codex")
+  ], { encoding: "utf8", env: { ...isolatedHome(root), TEST_CONFIG: config,
+    AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /MCP configuration changed/);
+  assert.equal(readFileSync(config, "utf8"), "# edited");
+  assert.equal(run("install", "Codex", ["--skills", "workflow"]).status, 0);
+  for (const name of sdlcSkills) assert.equal(existsSync(join(root, "codex", "skills", name)), false, name);
+});
+
+test("invalid platform hooks stop setup before any MCP or skill writes", () => {
+  const { root, run } = delegationFixture();
+  const hooks = join(root, "codex", "hooks.json");
+  mkdirSync(join(root, "codex"));
+  writeFileSync(hooks, "{");
+  const first = run("install", "All", ["--skills", "all"]);
+  assert.notEqual(first.status, 0);
+  assert.ok(first.stderr.includes(hooks), first.stderr);
+  assert.equal(existsSync(join(root, "claude", ".claude.json")), false);
+  writeFileSync(hooks, "{}");
+  assert.equal(run("install", "All", ["--skills", "workflow"]).status, 0);
+  for (const name of sdlcSkills) assert.equal(existsSync(join(root, "codex", "skills", name)), false);
+});
+
+test("opting out removes a dangling managed link before another platform restores its target", () => {
+  const { root, run } = delegationFixture();
+  assert.equal(run("install", "Codex", ["--skills", "all"]).status, 0);
+  const directory = join(root, "home", ".agents", "skills", "design-management");
+  renameSync(directory, directory + ".saved");
+  assert.equal(run("install", "Codex", ["--skills", "workflow"]).status, 0);
+  assert.equal(run("install", "Claude", ["--skills", "all"]).status, 0);
+  assert.equal(existsSync(join(root, "codex", "skills", "design-management")), false);
+});
+
+test("a dangling shared link cannot silently become active after another platform opts in", () => {
+  const { root, run } = delegationFixture();
+  const custom = join(root, "codex", "skills", "design-management");
+  const shared = join(root, "home", ".agents", "skills", "design-management");
+  mkdirSync(join(root, "codex", "skills"), { recursive: true });
+  mkdirSync(shared, { recursive: true });
+  symlinkSync(shared, custom, process.platform === "win32" ? "junction" : "dir");
+  rmSync(shared, { recursive: true });
+  const core = run("install", "Codex", ["--skills", "workflow"]);
+  assert.notEqual(core.status, 0);
+  assert.ok(core.stderr.includes(custom), core.stderr);
+  assert.ok(lstatSync(custom).isSymbolicLink());
+  unlinkSync(custom);
+  assert.equal(run("install", "Codex", ["--skills", "workflow"]).status, 0);
+  assert.equal(run("install", "Claude", ["--skills", "all"]).status, 0);
+  assert.equal(existsSync(custom), false);
+});
+
+for (const action of ["intact", "removed", "replaced", "redirected-backup", "missing-target"]) test(`a failed state write restores a user's directory when safe (link ${action})`, () => {
+  const { root, run } = delegationFixture();
+  const custom = join(root, "codex", "skills", "design-management");
+  mkdirSync(custom, { recursive: true });
+  writeFileSync(join(custom, "SKILL.md"), "private skill");
+  const fail = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    let backup;
+    fs.renameSync = (from, to) => {
+      if (from === process.env.LINK) backup = to;
+      if (to.endsWith("managed-runtime.json")) {
+        if (process.env.ACTION === "missing-target") {
+          const target = fs.realpathSync(process.env.LINK);
+          rename(target, target + ".saved");
+        } else if (process.env.ACTION !== "intact") fs.unlinkSync(process.env.LINK);
+        if (process.env.ACTION === "replaced") fs.mkdirSync(process.env.LINK);
+        if (process.env.ACTION === "redirected-backup") {
+          rename(backup, backup + ".original");
+          fs.symlinkSync(backup + ".original", backup, process.platform === "win32" ? "junction" : "dir");
+        }
+        throw new Error("state write interrupted");
+      }
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `;
+  const result = spawnSync(process.execPath, [
+    "--import", "data:text/javascript," + encodeURIComponent(fail), "dist/agent-workflow.mjs", "install",
+    "--skills", "all", "--target-agent", "Codex", "--codex-target", join(root, "codex")
+  ], { encoding: "utf8", env: { ...isolatedHome(root), LINK: custom, ACTION: action,
+    AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+  assert.match(result.stderr, /state write interrupted/);
+  if (action === "redirected-backup") {
+    assert.ok(result.stderr.includes(custom), result.stderr);
+    assert.equal(lstatSync(custom, { throwIfNoEntry: false }), undefined);
+    const migrations = join(root, "state", "migrations");
+    const backup = join(migrations, readdirSync(migrations)[0], "Codex", "design-management");
+    assert.ok(lstatSync(backup).isSymbolicLink());
+    assert.equal(readFileSync(join(backup + ".original", "SKILL.md"), "utf8"), "private skill");
+    assert.equal(existsSync(join(root, "codex", "skills", "project-management")), false);
+    return;
+  }
+  assert.equal(lstatSync(custom).isSymbolicLink(), false);
+  if (action === "replaced") {
+    assert.ok(result.stderr.includes(custom), result.stderr);
+    assert.deepEqual(readdirSync(custom), []);
+  } else assert.equal(readFileSync(join(custom, "SKILL.md"), "utf8"), "private skill");
+  assert.equal(run("install", "Codex", ["--skills", "workflow"]).status, 0);
+  assert.equal(existsSync(join(root, "codex", "skills", "project-management")), false);
+});
+
+for (const blocked of [false, true]) {
+  test(`Claude link failure preserves permission ownership and attempts every rollback (blocked=${blocked})`, () => {
+    const { root, run } = delegationFixture();
+    const target = join(root, "claude");
+    const retained = join(target, "skills", "task-execution");
+    const fail = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const { symlinkSync, unlinkSync } = fs;
+      fs.symlinkSync = (source, dest, type) => {
+        if (dest.endsWith("workflow")) throw new Error("link interrupted");
+        return symlinkSync(source, dest, type);
+      };
+      fs.unlinkSync = path => {
+        if (path === process.env.BLOCKED_LINK) throw new Error("locked");
+        return unlinkSync(path);
+      };
+      syncBuiltinESMExports();
+    `;
+    const failed = spawnSync(process.execPath, [
+      "--import", "data:text/javascript," + encodeURIComponent(fail), "dist/agent-workflow.mjs", "install",
+      "--skills", "all", "--target-agent", "Claude", "--claude-target", target
+    ], { encoding: "utf8", env: { ...isolatedHome(root), BLOCKED_LINK: blocked ? retained : "",
+      AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+    assert.match(failed.stderr, /link interrupted/);
+    if (blocked) {
+      assert.ok(failed.stderr.includes(retained), failed.stderr);
+      const retry = run("install", "Claude", ["--skills", "workflow"]);
+      assert.notEqual(retry.status, 0);
+      assert.ok(retry.stderr.includes(retained), retry.stderr);
+      assert.ok(lstatSync(retained).isSymbolicLink());
+    }
+    assert.equal(existsSync(join(target, "skills", "design-management")), false);
+    assert.equal(run("install", "Claude", ["--skills", "all"]).status, 0);
+    assert.equal(run("uninstall", "Claude").status, 0);
+    const permissions = JSON.parse(readFileSync(join(target, "settings.json"), "utf8")).permissions;
+    assert.deepEqual(permissions?.ask ?? [], []);
+    assert.deepEqual(permissions?.allow ?? [], []);
+  });
+}
+
+test("adding platforms follows the most recent selection without changing installed platforms", () => {
+  const { root, run } = delegationFixture();
+  assert.equal(run("install", "Claude", ["--skills", "all"]).status, 0);
+  assert.equal(run("install", "Codex").status, 0);
+  assert.ok(existsSync(join(root, "codex", "config.toml")));
+  for (const name of sdlcSkills) assert.ok(existsSync(join(root, "codex", "skills", name)));
+  assert.equal(run("install", "Codex", ["--skills", "workflow"]).status, 0);
+  assert.equal(run("install", "Antigravity").status, 0);
+  assert.equal(existsSync(join(root, "gemini", "config", "mcp_config.json")), false);
+  for (const name of sdlcSkills) {
+    assert.ok(existsSync(join(root, "claude", "skills", name)));
+    assert.equal(existsSync(join(root, "gemini", "config", "skills", name)), false);
+  }
+});
+
 test("verify rejects missing Node metadata even for an isolated install", () => {
   const { root, run } = delegationFixture();
   assert.equal(run("install", "Claude").status, 0);
@@ -1164,9 +1430,9 @@ test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own
   assert.match(JSON.stringify(repaired["user-own-hook"]), /user's own stop hook/);
 });
 
-test("every skill of the catalog, git-commit included, is required", () => {
+test("only the five Agentic SDLC skills are optional", () => {
   const skills = JSON.parse(readFileSync("adapters/managed-manifest.json", "utf8")).skills;
-  assert.deepEqual(Object.entries(skills).filter(([, meta]) => meta.required !== true).map(([name]) => name), []);
+  assert.deepEqual(Object.keys(skills).filter(name => !skills[name].required).sort(), sdlcSkills);
   assert.equal(skills["git-commit"].required, true);
 });
 
@@ -1257,8 +1523,7 @@ test("doc-coauthoring is retired from the catalog", () => {
 
 // A sandbox copy of the repository is the install source, so a test can delete a skill file from
 // the source after the first install without touching the real tree.
-// A copy of the package whose manifest marks the named skills optional: every skill of the real catalog is required,
-// so the optional-skill paths of the installer are exercised on a copy.
+// Mark additional skills optional only in the sandbox.
 function packageCopy(source, optionalSkills = []) {
   mkdirSync(join(source, "dist"), { recursive: true });
   for (const bundle of ["agent-workflow.mjs", "agent-workflow-hook.mjs"]) copyFileSync(join("dist", bundle), join(source, "dist", bundle));

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Issue task v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "project_id", "title", "component", "specification",
+    "dependencies", "scope", "acceptance_criteria", "verification"
+  ],
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "list": {
+      "type": "array", "uniqueItems": true, "minItems": 1, "items": { "$ref": "#/$defs/text" }
+    },
+    "sha": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" }
+  },
+  "properties": {
+    "schema_version": { "const": 1 },
+    "project_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "title": { "$ref": "#/$defs/text" },
+    "component": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "specification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "references"],
+      "properties": {
+        "revision": { "$ref": "#/$defs/sha" },
+        "contract_revision": { "$ref": "#/$defs/sha" },
+        "references": {
+          "type": "array", "uniqueItems": true, "minItems": 1,
+          "items": { "type": "string", "pattern": "^(REQ|BR|ADR|PDR|UI|DEV|INC)-[0-9]{3,}$" }
+        }
+      }
+    },
+    "dependencies": {
+      "type": "array", "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*#[1-9][0-9]*$" }
+    },
+    "scope": { "$ref": "#/$defs/list" },
+    "acceptance_criteria": { "$ref": "#/$defs/list" },
+    "verification": { "$ref": "#/$defs/list" },
+    "route": { "type": "string", "pattern": "^/[^\\s]*$" },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "file_id", "board_id", "revision", "snapshot"],
+      "properties": {
+        "provider": { "const": "penpot" },
+        "file_id": { "$ref": "#/$defs/text" },
+        "board_id": { "$ref": "#/$defs/text" },
+        "revision": { "$ref": "#/$defs/text" },
+        "snapshot": { "type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\:]+(?:/[^/\\\\:]+)*$" }
+      }
+    }
+  },
+  "if": {
+    "anyOf": [
+      { "required": ["design"] },
+      { "required": ["route"] },
+      { "properties": { "component": { "const": "frontend" } } },
+      { "properties": { "specification": { "properties": {
+        "references": { "contains": { "pattern": "^UI-" } }
+      } } } }
+    ]
+  },
+  "then": {
+    "required": ["route", "design"],
+    "properties": {
+      "specification": { "properties": {
+        "references": { "contains": { "pattern": "^UI-" } }
+      } },
+      "verification": { "allOf": [
+        { "contains": { "const": "functional" } },
+        { "contains": { "const": "responsive" } },
+        { "contains": { "const": "visual" } }
+      ] }
+    }
+  }
+}

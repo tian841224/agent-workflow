@@ -5,7 +5,9 @@ covers:
   - adapters/managed-manifest.json
   - adapters/codex/
   - src/installer.ts
+  - src/installer-mcp.ts
   - tests-node/installer.test.mjs
+  - tests-node/installer-mcp.test.mjs
   - tests-node/cli-install.test.mjs
   - tests-node/skills.test.mjs
   - tests-node/claude-delegation.test.mjs
@@ -38,7 +40,7 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 
 - `skills.<name>.platforms` 是可選的非空平台清單，值為 `Claude`、`Codex`、`Antigravity`；省略時適用所有平台。無效清單使安裝失敗，避免錯誤設定被當成全平台安裝。
 - 選取的技能保存於 canonical `~/.agents/skills`；建立平台連結時套用清單，不連結整個 skills 根目錄。
-- 目前 catalog 的技能都未設定 `platforms`，適用 Claude Code、Codex 與 Antigravity 全平台，全部都是必裝（`git-commit` 也是，`commit-context` hook 會讀它）。
+- 三個平台共用 14 個必裝技能，包含 `commit-context` hook 會讀的 `git-commit`。標記 `bundle: "agentic-sdlc"` 的 5 個技能整組選裝，操作方式見[安裝與維護](../installation.md#ai-驅動的專案生命週期管理系統)。
 - Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；另補一條只涵蓋 review 內容副本目錄的 `permissions.allow` Read 規則，讓 Claude reviewer 讀得到副本；細節見 [platform hooks](platform-hooks.md)。
 - `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能，以及 v8 整併或刪除的 8 個技能（併入 `spec`、`architecture`、`testing`、`diagnosing-bugs` 或 `workflow`）；完整名單以 manifest 為準。
 - Repair／Install 只處理選取平台：舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除；舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。canonical 實體保留供回復。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報；dry-run 只回報 `planned`，未選取平台維持原狀。
@@ -47,6 +49,24 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 - 選取平台內既有的有效技能（根目錄有 `SKILL.md` 且名稱合法）也轉為共用實體連結。已安裝的 catalog 技能以 repo 更新 canonical；這不會額外將未選取的 optional 技能加入其他平台。非 catalog 技能合併缺少的檔案，不覆寫既有檔案；同一路徑內容不同時失敗並保留原狀。`.system` 與 plugin cache 不在這個流程內。
 - 普通平台目錄先改名保存到 state 的 `migrations/skills-<timestamp>-<pid>/<platform>/<name>`，再建立連結；連結建立失敗會還原原目錄，不退回副本。跨磁碟改名不支援時保留原目錄並失敗。
 - repo 是 catalog 技能的更新來源；canonical 內容不同時先完整備份到同一批次的 `canonical/<name>`。既有額外檔案保留。來源已刪除的檔案在更新該技能時處理：雜湊與紀錄相同就從 canonical 移除，並移除因此變空的子目錄；使用者改過的保留為額外檔案；已不存在的不做檔案操作。三種情況的紀錄都從 managed state 移除；雜湊相同卻刪除失敗的檔案保留紀錄，下次安裝再試。回復時先停止安裝器操作，移除平台連結再將備份目錄搬回原路徑；需回復共用版本時使用 canonical 備份。
+
+### AI 驅動的專案生命週期管理系統
+
+互動式 `install` 未指定 `--skills` 時詢問一次。明確選是、`--skills all` 或指定組內任一技能會啟用整組並設定 MCP。選否或只指定核心技能會移除本次所選平台的套件受管連結，同名的個人技能不匯入，共用實體和 MCP 設定保留。共用入口包含任一平台仍在使用的技能指標，載入時以目前平台的技能連結判斷是否選裝。
+
+按 Enter、非互動安裝與 `repair` 未指定技能時，已安裝的平台依 `managed-runtime.json` 的連結紀錄各自還原選擇。新增平台沿用 `selected_skills`，這是上次操作所選平台的技能聯集。沒有紀錄時只裝核心。
+
+`src/installer-mcp.ts` 在安裝寫入前檢查所有啟用平台的設定，只補缺少的 `github`、`penpot`、`playwright`。設定路徑含連結、解析失敗或無法合併時指出檔案。寫入前再次核對原文，若有變動就停止。各平台依序寫入，全部完成後才建立技能連結。中途失敗時已補入的 MCP 設定會保留，確認內容後可重跑。`--dry-run` 在 `notices` 列出預計新增的名稱。MCP 設定由各平台持有，解除安裝時保留。
+
+| 平台 | 設定位置 | 合併方式 |
+| --- | --- | --- |
+| Claude Code | 預設 `~/.claude.json`，自訂目錄用 `<target>/.claude.json` | JSON 的 `mcpServers` |
+| Antigravity | `<target>/config/mcp_config.json` | JSON 的 `mcpServers` |
+| Codex | `<target>/config.toml` | 保留原文並附加缺少的 `[mcp_servers.<名稱>]` 區段，重新解析確認。若 `mcp_servers` 使用無法擴充的行內表格，請先改成分段寫法。 |
+
+安裝器同時預檢各選取平台既有 hook 設定檔的 JSON 格式。技能連結建立後才更新平台權限。建立連結或儲存安裝紀錄失敗時，逐項撤回本次新建、目標仍相符的選裝技能連結。連結已消失且路徑安全時也會將原有技能目錄從備份搬回。回復失敗時一併列出原始錯誤與未復原的路徑。其他已完成的設定寫入保留。
+
+只裝核心時，若有未納管的連結指向同名共用技能，即使目標不存在，安裝器也會停止並指出路徑。確認歸屬後，先將該連結移出平台技能目錄，再重試安裝。保留連結指向的共用目錄與備份。
 
 ### Native agents
 
