@@ -14,10 +14,13 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 ## 流程
 
-1. **規格確認**：依 [spec](../spec/SKILL.md) 判斷要不要規格與確認。
-2. **實作與測試**：依 [testing](../testing/SKILL.md) 的測試流程；符合 [architecture](../architecture/SKILL.md) 的觸發條件時先做設計檢查。
-3. **文件同步**：review 前依 [project-docs](../project-docs/SKILL.md) 更新涵蓋改動路徑的文件，reviewer 會核對。
-4. **Review**：依 [review.md](review.md)。
+1. **規格**：小修改依 `AGENTS.md` 直接做。其餘沿用已確認的規格與例子，缺漏或實質變更依 [spec](../spec/SKILL.md) 一併確認。
+2. **實作**：非小修改符合 [architecture](../architecture/SKILL.md) 的觸發條件時先做設計檢查。依 [testing](../testing/SKILL.md) 開發與驗證。
+3. **文件**：改動影響文件正確性或需新增時，依 [project-docs](../project-docs/SKILL.md) 同步。
+4. **審查**：專案要求獨立 review 時直接依 [review.md](review.md)。其餘依下列條件擇一：
+   - 純非邏輯微調（文案、註解、log 文字、格式、不改行為的型別或 lint 修正）記錄 `agent-workflow review-mark --skip-reason "<理由>"`。
+   - 符合入口的低風險邏輯小修改，只讀 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 自查，通過後用同一指令記錄結論與紅轉綠結果。一個實作檔加一個測試檔算多檔。
+   - 其他變更、自查有疑慮或觸及資安邊界，依 [review.md](review.md)。
 5. **最後的檢查**：review 全部通過後依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check`。
 6. **結束回報**：說明變更、檢查指令與結果、review 結果。列出驗證缺口、未完成事項與影響。略過檢查或 review 時說明理由，非獨立 review 或自查放行須標明。簡單任務可合併敘述。
 

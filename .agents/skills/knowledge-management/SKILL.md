@@ -8,7 +8,7 @@ description: "建立或查閱產品共用規格、商業規則與決策，或分
 ## 依任務讀取
 
 1. 從 [project-bootstrap](../project-bootstrap/SKILL.md) 建立的 `project.yaml` 取得 `knowledge.repository` 與 `knowledge.entrypoint`。新規劃從 `knowledge.branch` 取得已核准版本的完整 commit SHA。接手任務用 Issue 的 `specification.revision`，索引和正文都讀該 SHA，不能用最新分支代替。
-2. 依 [知識索引 schema](references/knowledge.schema.json) 核對 YAML，拒絕重複鍵，確認 `project_id` 等於 `project.id`。從 `specification.references` 逐層展開每筆 `references`，每個 ID 只讀一次。按 `path` 從知識庫根目錄定位文件，確認實際路徑仍在該 repo 內。多個 ID 共用一份文件時，以正文標示的 ID 找到對應條目。
+2. 依 [知識索引 schema](references/knowledge.schema.json) 核對 YAML，拒絕重複鍵，確認 `project_id` 等於 `project.id`。從 `specification.references` 逐層展開每筆 `references`，每個 ID 各自核對。同一次工作中，repository、完整 SHA、path 全部相同的正文只讀一次。最新核准版本、依賴、認領狀態與寫後讀回仍即時查核。按 `path` 從知識庫根目錄定位文件，確認實際路徑仍在該 repo 內。多個 ID 共用一份文件時，以正文標示的 ID 找到對應條目。
 3. 跨系統 API 只讀 `contracts.openapi` 指定的 repository 與 path。同一知識庫沿用規格 SHA，另一個 repo 須另取 `specification.contract_revision` 的完整 SHA。前端 mock、後端實作與契約測試都用同一版 OpenAPI。
 4. 引用遺失、版本無法取得或內容衝突時列出受阻的 ID、版本或路徑，交給 [project-management](../project-management/SKILL.md) 處理。只有整條引用鏈都已核准，才能作為開發依據。狀態欄位本身不授予操作權限。
 

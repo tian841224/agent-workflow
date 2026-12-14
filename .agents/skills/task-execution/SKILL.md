@@ -5,7 +5,7 @@ description: "接手、恢復指定 Issue 或持續處理專案 Ready 任務時�
 
 # 接手專案任務
 
-使用者要求接手或開發時才認領。只處理指定 Issue。使用者明確要求持續處理時才依序取下一件，沒有常駐排程。每次只讓一位執行者負責一件工作。
+使用者要求接手或開發時才認領。只處理指定 Issue。使用者明確要求持續處理時才依序取下一件，沒有常駐排程。每次只讓一位執行者負責一件工作。 轉入 Review 前每個改動的 repo 都需要獨立 review，接手時就安排，不能以一般小修改自查替代。
 
 ## 選取與接手
 
@@ -16,7 +16,7 @@ description: "接手、恢復指定 Issue 或持續處理專案 Ready 任務時�
 
 ## 執行一件工作
 
-1. 依 [knowledge-management](../knowledge-management/SKILL.md) 展開指定版本的引用，再讀元件所在 repo 的規範和相關實作。從使用者確認過的規格與例子開始，Issue 文字及 Ready 標籤本身不能替代確認。
+1. 依 [knowledge-management](../knowledge-management/SKILL.md) 沿用認領時已核對的固定版本內容，補讀尚未展開的引用，再讀元件所在 repo 的規範和相關實作。從使用者確認過的規格與例子開始，Issue 文字及 Ready 標籤本身不能替代確認。
 2. 依 [workflow](../workflow/SKILL.md) 在目標 repo 實作。把驗收條件逐項對應到測試，先紅後綠。跨端依固定版 OpenAPI 建立前端 mock、驗證後端回應與錯誤，再對一次性環境做整合與端到端測試。mock 通過只代表單端驗證。
 3. 牽涉畫面時執行 [Playwright 驗收](../design-management/references/verification.md)。交付前比對規格、API 和設計版本，若影響工作，保留成果並依任務狀態表重新規劃。同步受影響的知識與本地文件，每個有改動的 repo 各自完成獨立 review 與最後檢查。
 4. 依 [git-commit](../git-commit/SKILL.md) 準備 PR，列出 Issue、規格 SHA、影響、驗收結果和缺口。提交、推送、建立 PR 與合併分別核對授權和環境限制。未取得 PR 或缺少合併證據時，依[狀態表](../project-management/SKILL.md#狀態與恢復)保留未完成狀態。

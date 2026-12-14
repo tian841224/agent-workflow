@@ -5,7 +5,7 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 
 # Architecture
 
-兩種用法：**設計**由實作者在動手前做，決定新程式放哪、要不要先整理；**診斷**由 reviewer 或應使用者要求做，以原始碼為證據判斷既有或修改後的結構。兩者用同一套術語與判準。
+共同判準見下。實作前讀「設計」，reviewer 依檢查表核對相關條目。使用者要求評估既有架構時直接讀 [診斷](diagnosis.md)，略過實作步驟。
 
 ## 術語
 
@@ -60,7 +60,6 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 ## 診斷
 
 - **Reviewer 的架構檢查**：每次 review 都做，項目見 [review-checklists](../workflow/review-checklists.md) 的「架構」列；只對本次變更提出 finding。
-- **架構評估**（使用者要求判斷既有架構時使用，只診斷不實作）：讀 [diagnosis.md](diagnosis.md)。
 
 ## 規範條目
 

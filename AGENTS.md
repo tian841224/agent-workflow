@@ -8,7 +8,7 @@
 
 修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下 review 紀錄與通過的 `agent-workflow final-check`，或執行暫停。純文件與唯讀分析直接處理。
 
-**小修改**同時符合：只改既有檔案的局部邏輯，不新增檔案、模組、依賴或對外介面；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義（例：修正文案、調整常數、修一個條件判斷、補 log；反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查）。小修改跳過事前成本（正式規格、設計檢查、動手前文件評估），保留測試；**低風險邏輯小修改**（單檔局部、不碰上述敏感面且已有紅轉綠測試）由主 agent 依檢查表自查後，可用 `agent-workflow review-mark --skip-reason "<自查結論與理由>"` 略過獨立 subagent 直接執行 `final-check`，純非邏輯變更亦同。
+**小修改**同時符合：只改既有檔案的局部邏輯，不新增檔案、模組、依賴或對外介面；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義（例：修正文案、調整常數、修一個條件判斷、補 log；反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查）。小修改省略正式規格、設計檢查與事前文件評估，保留測試。**低風險邏輯小修改**限單檔局部、不涉及對外契約且有紅轉綠測試，自查與純非邏輯變更依 workflow 分流。
 
 ## 硬護欄
 
@@ -19,7 +19,7 @@
 - 非小修改在規格與具體例子經使用者明確確認前，不修改程式、測試或設定。同一範圍內沿用已確認的規格與例子。
 - 開發時不碰真實環境，包含共用的 dev／staging 資料庫。凡非本次建立且用完刪除的環境，只準備步驟交給使用者。唯一例外是目前平台已選裝的專案生命週期流程，依 [workflow 的真實環境規則](.agents/skills/workflow/real-env.md) 操作已確認的 GitHub 與 Penpot 協作資源。
 - 改過程式後要停下來詢問使用者時，先執行 `agent-workflow pause --reason "<理由>"` 再回覆。
-- 所有中文自然語言輸出一律使用臺灣慣用繁體中文，不使用簡體字或中國特有用語；技術詞彙沒有自然臺灣譯名時保留英文，保留程式碼與技術術語；中文敘述用全形標點，語氣自然直接；圖示能明顯提高理解時才用 ASCII。套用本次對話的用詞清單。若 hook 未注入且尚未讀取，首次輸出中文前先讀[用詞清單](.agents/skills/localization-tw/references/vocabulary.md)。<!-- skill:localization-tw -->
+- 所有中文自然語言輸出一律使用臺灣慣用繁體中文，不使用簡體字或中國特有用語；技術詞彙沒有自然臺灣譯名時保留英文，保留程式碼與技術術語；中文敘述用全形標點，語氣自然直接；圖示能明顯提高理解時才用 ASCII。套用本次對話的用詞清單。若 hook 未注入且尚未讀取，首次輸出中文前只讀[用詞清單](.agents/skills/localization-tw/references/vocabulary.md) 的 `lint:start` 至 `lint:end` 區塊，疑義再查其他章節。<!-- skill:localization-tw -->
 
 ## 測試
 
@@ -40,7 +40,7 @@
 
 ## Code review
 
-流程與 finding 的等級處理依 [review](.agents/skills/workflow/review.md)。
+獨立審查與 finding 的等級處理依 [review](.agents/skills/workflow/review.md)。
 
 ## Pointers
 
