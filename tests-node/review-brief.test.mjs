@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -17,7 +17,7 @@ const UTIL = "export function helper(x) {\n  return x * 2;\n}\n";
 const CARD = (name, covers = "src/") => `---\ndoc_type: module\ndescription: ${name} 的說明，改到 ${covers} 前先讀\ncovers:\n  - ${covers}\n---\n# ${name}\n\n## Responsibility\nx\n## Entrypoints\nx\n## Flow\nx\n## Shared state\nx\n## Invariants and gotchas\nx\n## Unverified\nx\n`;
 
 function fixture(t, { checklist = true, homeName = "home" } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "agent-workflow-brief-"));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-workflow-brief-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const state = join(base, "state");
