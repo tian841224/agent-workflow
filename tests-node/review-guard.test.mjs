@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -102,7 +102,7 @@ function lookupFixture(t, { viaSymlink = false, extraCards = 0 } = {}) {
   mkdirSync(join(real, "repo", "src", "ledger"), { recursive: true });
   mkdirSync(join(real, "repo", "docs", "modules"), { recursive: true });
   const repo = viaSymlink ? join(base, "link", "repo") : join(real, "repo");
-  if (viaSymlink) symlinkSync(real, join(base, "link"), "dir");
+  if (viaSymlink) symlinkSync(real, join(base, "link"), process.platform === "win32" ? "junction" : "dir");
   const env = { ...process.env, AGENT_WORKFLOW_STATE_ROOT: state, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
   writeFileSync(join(repo, "src", "app.js"), "export const a = 1;\n");
   writeFileSync(join(repo, "src", "ledger", "entry.js"), "export const e = 1;\n");
@@ -114,20 +114,20 @@ function lookupFixture(t, { viaSymlink = false, extraCards = 0 } = {}) {
   assert.equal(spawnSync("git", ["-C", repo, "add", "-A"], { env }).status, 0);
   assert.equal(spawnSync("git", ["-C", repo, "commit", "-q", "-m", "init"], { env }).status, 0);
   const run = (command, platform, input) => {
-    const result = spawnSync(process.execPath, [hook, command, "--platform", platform, "--state-root", state], { cwd: repo, env, encoding: "utf8", input: JSON.stringify({ cwd: repo, ...input }) });
+    const result = spawnSync(process.execPath, [hook, command, "--platform", platform, "--state-root", state], { cwd: repo, env, encoding: "utf8", input: JSON.stringify({ cwd: repo, session_id: "lookup-session", ...input }) });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim() ? JSON.parse(result.stdout) : undefined;
   };
   // What each platform does for an edit: Claude's PostToolUse hook answers with the result of the edit, Codex's PreToolUse guard before the patch.
   const edit = (platform, input) => platform === "Claude" ? run("lookup-context", "Claude", { hook_event_name: "PostToolUse", ...input }) : run("review-guard", "Codex", { hook_event_name: "PreToolUse", ...input });
-  const lookup = (paths) => spawnSync(process.execPath, [cli, "project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", paths, "--state-root", state], { cwd: repo, env, encoding: "utf8" });
-  const recordedDirs = () => JSON.parse(readFileSync(join(state, "worktrees", readdirSync(join(state, "worktrees")).find((name) => name.endsWith(".json"))), "utf8")).lookup_dirs;
-  return { repo, run, edit, lookup, recordedDirs };
+  const lookup = (paths) => spawnSync(process.execPath, [cli, "project-doc", "--action", "Lookup", "--repo-root", repo, "--paths", paths, "--state-root", state], { cwd: repo, env: { ...env, CODEX_THREAD_ID: "lookup-session", CLAUDE_CODE_SESSION_ID: "" }, encoding: "utf8" });
+  const cover = (name, path) => writeFileSync(join(repo, "docs", "modules", name + ".md"), MODULE_CARD.replace("  - src/", "  - " + path));
+  return { repo, run, edit, lookup, cover };
 }
 const noteOf = (result) => result?.hookSpecificOutput?.additionalContext;
 const patch = (path) => ({ tool_name: "apply_patch", tool_input: { patch: `*** Begin Patch\n*** Update File: ${path}\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch` } });
 
-test("the first edit of a code file directory gets the related documents with the result of the edit, nothing is held back, and the same directory gets no second note", (t) => {
+test("the first code edit gets all related documents and later edits skip documents already shown in this session", (t) => {
   const { repo, edit, run } = lookupFixture(t);
 
   // Pure doc edit gets nothing.
@@ -142,11 +142,11 @@ test("the first edit of a code file directory gets the related documents with th
   assert.match(note, /^- docs\/notes\.md（提到這個路徑、沒有卡片）$/m, "a document that only mentions the path is listed by path alone");
   assert.match(note.split("\n").at(-1), /^收尾順序：review → final-check → 結束。$/);
 
-  // The directory is recorded, so the next edits there and a Codex patch to it get nothing.
+  // Subsequent edits match only documents that the session has already seen.
   assert.equal(edit("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "ledger", "entry.js") } }), undefined);
   assert.equal(edit("Claude", { tool_name: "Write", tool_input: { file_path: join(repo, "src", "ledger", "other.js") } }), undefined);
   assert.equal(edit("Codex", patch("src/ledger/entry.js")), undefined);
-  assert.match(noteOf(edit("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "app.js") } })), /docs\/modules\/app\.md/, "a sibling directory has not been looked up");
+  assert.equal(edit("Claude", { tool_name: "Edit", tool_input: { file_path: join(repo, "src", "app.js") } }), undefined);
   assert.equal(run("review-guard", "Claude", { hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: join(repo, "src", "fresh", "x.js") } }), undefined, "Claude's PreToolUse never holds an edit");
 });
 
@@ -170,23 +170,77 @@ test("the note lists every related document without a cap, the ones whose card c
   assert.doesNotMatch(note, /前 5 筆/);
 });
 
-test("a directory that no document covers, and a file in the repository root, get no note but are recorded as looked up", (t) => {
-  const { edit, recordedDirs } = lookupFixture(t);
+test("exact file cards work at the root and uncovered files stay silent", (t) => {
+  const { edit, cover } = lookupFixture(t);
+  cover("top", "main.js");
   assert.equal(edit("Codex", patch("lib/new.js")), undefined);
-  assert.equal(edit("Codex", patch("main.js")), undefined);
-  assert.deepEqual(recordedDirs(), [".", "lib"]);
+  assert.match(noteOf(edit("Codex", patch("main.js"))), /modules\/top\.md/);
   assert.equal(edit("Codex", patch("lib/new.js")), undefined);
 });
 
-test("moving a file into a directory that was not looked up gets the note for the destination directory", (t) => {
-  const { edit } = lookupFixture(t);
+test("a move includes the destination file card without repeating shared documents", (t) => {
+  const { edit, cover } = lookupFixture(t);
+  cover("destination", "src/moved/entry.js");
   assert.match(noteOf(edit("Codex", patch("src/ledger/entry.js"))), /docs\/modules\/app\.md/);
   const move = edit("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/ledger/entry.js\n*** Move to: src/moved/entry.js\n@@\n-export const a = 1;\n+export const a = 2;\n*** End Patch" } });
   assert.match(noteOf(move), /編輯 src\/moved/);
-  assert.match(noteOf(move), /docs\/modules\/app\.md/);
+  assert.match(noteOf(move), /docs\/modules\/destination\.md/);
+  assert.doesNotMatch(noteOf(move), /docs\/modules\/app\.md/);
 });
 
-test("a repository reached through a symbolic link gets one note, and the Lookup command run through the link records the real directory", (t) => {
+test("a manual lookup of one file leaves its sibling's own card and unindexed note discoverable", (t) => {
+  const { repo, edit, lookup, cover } = lookupFixture(t);
+  cover("first", "src/app.js");
+  cover("second", "src/second.js");
+  writeFileSync(join(repo, "docs", "second-note.md"), "# Details\nSee src/second.js\n");
+  const first = lookup("src/app.js");
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /first\.md/);
+  const second = noteOf(edit("Codex", patch("src/second.js")));
+  assert.match(second, /modules\/second\.md/);
+  assert.match(second, /second-note\.md/);
+  assert.doesNotMatch(second, /modules\/(?:app|first)\.md/);
+  assert.match(noteOf(edit("Codex", { ...patch("src/app.js"), session_id: "another" })), /modules\/first\.md/);
+});
+
+test("one patch matches each exact file and lists their common card once", (t) => {
+  const { edit, cover } = lookupFixture(t);
+  cover("first", "src/app.js");
+  cover("second", "src/second.js");
+  const note = noteOf(edit("Codex", { tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Update File: src/app.js\n*** Add File: src/second.js\n*** End Patch" } }));
+  assert.match(note, /modules\/first\.md/);
+  assert.match(note, /modules\/second\.md/);
+  assert.equal(note.match(/modules\/app\.md/g).length, 1);
+});
+
+test("a file beyond the unindexed lookup limit can still surface a note on the next edit", (t) => {
+  const { edit, repo } = lookupFixture(t);
+  writeFileSync(join(repo, "docs", "tail.md"), "# Tail\nSee src/file201.js\n");
+  const entries = Array.from({ length: 201 }, (_, index) => `*** Add File: src/file${index + 1}.js\n+export {};`).join("\n");
+  const initial = noteOf(edit("Codex", { tool_name: "apply_patch", tool_input: { patch: `*** Begin Patch\n${entries}\n*** End Patch` } }));
+  assert.match(initial, /modules\/app\.md/);
+  assert.doesNotMatch(initial, /docs\/tail\.md/);
+  const later = noteOf(edit("Codex", patch("src/file201.js")));
+  assert.match(later, /docs\/tail\.md/);
+  assert.doesNotMatch(later, /modules\/app\.md/);
+  assert.equal(edit("Codex", patch("src/file201.js")), undefined);
+});
+
+test("a pending change keeps its baseline but compaction clears the current session's lookup history", (t) => {
+  const { edit, run, repo } = lookupFixture(t);
+  run("session-start", "Codex", {});
+  const target = patch("src/app.js");
+  assert.match(noteOf(edit("Codex", target)), /modules\/app\.md/);
+  writeFileSync(join(repo, "src", "app.js"), "export const a = 2;\n");
+  const other = { ...target, session_id: "other" };
+  assert.match(noteOf(edit("Codex", other)), /modules\/app\.md/);
+  run("session-start", "Codex", { source: "compact" });
+  assert.match(noteOf(edit("Codex", target)), /modules\/app\.md/);
+  assert.equal(edit("Codex", other), undefined);
+  assert.equal(run("stop-check", "Codex", {}).decision, "block");
+});
+
+test("a repository reached through a symbolic link gets one note, including when the CLI already listed the document", (t) => {
   const { repo, edit } = lookupFixture(t, { viaSymlink: true });
   const target = join(repo, "src", "app.js");
   const first = edit("Claude", { tool_name: "Edit", tool_input: { file_path: target } });
@@ -195,7 +249,7 @@ test("a repository reached through a symbolic link gets one note, and the Lookup
 
   const manual = lookupFixture(t, { viaSymlink: true });
   assert.equal(manual.lookup("src/").status, 0);
-  assert.equal(manual.edit("Claude", { tool_name: "Edit", tool_input: { file_path: join(manual.repo, "src", "app.js") } }), undefined, "project-doc --action Lookup run through the link records the real directory");
+  assert.equal(manual.edit("Claude", { tool_name: "Edit", tool_input: { file_path: join(manual.repo, "src", "app.js") } }), undefined);
 });
 
 test("a file that does not exist yet under a linked repository gets the note for its nearest existing directory", (t) => {

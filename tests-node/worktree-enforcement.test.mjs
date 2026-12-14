@@ -86,7 +86,7 @@ function sandbox(t) {
   const specFile = join(base, "spec.md");
   writeFileSync(specFile, "使用者的原始需求原文與確認過的規格\n");
   const box = {
-    base, repo, state, git, write, read, hook, cli,
+    base, repo, state, env, git, write, read, hook, cli,
     start: (payload = {}) => hook("session-start", { hook_event_name: "SessionStart", source: "startup", ...payload }),
     stop: (payload = {}, platform = "Claude") => hook("stop-check", { hook_event_name: "Stop", ...payload }, platform),
     // The final check is refused until the review passes, so a test reviews before it calls these.
@@ -244,6 +244,44 @@ test("a shell change is attributed when another session's shell command starts, 
   box.write("src/app.js", "export const value = 3;\n");
   shell(box, "second");
   assert.deepEqual(editors(box).sort(), ["editor", "first"]);
+});
+
+function singleScanHook(box, command, payload) {
+  const trace = join(box.base, "git-events.json");
+  writeFileSync(trace, "");
+  const result = spawnSync(process.execPath, [hookBundle, command, "--platform", "Codex", "--state-root", box.state], {
+    cwd: box.repo, encoding: "utf8", env: { ...box.env, GIT_TRACE2_EVENT: trace },
+    input: JSON.stringify({ cwd: box.repo, ...payload })
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const starts = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(e => e.event === "start");
+  assert.equal(starts.filter(e => e.argv.includes("status")).length, 1);
+  assert.equal(starts.filter(e => e.argv.includes("--show-toplevel")).length, 1);
+  return result.stdout.trim() ? JSON.parse(result.stdout) : {};
+}
+
+test("consecutive shell probes and a following Codex edit each need only one working tree scan", (t) => {
+  const box = sandbox(t);
+  box.start();
+  shell(box, "first");
+  singleScanHook(box, "review-guard", { tool_name: "Bash", tool_input: { command: "ls" }, session_id: "second" });
+  box.write("src/app.js", "export const value = 2;\n");
+  singleScanHook(box, "review-guard", { tool_name: "apply_patch", tool_input: { path: "src/app.js" }, session_id: "third" });
+  assert.deepEqual(editors(box).sort(), ["second", "third"]);
+});
+
+test("Stop attributes the last shell edit in a single scan before deciding which sessions to block", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  edit(box, "first");
+  shell(box, "last");
+  box.write("src/generated.js", "export const generated = 1;\n");
+  assert.equal(blocked(singleScanHook(box, "stop-check", { hook_event_name: "Stop", session_id: "last" })), true);
+  assert.deepEqual(editors(box).sort(), ["first", "last"]);
+  shell(box, "reader", "Bash", "ls");
+  assert.equal(blocked(singleScanHook(box, "stop-check", { hook_event_name: "Stop", session_id: "reader" })), false);
+  assert.equal(blocked(box.stop({ session_id: "first" })), true);
 });
 
 test("a shell command that only changes documents does not make its session an editor", (t) => {
@@ -997,7 +1035,7 @@ test("switching branches does not count the other branch's files, and the agent'
 test("a fast-forward pull does not count the pulled files as the agent's changes, and the agent's own unreviewed file stays tracked", (t) => {
   const box = sandbox(t);
   const upstream = join(box.base, "upstream");
-  const env = { ...process.env, ...GIT_ENV };
+  const env = box.env;
   const run = (cwd, ...args) => { const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" }); assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`); };
   run(box.base, "clone", "-q", box.repo, upstream);
   writeFileSync(join(upstream, "src", "app.js"), "export const value = 7;\n");

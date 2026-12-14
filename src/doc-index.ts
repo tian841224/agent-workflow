@@ -184,7 +184,7 @@ const GENERIC_NAMES = new Set(["src", "lib", "internal", "cmd", "test", "tests",
 // millions of entries; past this the result is partial and says so, and the agent searches by name itself.
 const UNINDEXED_VISIT_LIMIT = 20000;
 // Request paths turned into keys; more than this and the rest are not matched (the result says so).
-const UNINDEXED_PATH_LIMIT = 200;
+export const UNINDEXED_PATH_LIMIT = 200;
 
 const isUnindexedCandidate = (name: string, next: string, base: string): boolean => name.endsWith(".md") && (isWithin(next, base) || name.toLowerCase() === "readme.md");
 

@@ -1,12 +1,12 @@
 // `project-doc`: Lookup routes paths to the project documents that cover them, Check validates one
 // document's format, List and Stale inspect the whole docs tree, Index rewrites the generated index
-// block of the architecture document. Nothing here records state.
+// block of the architecture document. Lookup can mark the returned documents as seen in this session.
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { git, isWithin, option, output, realPathOf, stateRoot, writeAtomic, type OptionValue } from "./core.js";
 import { applyIndex, architectureDocs, cardWarnings, checkDocument, docs, indexLines, lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { linkedWithin } from "./path-guard.js";
-import { recordLookupDirs, worktreeRoot } from "./worktree-state.js";
+import { lookupHistory, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
 const paths = (o: Options) => option(o, "paths").split(",").map((v) => v.trim()).filter(Boolean);
@@ -28,17 +28,23 @@ export function projectDoc(options: Options): number {
   if (action === "List") { output(result); return 0; }
   if (action === "Stale") { output(result.filter((item) => { const rel = relative(root, String(item.path)); const covered = Array.isArray(item.covers) ? item.covers.map(String) : []; const docTime = Number(git(root, ["log", "-1", "--format=%ct", "--", rel]).stdout || 0); const codeTime = covered.length ? Number(git(root, ["log", "-1", "--format=%ct", "--", ...covered]).stdout || 0) : 0; return codeTime > docTime; })); return 0; }
   const requested = paths(options);
-  const repo = worktreeRoot(root);
-  if (repo && requested.length) {
-    // worktreeRoot is git's real path, so the requested paths are resolved from the real root too.
-    const realRoot = realPathOf(root);
-    const resolvedPaths = requested.map((p) => {
-      const abs = resolve(realRoot, p);
-      return /[\\/]$/.test(p) ? `${abs}/` : abs;
-    });
-    recordLookupDirs(resolve(option(options, "state-root", stateRoot())), repo, resolvedPaths);
+  const found = { ...lookupDocs(root, docRoot, requested, result), ...relatedUnindexed(root, docRoot, requested) };
+  // Without a session identity a manual lookup must not silence another editor's hints. Only mark returned
+  // documents, since the CLI can truncate related_unindexed and a later edit may find more.
+  const session = process.env.CLAUDE_CODE_SESSION_ID || process.env.CODEX_THREAD_ID;
+  if (session && requested.length) {
+    const listed = [...found.docs as { path: string }[], ...found.related_unindexed as { path: string }[]];
+    const repo = listed.length && worktreeRoot(realPathOf(root));
+    if (repo) {
+      const shown = listed.map(doc => realPathOf(resolve(root, doc.path))).filter(path => isWithin(path, repo))
+        .map(path => relative(repo, path).replaceAll("\\", "/"));
+      withWorktreeState(resolve(option(options, "state-root", stateRoot())), repo, state => {
+        const history = lookupHistory(state, session);
+        history.docs = [...new Set([...history.docs, ...shown])];
+      });
+    }
   }
-  output({ ...lookupDocs(root, docRoot, requested, result), ...relatedUnindexed(root, docRoot, requested) }); return 0;
+  output(found); return 0;
 }
 
 // Writes the generated index into the architecture document. Without one the index is only printed,

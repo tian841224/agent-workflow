@@ -9,7 +9,7 @@ description: "改動會讓專案 `docs/` 失準、新增功能流程、對外 AP
 
 ## 1. 動手前：Lookup 與評估
 
-Claude／Codex 第一次編輯某目錄的程式檔時，hook 會自動附上全部相關文件，日常開發免去事前重複執行 CLI；探索階段、用 shell 修改或 Antigravity 上才執行：
+Claude／Codex 編輯時依實際程式檔案提示相關文件。已查過且未變動的內容沿用。規格探索、用 shell 修改或 Antigravity 上，先依預計改動的檔案路徑一次查詢：
 
 ```text
 agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本次要動的路徑>'
@@ -39,7 +39,7 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 | 命中，但入口、流程骨架、業務規則、共用狀態、契約或假設不符 | 原地更新受影響區塊 |
 | `uncovered` | 符合跨模組流程、公開契約、共用狀態、重要入口、決策或難恢復脈絡才新建；單純 bug fix、簡單 CRUD 或實作細節不建 |
 
-要新建或大幅改寫文件時讀 [doc-types.md](references/doc-types.md)（`docs/` 佈局、各類型區塊、卡片與 `Check`／`Stale`／`Index`）。新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`。
+要新建或大幅改寫文件時，只讀 [doc-types.md](references/doc-types.md) 的路由、卡片、檢查與索引、建立與關聯細節，另讀目標類型的章節。新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`。
 
 ## 3. Review 時
 

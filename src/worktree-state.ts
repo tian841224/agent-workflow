@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { JsonObject, git, isWithin, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { JsonObject, git, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
 import { isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
 
@@ -54,8 +54,8 @@ export type WorktreeState = {
   notices: string[];
   // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
   stop_blocks: { count: number; signature: string } | null;
-  // Repo-relative directories for which project-doc --action Lookup has already been run under this baseline.
-  lookup_dirs?: string[];
+  // An exact path can match a card that its directory or a sibling did not. Only shown documents are shared across paths.
+  lookups?: Record<string, { files: string[]; docs: string[] }>;
   updated_at: string;
 };
 export type ChangeStatus = "added" | "modified" | "deleted";
@@ -321,67 +321,26 @@ export function remedyCommand(root: string, command: string, rest: string): stri
   return `agent-workflow ${command}${resolve(root) === stateRoot() ? "" : ` --state-root ${quoteArg(root)}`} ${rest}`.trim();
 }
 
-export function normalizeLookupDir(repo: string, rawPath: string): string | undefined {
-  const trimmed = rawPath.trim();
-  if (!trimmed) return undefined;
-  const normalized = trimmed.replaceAll("\\", "/");
-  const isExplicitDir = normalized === "." || normalized === "./" || normalized.endsWith("/");
-  const abs = resolve(repo, trimmed);
-  if (!isWithin(abs, repo)) return undefined;
-  const rel = relative(repo, abs).replaceAll("\\", "/");
-  if (!rel || rel === ".") return ".";
-  if (isExplicitDir) return rel.replace(/\/+$/, "");
-  try {
-    if (lstatSync(abs).isDirectory()) return rel.replace(/\/+$/, "");
-  } catch { /* non-existent path is treated as a file path unless it ended with / */ }
-  const dir = posix.dirname(rel);
-  return dir === "." ? "." : dir;
-}
-
-export function isDirCoveredByLookup(dir: string, lookupDirs: string[] | undefined): boolean {
-  if (!lookupDirs?.length) return false;
-  const norm = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
-  const target = norm(dir);
-  return lookupDirs.some((entry) => {
-    const item = norm(entry);
-    return target === item || target.startsWith(`${item}/`);
-  });
-}
-
-export function recordLookupDirs(root: string, repo: string, rawPaths: string[]): void {
-  const dirs = [...new Set(rawPaths.map((p) => normalizeLookupDir(repo, p)).filter((v): v is string => v !== undefined))];
-  if (!dirs.length) return;
-  withWorktreeState(root, repo, (state) => {
-    const merged = new Set([...(state.lookup_dirs ?? []), ...dirs]);
-    state.lookup_dirs = [...merged].sort();
-  });
-}
-
 export const ANY_SESSION = "*";
 
-export function recordEditorSession(root: string, repo: string, sessionId: string): void {
-  withWorktreeState(root, repo, (state) => {
-    const listed = Array.isArray(state.editor_sessions) ? state.editor_sessions.filter((item): item is string => typeof item === "string") : [];
-    if (!listed.includes(sessionId)) state.editor_sessions = [...listed, sessionId];
-  });
+export function lookupHistory(state: WorktreeState, session: string): { files: string[]; docs: string[] } {
+  state.lookups ??= {};
+  return state.lookups[stableId(session)] ??= { files: [], docs: [] };
 }
 
-// A shell command leaves no edit tool call to record, so the session that ran it is listed when the code differs after it.
-// Called inside the state lock by every hook that sees the next tool call and by Stop; with no probe pending it costs nothing.
-export function resolveShellProbe(repo: string, state: WorktreeState): void {
-  const probe = state.shell_probe;
-  if (!probe) return;
-  state.shell_probe = undefined;
-  if (codeFingerprint(repo, state) === probe.fingerprint) return;
+export function recordEditorSession(state: WorktreeState, session: string): void {
   const listed = Array.isArray(state.editor_sessions) ? state.editor_sessions.filter((item): item is string => typeof item === "string") : [];
-  if (!listed.includes(probe.session)) state.editor_sessions = [...listed, probe.session];
+  if (!listed.includes(session)) state.editor_sessions = [...listed, session];
 }
 
-export function armShellProbe(repo: string, state: WorktreeState, session: string): void {
-  state.shell_probe = { session, fingerprint: codeFingerprint(repo, state) };
+// A single observation settles the previous shell and, for consecutive commands, starts the next probe.
+export function resolveShellProbe(state: WorktreeState, current: string): void {
+  const probe = state.shell_probe;
+  state.shell_probe = undefined;
+  if (probe && probe.fingerprint !== current) recordEditorSession(state, probe.session);
 }
 
-function codeFingerprint(repo: string, state: WorktreeState): string {
+export function codeFingerprint(repo: string, state: WorktreeState): string {
   return fingerprint(diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)).filter((change) => change.class === "code"));
 }
 
@@ -474,7 +433,7 @@ export function rebaseline(root: string, repo: string, state: WorktreeState, ori
   const taken = snapshot(root, repo);
   for (const path of tracked) delete taken.file_digests[path];
   state.baseline = { ...taken, created_at: now(), origin };
-  state.lookup_dirs = [];
+  state.lookups = undefined;
   state.editor_sessions = undefined;
   state.shell_probe = undefined;
   state.review_spec = undefined;
@@ -612,7 +571,8 @@ function readState(path: string): { state?: WorktreeState; problem?: string } {
   }
   // Fields an older version wrote and this one no longer reads are dropped, and so is a brief of the old shape: it
   // is not the text the hooks compare a reply with, so the next --prepare writes a new one.
-  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown; checks?: unknown; legacy_noted?: unknown };
+  const kept = { ...parsed } as WorktreeState & { strict_docs?: unknown; checks?: unknown; legacy_noted?: unknown; lookup_dirs?: unknown };
+  delete kept.lookup_dirs;
   delete kept.strict_docs;
   delete kept.checks;
   delete kept.legacy_noted;

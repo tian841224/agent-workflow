@@ -1,24 +1,16 @@
-// Hooks around the code-reviewer and security-reviewer subagents and the first edit of a code directory. The agent
-// definition files already limit Claude reviewers to Read, Grep and Glob; the read-only check below is the
-// second layer, and the only one Codex has. It also lets through SubagentHandback, which the desktop app gives
-// every background subagent to deliver its report. That check (reviewGuardReason) answers from the payload alone, with
-// no state file, lock or git call, because it runs before every tool call of the main agent too.
-//
-// The rest of this file does read state or take the worktree lock, each only for its own tool call: a reviewer
-// dispatch swaps the prompt for the stored brief (reviewerDispatch, PreToolUse), runSecurityBoundary reads the code
-// reviewer's closing 資安邊界 line from the reply to that dispatch (PostToolUse), and the first edit of a code
-// directory gets the related documents next to its result (lookupNote: Claude's PostToolUse runLookupContext, Codex's
-// PreToolUse inside runReviewGuard). Ordinary tool calls never touch the state.
+// Reviewer permission checks use only the payload. For non-reviewers we also settle any pending shell
+// probe, substitute the prepared brief on Claude, and attach document hints to edits by exact file path.
 //
 // Not a security boundary: Codex commands are judged by their text, and a reviewer that the main
 // agent did not start as one of these two agent types is never matched. The text is never parsed as
 // shell: a command may contain only characters that the shell treats literally, so quoting, expansion,
 // redirection and chaining cannot occur, and what is left is split on spaces and checked word by word.
 import { existsSync } from "node:fs";
-import { posix, relative, resolve } from "node:path";
-import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, now, output, readJson, realPathOf, stateRoot } from "./core.js";
+import { relative, resolve } from "node:path";
+import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
+import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
 import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
-import { WorktreeState, armShellProbe, classify, displayText, evaluate, isDirCoveredByLookup, peekWorktreeState, ANY_SESSION, recordEditorSession, recordLookupDirs, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { WorktreeState, classify, codeFingerprint, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 // SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
@@ -111,7 +103,7 @@ function reviewerDispatch(payload: JsonObject, root: string): { deny: string } |
   const type = base.subagent_type as keyof typeof ROLE_OF_TYPE;
   const role = ROLE_OF_TYPE[type];
   const prepare = remedyCommand(root, "review-mark", `--prepare${role === "security" ? " --role security" : ""} --spec <規格檔或文字>`);
-  const hold = (detail: string): { deny: string } => ({ deny: `${detail}。reviewer 收到的 brief 由系統產生，不必自己寫派工內容；先執行 ${prepare}（規格是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略 --spec），再派 ${type}。` });
+  const hold = (detail: string): { deny: string } => ({ deny: `${detail}。reviewer 收到的 brief 由系統產生，不必自己寫派工內容；先執行 ${prepare}（寫目標與規格章節，或已確認的規格與例子；同一個基準下第二次起可省略 --spec），再派 ${type}。` });
   const retry = (detail: string): { deny: string } => ({ deny: `${detail}，這次沒有派出 ${type}（reviewer 的 brief 必須由系統換入，不能放行自己寫的派工內容）。稍後重試同一個派工；持續失敗時先執行 ${prepare}。` });
   let repo: string | undefined;
   try { repo = worktreeRoot(realPathOf(hookCwd(payload))); } catch { repo = undefined; }
@@ -187,49 +179,54 @@ function editedTargetPaths(payload: JsonObject, platform: string): string[] {
   return [];
 }
 
-// The note for the first edit of a code directory: the related documents (at most five) and the order to finish in. The
-// directories are recorded as looked up whether or not there is anything to say, so the same directory is not announced
-// twice. A directory no document covers, and the repository root, get no note. Nothing is held back: Claude gets the note
-// with the result of the edit, Codex before the patch is applied.
-function lookupNote(payload: JsonObject, platform: string, root: string): string | undefined {
+function lookupNote(payload: JsonObject, platform: string, root: string, worktree?: string): string | undefined {
   const targets = editedTargetPaths(payload, platform);
   if (!targets.length) return undefined;
   const cwd = realPathOf(hookCwd(payload));
-  const repo = worktreeRoot(cwd);
+  const repo = worktree ?? worktreeRoot(cwd);
   if (!repo) return undefined;
-  let state: WorktreeState | undefined;
-  try { state = readJson(statePath(root, repo)) as unknown as WorktreeState; } catch { state = undefined; }
-  const missingDirs: string[] = [];
-  let editedCode = false;
-  for (const rawTarget of targets) {
-    const abs = realPathOf(resolve(cwd, rawTarget));
+  const paths = new Set<string>();
+  for (const target of targets) {
+    const abs = realPathOf(resolve(cwd, target));
     if (!isWithin(abs, repo)) continue;
     const rel = relative(repo, abs).replaceAll("\\", "/");
-    if (!rel || classify(repo, rel) !== "code") continue;
-    editedCode = true;
-    const dir = posix.dirname(rel);
-    if (!isDirCoveredByLookup(dir, state?.lookup_dirs) && !missingDirs.includes(dir)) missingDirs.push(dir);
+    if (rel && classify(repo, rel) === "code") paths.add(rel);
   }
-  // A subagent's session id does not say which session delegated the edit, so its edit is recorded as ANY_SESSION, which
-  // keeps every session blocked.
+  if (!paths.size) return undefined;
+  // A subagent's parent is unknown. Its edits count for all sessions but its hints cannot stand in for theirs.
   const subagent = typeof payload.agent_id === "string" || typeof payload.agent_type === "string";
-  const sessionId = subagent ? ANY_SESSION : hookSessionId(payload);
-  if (editedCode && sessionId && !(Array.isArray(state?.editor_sessions) && state.editor_sessions.includes(sessionId))) recordEditorSession(root, repo, sessionId);
-  if (!missingDirs.length) return undefined;
-  const paths = missingDirs.map((dir) => dir === "." ? "." : `${dir}/`);
-  recordLookupDirs(root, repo, paths);
-  const searched = paths.filter((path) => path !== ".");
-  const docs = searched.length ? relatedDocs(repo, searched) : [];
-  if (!docs.length) return undefined;
+  const session = subagent ? undefined : hookSessionId(payload);
+  const editor = subagent ? ANY_SESSION : session;
+  const state = peekWorktreeState(root, repo);
+  const checked = new Set(session && state ? lookupHistory(state, session).files : []);
+  const searched = [...paths].filter(path => !checked.has(normalizeRepoPath(path)));
+  if (!searched.length && alreadyEditor(state, editor)) return undefined;
+  // Search outside the lock, then merge against the latest history so simultaneous edits share one notice.
+  let found: ReturnType<typeof relatedDocs> | undefined;
+  try { found = searched.length ? relatedDocs(repo, searched) : []; }
+  catch { /* Keep the editor attribution and retry the document lookup on the next edit. */ }
+  const fresh = withWorktreeState(root, repo, locked => {
+    if (editor) recordEditorSession(locked, editor);
+    if (!session || !found) return found ?? [];
+    const history = lookupHistory(locked, session);
+    // Cards cover the whole patch, but later paths still need a chance to find unindexed notes.
+    const checkedPaths = searched.slice(0, UNINDEXED_PATH_LIMIT);
+    history.files = [...new Set([...history.files, ...checkedPaths.map(normalizeRepoPath)])];
+    const seen = new Set(history.docs);
+    const unseen = found.filter(doc => !seen.has(doc.path));
+    history.docs.push(...unseen.map(doc => doc.path));
+    return unseen;
+  });
+  if (!fresh.length) return undefined;
   return [
     `編輯 ${searched.map(displayText).join("、")} 的程式檔案前後可以讀的相關文件：`,
-    ...docs.map((doc) => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這個路徑、沒有卡片）`),
+    ...fresh.map((doc) => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這個路徑、沒有卡片）`),
     "收尾順序：review → final-check → 結束。"
   ].join("\n");
 }
 
-function lookupNoteSafe(payload: JsonObject, platform: string, root: string): string | undefined {
-  try { return lookupNote(payload, platform, root); } catch { return undefined; }
+function lookupNoteSafe(payload: JsonObject, platform: string, root: string, repo?: string): string | undefined {
+  try { return lookupNote(payload, platform, root, repo); } catch { return undefined; }
 }
 
 // PostToolUse for Claude's edit tools: the note rides on the result of the edit.
@@ -250,33 +247,36 @@ function alreadyEditor(state: WorktreeState | undefined, session: string | undef
 // Runs before every non-reviewer tool call (Codex: shell calls): settles the previous shell command's probe
 // and, for a shell call by a session not yet recorded as an editor, arms a new one. Only an existing state
 // is touched, and a failure here never holds the tool call.
-function trackShellEdits(payload: JsonObject, root: string): void {
+function trackShellEdits(payload: JsonObject, root: string): string | undefined {
+  let repo: string | undefined;
   try {
-    const repo = worktreeRoot(realPathOf(hookCwd(payload)));
-    if (!repo || !existsSync(statePath(root, repo))) return;
-    const state = peekWorktreeState(root, repo);
+    repo = worktreeRoot(realPathOf(hookCwd(payload)));
+    if (!repo || !existsSync(statePath(root, repo))) return repo;
+    const worktree = repo;
+    const state = peekWorktreeState(root, worktree);
     const shell = typeof payload.tool_name === "string" && SHELL_TOOLS.has(payload.tool_name);
-    // As for edits, a subagent's id does not say which session delegated the command.
     const subagent = typeof payload.agent_id === "string" || typeof payload.agent_type === "string";
     const session = subagent ? ANY_SESSION : hookSessionId(payload);
-    if (!state?.shell_probe && (!shell || !session || alreadyEditor(state, session))) return;
-    withWorktreeState(root, repo, (locked) => {
-      resolveShellProbe(repo, locked);
-      if (shell && session && !alreadyEditor(locked, session)) armShellProbe(repo, locked, session);
+    if (!state?.shell_probe && (!shell || !session || alreadyEditor(state, session))) return repo;
+    withWorktreeState(root, worktree, (locked) => {
+      const current = codeFingerprint(worktree, locked);
+      resolveShellProbe(locked, current);
+      if (shell && session && !alreadyEditor(locked, session)) locked.shell_probe = { session, fingerprint: current };
     }, { waitMs: SHELL_PROBE_WAIT_MS });
   } catch { /* an unreadable state is reported by the session and stop hooks */ }
+  return repo;
 }
 
 export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
   const reason = reviewGuardReason(payload, platform);
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return;
-  trackShellEdits(payload, root);
+  const repo = trackShellEdits(payload, root);
   const dispatch = platform.toLowerCase() === "claude" ? reviewerDispatch(payload, root) : undefined;
   if (dispatch && "deny" in dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: dispatch.deny } });
   if (dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: dispatch.input } });
-  if (platform.toLowerCase() === "codex") {
-    const note = lookupNoteSafe(payload, platform, root);
+  if (repo && platform.toLowerCase() === "codex") {
+    const note = lookupNoteSafe(payload, platform, root, repo);
     if (note) output({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } });
   }
 }

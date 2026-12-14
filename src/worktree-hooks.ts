@@ -3,7 +3,7 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { collectCommitContext } from "./commit-context.js";
-import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
+import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, stableId, writeJson } from "./core.js";
 import { collectLocaleContext } from "./locale-hooks.js";
 import { collectMemoryContext } from "./memory.js";
 import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
@@ -61,6 +61,7 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
     // Antigravity's stop release cannot carry a message, so what it kept back is shown here.
     const result = repo ? withWorktreeState(root, repo, (state, created): { pending?: Evaluation; notices: string[] } => {
       const notices = antigravity ? state.notices.splice(0) : [];
+      if (payload.source === "compact" && sessionId && state.lookups) delete state.lookups[stableId(sessionId)];
       if (state.unconfirmed_paths) {
         notices.push(baselineWarning(state.unconfirmed_paths));
         if (payload.source !== "compact") delete state.unconfirmed_paths;
@@ -160,8 +161,8 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         if (message) state.notices.push(`上一次結束時：${message}`);
         return { allow: true, notices: [] };
       };
-      resolveShellProbe(worktree, state);
       const evaluation = evaluate(root, worktree, state);
+      resolveShellProbe(state, evaluation.checkFingerprint);
       if (state.unconfirmed_paths) {
         evaluation.missing.unshift({
           item: "baseline", detail: baselineWarning(state.unconfirmed_paths),
