@@ -79,7 +79,22 @@ test("a compaction session-start makes the next prompt inject the vocabulary aga
   assert.equal(hookContext(installedRoot, "Claude", promptOf(session)).stdout.trim(), "");
   const start = hookContext(installedRoot, "Claude", { hook_event_name: "SessionStart", source: "compact", session_id: session, cwd: noRepo }, "session-start");
   assert.equal(start.status, 0, start.stderr);
+  assertPolicy(JSON.parse(start.stdout).hookSpecificOutput.additionalContext);
   assertPolicy(JSON.parse(hookContext(installedRoot, "Claude", promptOf(session)).stdout).hookSpecificOutput.additionalContext);
+});
+
+test("session-start injects the vocabulary directly on Claude, Codex, and Antigravity", () => {
+  const noRepo = fixtureTemp("agent-workflow-locale-session-cwd-");
+  for (const platform of ["Claude", "Codex"]) {
+    const res = hookContext(installedRoot, platform, { hook_event_name: "SessionStart", source: "startup", session_id: uniqueSession(platform), cwd: noRepo }, "session-start");
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout).hookSpecificOutput;
+    assert.equal(out.hookEventName, "SessionStart");
+    assertPolicy(out.additionalContext);
+  }
+  const anti = hookContext(installedRoot, "Antigravity", { conversationId: uniqueSession("anti"), workspacePaths: [noRepo] }, "session-start");
+  assert.equal(anti.status, 0, anti.stderr);
+  assertPolicy(JSON.parse(anti.stdout).injectSteps.map((s) => s.systemMessage.systemMessage).join("\n"));
 });
 
 test("locale-context on Antigravity injects systemMessage on SessionStart and skips later invocations", () => {

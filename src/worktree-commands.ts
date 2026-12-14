@@ -1,13 +1,15 @@
 // v8 CLI records for the stop hook: final-check, review-mark and pause. Each one locates the worktree
 // from --cwd and computes fingerprints itself; no fingerprint is ever taken from input.
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { resolve } from "node:path";
-import { flag, now, option, output, readText, runShell, stateRoot, type OptionValue } from "./core.js";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { flag, now, option, output, readText, runShell, stateRoot, writeAtomic, type OptionValue } from "./core.js";
 import { BriefContext, RoleRun, ScopeFile, buildRoleRun, readChecklist } from "./review-brief.js";
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_FAIL, USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, workflowDirectory, withWorktreeState, worktreeRoot
+  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, workflowDirectory, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -97,9 +99,116 @@ export function finalCheck(values: Options): number {
 
 type FileEntry = ScopeFile;
 
-const DIFF_HINT = "base/since 是內容副本路徑時（只有檔名的在 base_dir 底下）：Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>）；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，無從比對，請依改動的檔案讀目前的檔案";
+const DIFF_HINT = "有 patch 時（只有檔名的在 base_dir 底下）優先讀 patch 查看改動；需要上下文或 patch 略過時再讀原檔與 base/since 副本比對（Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>））；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，無從比對，請依改動的檔案讀目前的檔案";
 const SPEC_HELP = "--spec <檔案或文字>：一句需求目標加規格文件的路徑與章節（規格還沒寫成文件時，才寫確認過的規格與具體例子）；同一個基準下第一次 --prepare 必須帶，之後沿用，帶了新的就更新";
+const MAX_PATCH_BYTES = 128 * 1024;
 const portable = (path: string): string => path.replaceAll("\\", "/");
+
+function formatFileDiff(raw: string, safePath: string, leftIsEmpty: boolean, rightIsEmpty: boolean): string {
+  const lines = raw.split(/\r?\n/);
+  const out: string[] = [];
+  let inHeader = true;
+  for (const line of lines) {
+    if (inHeader) {
+      if (line.startsWith("@@")) {
+        inHeader = false;
+        out.push(line);
+      } else if (line.startsWith("diff --git ")) {
+        out.push(`diff --git a/${safePath} b/${safePath}`);
+      } else if (line.startsWith("--- ")) {
+        out.push(leftIsEmpty ? "--- /dev/null" : `--- a/${safePath}`);
+      } else if (line.startsWith("+++ ")) {
+        out.push(rightIsEmpty ? "+++ /dev/null" : `+++ b/${safePath}`);
+      } else if (line.startsWith("Binary files ")) {
+        out.push(`Binary files ${leftIsEmpty ? "/dev/null" : `a/${safePath}`} and ${rightIsEmpty ? "/dev/null" : `b/${safePath}`} differ`);
+      } else if (leftIsEmpty && line.startsWith("index ")) {
+        out.push("new file mode 100644");
+        out.push(line);
+      } else if (rightIsEmpty && line.startsWith("index ")) {
+        out.push("deleted file mode 100644");
+        out.push(line);
+      } else {
+        out.push(line);
+      }
+    } else {
+      out.push(line);
+    }
+  }
+  const joined = out.join("\n").trimEnd();
+  return joined ? `${joined}\n` : "";
+}
+
+function patchFileName(fp12: string, role: ReviewRole): string {
+  return `review-${fp12}-${role}.patch`;
+}
+
+function buildReviewPatch(root: string, repo: string, fp12: string, role: ReviewRole, files: ScopeFile[]): string | undefined {
+  if (!files.length) return undefined;
+  const blobs = blobDirectory(root, repo);
+  mkdirSync(blobs, { recursive: true });
+  for (const name of readdirSync(blobs)) {
+    if (/^review-[0-9a-f]{12}-(?:code|security)\.patch$/.test(name) && !name.startsWith(`review-${fp12}-`)) {
+      rmSync(join(blobs, name), { force: true });
+    }
+  }
+  const patchPath = join(blobs, patchFileName(fp12, role));
+  const tempDir = mkdtempSync(join(tmpdir(), "agent-workflow-patch-"));
+  const emptyFile = join(tempDir, "empty");
+  writeFileSync(emptyFile, "");
+  let body = "";
+  try {
+    for (const file of files) {
+      const ref = file.since ?? file.base;
+      const safePath = displayText(file.path);
+      const appendIfFits = (chunk: string, fallbackNote: string): void => {
+        if (Buffer.byteLength(body, "utf8") + Buffer.byteLength(chunk, "utf8") <= MAX_PATCH_BYTES) {
+          body += chunk;
+        } else if (Buffer.byteLength(body, "utf8") + Buffer.byteLength(fallbackNote, "utf8") <= MAX_PATCH_BYTES + 512) {
+          body += fallbackNote;
+        }
+      };
+      if (ref === "unavailable" || ref === "HEAD") {
+        appendIfFits(`# ${safePath}: 無法產生 diff（${ref}），請直接讀目前檔案\n`, "");
+        continue;
+      }
+      const leftIsEmpty = ref === "absent";
+      const leftPath = leftIsEmpty ? emptyFile : ref;
+      if (!leftIsEmpty && !existsSync(leftPath)) {
+        appendIfFits(`# ${safePath}: 找不到比對副本，請直接讀目前檔案\n`, "");
+        continue;
+      }
+      const rightAbs = join(repo, file.path);
+      let rightIsEmpty = false;
+      let rightIsSymlink = false;
+      try {
+        const st = lstatSync(rightAbs);
+        rightIsSymlink = st.isSymbolicLink();
+        rightIsEmpty = !rightIsSymlink && !st.isFile();
+      } catch { rightIsEmpty = true; }
+      if (rightIsSymlink) {
+        appendIfFits(`# ${safePath}: 符號連結不產生 diff，請直接檢查目標或 git 狀態\n`, "");
+        continue;
+      }
+      if (leftIsEmpty && rightIsEmpty) continue;
+      const result = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", leftPath, rightIsEmpty ? emptyFile : rightAbs], {
+        cwd: repo, encoding: "utf8", maxBuffer: 2 * 1024 * 1024, windowsHide: true
+      });
+      if (result.error || (result.status !== 0 && result.status !== 1)) {
+        appendIfFits(`# ${safePath}: 無法產生 diff，請以 base/since 副本與目前檔案比對\n`, "");
+        continue;
+      }
+      if (!result.stdout) continue;
+      const formatted = formatFileDiff(result.stdout, safePath, leftIsEmpty, rightIsEmpty);
+      if (!formatted) continue;
+      appendIfFits(formatted, `# ${safePath}: diff 超過大小上限，略過；請以 base/since 副本與目前檔案比對\n`);
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+  if (!body.trim()) return undefined;
+  writeAtomic(patchPath, body);
+  return portable(patchPath);
+}
 
 // --spec names a file whose content is the spec, or is the spec itself when it is not an existing file.
 function specText(cwd: string, value: string): string {
@@ -178,8 +287,11 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
   });
   if (typeof first === "string") return refuse(first);
   const checklist = readChecklist(role, directory);
+  const fp12 = first.fingerprint.slice(0, 12);
+  const patch = buildReviewPatch(root, repo, fp12, role, first.files);
   const brief: BriefContext = {
-    role, fp12: first.fingerprint.slice(0, 12), spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: displayText(portable(resolve(directory, "risk-checklist.md"))),
+    role, fp12, spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: displayText(portable(resolve(directory, "risk-checklist.md"))),
+    ...(patch ? { patch } : {}),
     files: first.files, docs: relatedDocs(repo, first.lookup_paths).filter((doc) => !first.scope_paths.has(doc.path)), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
     ...(first.lastFail === undefined ? {} : { previous: first.lastFail })
   };
@@ -249,6 +361,7 @@ export function reviewMark(values: Options): number {
       }
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
+      rmSync(join(blobDirectory(root, repo), patchFileName(prepared.fingerprint.slice(0, 12), role)), { force: true });
       state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
     } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, check_fingerprint: evaluation.checkFingerprint, at: now() });
     const next = role === "code" && result === "pass" && (boundary === "yes" || evaluation.securityReviewRequired) ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;

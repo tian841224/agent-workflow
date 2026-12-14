@@ -36,11 +36,11 @@ test("the v8 catalog includes the project lifecycle, retires merged skills and m
   const manifest = JSON.parse(readFileSync(join(root, "adapters", "managed-manifest.json"), "utf8"));
   assert.equal(manifest.schema_version, 8);
   assert.deepEqual(Object.keys(manifest.skills).sort(), [
-    "architecture", "clean-comments", "delegation", "design-management", "diagnosing-bugs", "fix-convergence",
+    "architecture", "clean-comments", "design-management", "diagnosing-bugs",
     "git-commit", "knowledge-management", "learn", "localization-tw", "project-bootstrap", "project-docs",
     "project-management", "project-planning", "refactor-sweep", "spec", "task-execution", "testing", "workflow"
   ]);
-  for (const retired of ["planning", "implementation-spec", "codebase-design", "architecture-review", "tdd", "root-cause", "operational-verification", "task-retrospective"]) {
+  for (const retired of ["planning", "implementation-spec", "codebase-design", "architecture-review", "tdd", "root-cause", "operational-verification", "task-retrospective", "delegation", "fix-convergence"]) {
     assert.ok(manifest.retired_skills.includes(retired), retired);
     assert.equal(existsSync(join(root, ".agents", "skills", retired)), false, retired);
   }

@@ -55,9 +55,9 @@ covers:
 | Codex | `~/.codex/AGENTS.md`（指標指向 `~/.agents/AGENTS.md`） | `~/.codex/skills` | `hooks.json` |
 | Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` |
 
-三個平台都註冊 `session-start`、`stop-check`、`locale-context` 與 `memory-context`，Claude Code 與 Codex 另註冊 `commit-context` 等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
+三個平台都註冊 `session-start`（含用詞清單，Antigravity 另含跨平台記憶）與 `stop-check`，Claude Code 與 Codex 另在 `UserPromptSubmit` 註冊 `prompt-context`（合併跨平台記憶與 commit／PR 規範）等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
 
-Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` 定義到各自的 `agents/`；派工時機由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定，模型由主 agent 依 delegation skill 判斷。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
+Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` 定義到各自的 `agents/`；派工時機與模型級別由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 
 技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink，同一技能的修改由所有適用平台共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。細節見 [managed skill installation](modules/managed-skill-installation.md)。
 
@@ -65,7 +65,7 @@ Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` �
 
 `npm run setup` 只問一次，選擇套用到本次指定的平台。首次安裝按 Enter 預設選否，重裝按 Enter 沿用上次選擇。`repair` 和非互動安裝不詢問，未指定 `--skills` 時沿用已存選擇。
 
-- **否**（`n`）只安裝 14 個核心技能，包含 `project-bootstrap` 和 `project-docs`。重裝改選否時，移除所選平台上 5 個選裝技能的受管連結，保留共用技能檔案和 MCP 設定。
+- **否**（`n`）只安裝 12 個核心技能，包含 `project-bootstrap` 和 `project-docs`。重裝改選否時，移除所選平台上 5 個選裝技能的受管連結，保留共用技能檔案和 MCP 設定。
 - **是**（`y`）一併安裝 `project-planning`、`knowledge-management`、`project-management`、`design-management`、`task-execution`，並補齊下表的 MCP 設定。使用範例見[產品開發流程](flows/project-lifecycle.md)。
 
 需要明確指定時，`node dist/agent-workflow.mjs install --skills workflow` 只裝核心，`node dist/agent-workflow.mjs install --skills all` 安裝全部。指定組內任一技能也會選取整組。

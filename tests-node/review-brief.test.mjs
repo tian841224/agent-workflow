@@ -538,3 +538,61 @@ test("a security brief comes only after the code review passed, is independent o
   assert.equal(dispatched(box.dispatch("security-reviewer")).prompt, brief.text);
   assert.equal(dispatched(box.dispatch("code-reviewer")).prompt.split("\n")[0].endsWith("-code"), true, "preparing security keeps the code brief of the same code");
 });
+
+test("prepare generates a unified diff patch file in blobs, scopes delta rounds, caps huge diffs, and removes the patch after recording result", (t) => {
+  const box = fixture(t);
+  box.write("src/lib.js", "export function compute(value) {\n  return value + 10;\n}\n");
+  box.write("src/use.js", "import { compute } from \"./lib.js\";\nexport function run(input) {\n  return compute(input) + 1;\n}\n");
+  box.write("src/fresh.js", "export const fresh = 1;\n");
+  rmSync(join(box.repo, "src", "util.js"));
+
+  const prepared = box.prepare().json;
+  const text = prepared.briefs[0].text;
+  const baseDir = /^base_dir: (.+)$/m.exec(text)?.[1];
+  const patchRef = /^patch: (.+)$/m.exec(text)?.[1];
+  assert.ok(baseDir && patchRef, text);
+  assert.doesNotMatch(patchRef, /[\\/]/, "when base_dir is present, patch uses filename only");
+  const patchPath = join(baseDir, patchRef);
+  const patchText = readFileSync(patchPath, "utf8");
+  assert.match(patchText, /diff --git a\/src\/lib\.js b\/src\/lib\.js/);
+  assert.match(patchText, /\+  return value \+ 10;/);
+  assert.match(patchText, /diff --git a\/src\/fresh\.js b\/src\/fresh\.js/);
+  assert.match(patchText, /--- \/dev\/null\n\+\+\+ b\/src\/fresh\.js/);
+  assert.match(patchText, /\+export const fresh = 1;/);
+  assert.match(patchText, /--- a\/src\/util\.js\n\+\+\+ \/dev\/null/);
+  assert.match(patchText, /-export function helper/);
+
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 fix lib", "--security-boundary", "no"]).status, 0);
+  assert.equal(readdirSync(baseDir).some((name) => name.endsWith(".patch")), false, "recording result removes the completed round's patch");
+
+  box.write("src/lib.js", "export function compute(value) {\n  return value + 20;\n}\n");
+  const round2 = box.prepare().json.briefs[0].text;
+  const r2PatchRef = /^patch: (.+)$/m.exec(round2)?.[1];
+  const r2Patch = readFileSync(r2PatchRef.includes("/") ? r2PatchRef : join(baseDir, r2PatchRef), "utf8");
+  assert.match(r2Patch, /\+  return value \+ 20;/);
+  assert.doesNotMatch(r2Patch, /\+  return value \+ 10;/, "delta patch shows only round 2 changes");
+  assert.doesNotMatch(r2Patch, /src\/fresh\.js/, "unchanged file since round 1 is omitted from delta patch");
+
+  // Huge diff over 128 KiB is skipped cleanly with a note rather than truncated mid-hunk.
+  const huge = Array.from({ length: 4500 }, (_, i) => `export const line_${i} = ${i};`).join("\n") + "\n";
+  box.write("src/huge.js", huge);
+  const r2b = box.prepare().json.briefs[0].text;
+  const r2bPatchRef = /^patch: (.+)$/m.exec(r2b)?.[1];
+  const r2bPatch = readFileSync(r2bPatchRef.includes("/") ? r2bPatchRef : join(baseDir, r2bPatchRef), "utf8");
+  assert.match(r2bPatch, /# src\/huge\.js: diff 超過大小上限/);
+});
+
+test("code brief omits the UI checklist row when no UI files or UI 驗證紀錄 are present, and keeps it otherwise", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  const nonUi = box.prepare().json.briefs[0].text;
+  assert.doesNotMatch(nonUi, /^\|\s*UI\s*\|/m);
+
+  box.write("src/components/Button.tsx", "export const Button = () => null;\n");
+  const withUiFile = box.prepare().json.briefs[0].text;
+  assert.match(withUiFile, /^\|\s*UI\s*\|/m);
+
+  rmSync(join(box.repo, "src", "components", "Button.tsx"));
+  const withUiSpec = box.cli(["review-mark", "--prepare", "--spec", "調整樣式\nUI 驗證紀錄：已點擊確認"]).json.briefs[0].text;
+  assert.match(withUiSpec, /^\|\s*UI\s*\|/m);
+});

@@ -136,3 +136,22 @@ Check 只在手動執行時檢查，`doc_type` 只有上列 6 種。下文各類
 ## Glossary
 
 第一次出現「同一概念在程式與對話裡用了不同詞」或「同一個詞指涉兩件事」時建立 `docs/glossary.md`，一次記一則，不批次補齊。只有一個 `## Terms` 區塊，逐則列出術語與定義。Review 判斷命名是否一致時以它為基準。
+
+## 無任何專案文件時建立入口
+
+Lookup 的 `docs`、`overview_candidates` 與 `related_unindexed` 都是空的，且自行搜尋也找不到時，先建立 `docs/architecture.md` 再開始修改。其餘文件類型依按需判準建立，不批次補齊。這裡只建立讓本次修改能進行的最小入口，不萃取編碼規範；使用者要求初始化或補齊開發規範時，改依 [project-bootstrap](../../project-bootstrap/SKILL.md)。
+
+- 內容來自一次讀取 repo 頂層目錄、entrypoint、設定檔與既有 README，區塊規格見上方 `## Architecture`。
+- 追不出用途的部分寫進 `## Unverified`，不用推測填空。
+
+## 建立與關聯細節
+
+`uncovered` 只有符合下列其中之一才建立文件：跨模組流程、公開 API／契約、共用狀態或不變量（invariant）、不直觀但重要的 entrypoint、難以逆轉的架構決策、只看程式碼很難快速恢復的脈絡。單純的 local bug fix、單一函式行為、簡單 CRUD 或 implementation detail 都不符合；長期重複改同一小模組仍逐次判斷。
+
+- **新功能或功能行為改變**：更新或建立 `docs/flows/<功能>.md`，確認過的業務規則（規格中的具體例子）整理進 `## Business rules`。
+- **新增或修改對外端點**：`docs/api/<slug>.md` 沒有就建立、已有就核對 request／response／errors 是否仍正確。
+- **新的取捨**：符合 Decision 三條件時建立 `docs/decisions/<slug>.md`。
+- **跨模組共用的框架慣例**（錯誤封裝、transaction、ORM 用法等）：寫進 `docs/conventions/<主題>.md` 或共用基礎設施的 module 文件。
+- **同一概念用了不同詞，或同一個詞指涉兩件事**：在 `docs/glossary.md` 補一則。
+- **專案原有文件關聯**：沒有 `doc_type` 或沿用既有格式時，只加 `description` 與 `covers`，內文不動，照原本格式更新；它描述的程式被這次改動改變時才更新。workflow 新建的文件有完整卡片與 `doc_type`。
+- **索引更新**：新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`；不手動維護文件索引。

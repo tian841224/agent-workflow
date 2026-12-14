@@ -14,7 +14,7 @@ description: "建立或查閱產品共用規格、商業規則與決策，或分
 
 ## 寫入與核准
 
-- 定案後依 [workflow](../workflow/SKILL.md#真實環境) 透過 GitHub MCP 核對知識庫分支、版本及引用來源，直接更新工作區的正文、索引和相關契約。沿用涵蓋此次範圍的 Git 授權，取得提交與推送授權後才能發布。從遠端讀回已發布的完整 SHA 與檔案內容，才用該版本同步 Issue。未發布時列出待提交差異，不能沿用舊 SHA 代表新內容。
+- 定案後依 [workflow 真實環境規則](../workflow/real-env.md) 透過 GitHub MCP 核對知識庫分支、版本及引用來源，直接更新工作區的正文、索引和相關契約。沿用涵蓋此次範圍的 Git 授權，取得提交與推送授權後才能發布。從遠端讀回已發布的完整 SHA 與檔案內容，才用該版本同步 Issue。未發布時列出待提交差異，不能沿用舊 SHA 代表新內容。
 - 按[範例](references/knowledge.example.yaml)維護穩定 ID。需求用 `REQ`，商業規則用 `BR`，架構與產品決策用 `ADR`、`PDR`，設計核准紀錄用 `UI`，可重用的開發經驗與事故處置用 `DEV`、`INC`。同一條目修訂或搬移保留 ID，替代決策另編 ID 並在正文註明取代關係。
 - 共用文件只維護一份。各 repo 的實作細節、文件卡片與自動索引由 [project-docs](../project-docs/SKILL.md) 負責。已有文件可直接引用，知識索引只存定位、核准狀態和相依 ID，不複製正文。設計紀錄由 [design-management](../design-management/SKILL.md) 維護。
 - 新增或實質變更先在提案版本標 `Draft`。依 [spec](../spec/SKILL.md) 確認規格和例子後才標 `Approved`。被取代的條目保留為 `Superseded`，修正受影響的引用。核對每個變更 ID、引用目標、檔案與正文，確保新舊任務都能從各自的 SHA 還原當時的規格。

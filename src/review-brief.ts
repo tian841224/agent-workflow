@@ -24,6 +24,7 @@ export type BriefContext = {
   scope: "full" | "delta";
   diff_hint: string;
   risk_checklist: string;
+  patch?: string;
   files: ScopeFile[];
   docs: DocRef[];
   checklist: string;
@@ -100,13 +101,37 @@ function fileLine(file: ScopeFile, directory: string | undefined): string {
 // A document no card covers is listed by path alone: its title says little, and the marker says why it was picked.
 const docLine = (doc: DocRef): string => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這次改動的路徑、沒有卡片）`;
 
-const READ_INSTRUCTION = "讀完每個改動檔案的 diff（用 files 的 base／since 副本與目前的檔案比對），再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
+const READ_INSTRUCTION = "讀完 patch 的 diff（沒有或被略過的檔案用 files 的 base／since 副本與目前的檔案比對）並依需要讀原檔上下文，再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
+
+const UI_FILE_EXT = /\.(?:html|css|scss|sass|less|jsx|tsx|vue|svelte|astro)$/i;
+const UI_FILE_DIR = /(?:^|\/)(?:ui|components|pages|views|styles)\//i;
+
+function needsUiChecklist(context: BriefContext): boolean {
+  return context.role === "code" && (
+    context.files.some((file) => UI_FILE_EXT.test(file.path) || UI_FILE_DIR.test(file.path))
+    || /UI 驗證紀錄/.test(context.spec)
+  );
+}
+
+function patchLine(patchPath: string | undefined, copyDirectory: string | undefined): string[] {
+  if (!patchPath) return [];
+  const shown = copyDirectory !== undefined && isCopyPath(patchPath) && directoryOf(patchPath) === copyDirectory
+    ? patchPath.slice(copyDirectory.length + 1)
+    : patchPath;
+  const alt = shown === patchPath ? shellAlternative(patchPath) : "";
+  return [`patch: ${displayText(shown)}${alt}`];
+}
 
 const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依據」：依檢查表「資安邊界」列出的觸及點判斷，「是」的依據點名項目與檔案，例如「資安邊界：是，(1) src/auth.ts 改動權限檢查」或「資安邊界：否，只改文件說明」；沒有 finding 時寫 PASS，其後仍要有這一行。";
 
 export function renderBrief(context: BriefContext): string {
   const alternative = shellAlternative(context.risk_checklist);
   const copyDirectory = sharedCopyDirectory(context.files);
+  const rawChecklist = context.checklist
+    ? (context.role === "code" && !needsUiChecklist(context)
+      ? context.checklist.split(/\r?\n/).filter((line) => !/^\|\s*UI\s*\|/.test(line)).join("\n")
+      : context.checklist)
+    : `檢查表缺失：${context.checklist_missing ?? "未知原因"}。依需求、正確性、測試與架構自行判斷，P1～P3 的意思是：P1 結果錯誤、資料損壞、安全漏洞或不符規格；P2 特定邊界才出錯或明顯的維護風險；P3 風格與可讀性。`;
   const lines = [
     `review-brief: ${context.fp12}-${context.role}`,
     `你是唯讀 reviewer（${context.role}）：只回報，不修改任何檔案，也不執行會寫入的指令。這份 brief 由系統產生，是你唯一的派工內容；派工者沒有另外加入實作說明，不要向他索取。`,
@@ -121,6 +146,7 @@ export function renderBrief(context: BriefContext): string {
     `risk_checklist: ${context.risk_checklist}`,
     ...(alternative ? [alternative] : []),
     ...(copyDirectory === undefined ? [] : [`base_dir: ${displayText(copyDirectory)}`]),
+    ...patchLine(context.patch, copyDirectory),
     ...(context.files.length ? ["files:", ...context.files.map((file) => fileLine(file, copyDirectory))] : ["files: （這次範圍沒有改動的檔案）"]),
     "",
     "## 審查方式",
@@ -129,7 +155,7 @@ export function renderBrief(context: BriefContext): string {
     ...(context.previous === undefined ? [] : ["", "## 上一輪（fail）的 summary", displayText(context.previous), "確認上一輪要修的項目是否已修正，並沿改動從入口走完整條流程，確認歷次修正累積後仍符合原始需求；偏離時列為 finding，指出應回到哪個起因修正。"]),
     "",
     "## 檢查表",
-    context.checklist || `檢查表缺失：${context.checklist_missing ?? "未知原因"}。依需求、正確性、測試與架構自行判斷，P1～P3 的意思是：P1 結果錯誤、資料損壞、安全漏洞或不符規格；P2 特定邊界才出錯或明顯的維護風險；P3 風格與可讀性。`,
+    rawChecklist,
     "",
     "## 回報格式",
     `只回報 findings，不必列出檢查過的項目。${context.role === "code" ? "沒有 finding 時寫 PASS，其後仍要有資安邊界那一行" : "沒有 finding 時只寫一行 PASS"}；有 finding 時不寫 PASS，每個 finding 一行，需要換行時下一行以空白縮排接續：`,

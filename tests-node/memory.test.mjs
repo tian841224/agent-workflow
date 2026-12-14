@@ -148,7 +148,7 @@ test("a linked worktree reads the main checkout's Claude project memory", () => 
 
 test("the hook never injects the current platform's own memory", () => {
   const box = world();
-  seedClaude(box); seedCodex(box); seedGemini(box);
+  seedCodex(box); seedClaude(box); seedGemini(box);
   const fromClaude = box.prompt("Claude", "thursday deploy and pnpm and aurora");
   assert.doesNotMatch(fromClaude, /\[claude\]|Thursday/);
   assert.match(fromClaude, /\[codex\]/);
@@ -259,4 +259,47 @@ test("memory-context has no write path and no state-root, auto or store options"
   for (const retired of ["learn", "knowledge", "skill-draft", "memory-review"]) {
     assert.equal(spawnSync(process.execPath, [cli, retired], { encoding: "utf8" }).status, 2, retired);
   }
+});
+
+test("prompt-context combines memory-context and commit-context in one hook invocation and skips task notifications", () => {
+  const box = world();
+  seedGemini(box);
+  box.write(join(box.home, ".agents", "skills", "git-commit", "SKILL.md"), "---\nname: git-commit\n---\n# Commit rules\n");
+  const res = spawnSync(process.execPath, [hookBundle, "prompt-context", "--platform", "Claude", "--state-root", join(box.base, "state")], {
+    encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "pc1", hook_event_name: "UserPromptSubmit", prompt: "請幫我 commit 這段修改" })
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout).hookSpecificOutput;
+  assert.equal(out.hookEventName, "UserPromptSubmit");
+  assert.match(out.additionalContext, /The staging cluster is called aurora/);
+  assert.match(out.additionalContext, /git-commit skill/);
+
+  const notify = spawnSync(process.execPath, [hookBundle, "prompt-context", "--platform", "Claude", "--state-root", join(box.base, "state")], {
+    encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "pc2", hook_event_name: "UserPromptSubmit", prompt: "<task-notification><result>commit</result></task-notification>" })
+  });
+  assert.equal(notify.status, 0, notify.stderr);
+  assert.equal(notify.stdout.trim(), "");
+});
+
+test("Antigravity session-start consolidates localization policy and native memory, and skips non-zero invocations", () => {
+  const box = world();
+  seedClaude(box);
+  const state = join(box.base, "state");
+  const runtimeDir = join(state, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  writeFileSync(join(runtimeDir, "localization-tw-policy.json"), JSON.stringify({ terms: [{ avoid: "數據庫", use: "資料庫", exceptions: [] }] }));
+
+  const first = spawnSync(process.execPath, [hookBundle, "session-start", "--platform", "Antigravity", "--state-root", state], {
+    encoding: "utf8", env: box.env, input: JSON.stringify({ conversationId: "ag1", workspacePaths: [box.repo] })
+  });
+  assert.equal(first.status, 0, first.stderr);
+  const text = JSON.parse(first.stdout).injectSteps.map((step) => step.systemMessage.systemMessage).join("\n");
+  assert.match(text, /數據庫→資料庫/);
+  assert.match(text, /deploy-window/);
+
+  const later = spawnSync(process.execPath, [hookBundle, "session-start", "--platform", "Antigravity", "--state-root", state], {
+    encoding: "utf8", env: box.env, input: JSON.stringify({ conversationId: "ag1", workspacePaths: [box.repo], invocationNum: 2 })
+  });
+  assert.equal(later.status, 0, later.stderr);
+  assert.deepEqual(JSON.parse(later.stdout), { injectSteps: [] });
 });

@@ -29,7 +29,7 @@ covers:
 
 `contract-lint` 以 `commandOptions` 為真相來源，檢查 `.agents/`、`adapters/`、`docs/`、`README.md` 與 `AGENTS.md` 引用的指令與選項是否存在、本機連結是否有目標，以及是否還提到已移除的指令、hook 或 skill。日期化的歷史、討論與計畫文件（`docs/history.md`、`docs/discussions/`、`docs/plans/`）描述的是當時的契約，不在檢查範圍。
 
-Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒有 runtime 相依套件。`src/` 是 TypeScript 原始碼，建置成兩個 ESM bundle：`dist/agent-workflow.mjs` 是完整 CLI，`dist/agent-workflow-hook.mjs` 只含 `session-start`、`stop-check`、`locale-context`、`review-guard`、`security-boundary`、`lookup-context`、`commit-context` 需要的程式，讓每次 session 開始、結束與提交訊息不必載入安裝器或記憶讀取器。完整 CLI 在確認指令與選項後才動態載入對應模組。
+Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒有 runtime 相依套件。`src/` 是 TypeScript 原始碼，建置成兩個 ESM bundle：`dist/agent-workflow.mjs` 是完整 CLI，`dist/agent-workflow-hook.mjs` 只含 `session-start`、`stop-check`、`prompt-context`、`locale-context`、`review-guard`、`security-boundary`、`lookup-context`、`commit-context` 需要的程式，讓每次 session 開始、結束、訊息與工具呼叫不必載入安裝器。完整 CLI 在確認指令與選項後才動態載入對應模組。
 
 已安裝的 hooks 只執行 managed state 記錄的 Node 絕對路徑與這兩個 bundle，不依賴 repo、`node_modules` 或 npx cache。安裝另把 `agent-workflow.mjs` 原封不動複製到 npm 全域目錄成為 `agent-workflow`（Windows 另加 `.cmd` 包裝），安裝紀錄與 Verify 以 SHA-256 核對。
 
@@ -51,7 +51,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 ### Subagent 與責任範圍
 
-主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。何時派由該段落決定，怎麼派（模型級別、brief、核對回報）由 [delegation](../.agents/skills/delegation/SKILL.md) 決定，三個平台採用同一套規則；模型由主 agent 依任務需要的判斷量選擇，runtime 不記錄也不檢查是否委派或用了哪個模型。
+主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。何時派、怎麼派（模型級別、brief、核對回報）皆由該段落決定，三個平台採用同一套規則；模型由主 agent 依任務需要的判斷量選擇，runtime 不記錄也不檢查是否委派或用了哪個模型。
 
 整合、檢查紀錄與 review 由主 agent 負責；沒有可用原生 subagent 的平台循序執行。
 
@@ -79,7 +79,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 `stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊：相對基準改過程式時，要符合「開發完畢」或「暫停」才放行，擋下時列出缺少的項目與補救指令；為了避免 agent 卡死，同一組缺少項目連續擋下數次後放行，hook 自身出錯時也放行。放行條件與各平台差異見 [workflow runtime](modules/workflow-runtime.md)。
 
-`review-guard` 在 Claude 與 Codex 擋下 reviewer subagent 的非唯讀工具呼叫，讓 reviewer 唯讀，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief；`security-boundary` 讀回 code reviewer 的資安邊界判斷；`lookup-context`（Codex 由 `review-guard` 兼任）在主 agent 第一次編輯某目錄的程式檔案時附上相關文件，不擋編輯。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準，`locale-context` 注入臺灣用詞清單，`memory-context` 注入其他平台的原生記憶，`commit-context` 在訊息提到 commit、PR／MR 時注入 git-commit 規範。注入內容緊接在要寫的回覆之前，讓 agent 不必多一次工具往返；回覆送出後不再檢查或要求修正。用詞清單注入後整個 session 都留在 context，所以只收錄不需要例外就能判斷的中國用語；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
+`review-guard` 在 Claude 與 Codex 擋下 reviewer subagent 的非唯讀工具呼叫，讓 reviewer 唯讀，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief；`security-boundary` 讀回 code reviewer 的資安邊界判斷；`lookup-context`（Codex 由 `review-guard` 兼任）在主 agent 第一次編輯某目錄的程式檔案時附上相關文件，不擋編輯。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另併入其他平台的原生記憶）；`prompt-context`（Claude 與 Codex 的 `UserPromptSubmit`）在單一行程中依訊息注入相關原生記憶與 commit／PR 規範。用詞清單與記憶均於壓縮後重新注入，不重複帶出已注入的項目；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
 
 平台模板的 `PreToolUse` 只註冊 `review-guard`，不註冊 Git guard；`PostToolUse` 只有 Claude 註冊 `security-boundary` 與 `lookup-context`。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
 

@@ -1,11 +1,6 @@
----
-name: fix-convergence
-description: "修正後又出現新問題、同一個測試或 review 再次失敗，準備對同一任務做第二次修正時使用。"
----
+# 多次修正收斂（Fix convergence）
 
-# fix-convergence
-
-第一次修正照常進行。同一任務要做第二次修正時，動手前先完成下列判斷。找原因、補測試與修好後的預防依 [diagnosing-bugs](../diagnosing-bugs/SKILL.md)。
+第一次修正照常進行。同一任務要做第二次修正時，動手前先完成下列判斷。找原因、補測試與修好後的預防依 [diagnosing-bugs](SKILL.md)。
 
 ## 1. 列出已做的修正
 

@@ -7,7 +7,7 @@ description: "管理 GitHub Projects、Issues、任務依賴與進度，或核�
 
 ## 建立與同步
 
-1. 依[專案入口](../project-bootstrap/references/manifest.md)核對產品與目標。使用者定案後，依 [workflow](../workflow/SKILL.md#真實環境) 直接呼叫 GitHub MCP 執行[對帳與同步](references/github.md)。排程定案不授權認領或開發。
+1. 依[專案入口](../project-bootstrap/references/manifest.md)核對產品與目標。使用者定案後，依 [workflow 真實環境規則](../workflow/real-env.md) 直接呼叫 GitHub MCP 執行[對帳與同步](references/github.md)。排程定案不授權認領或開發。
 2. 每個產品共用一個 Project。依 [project-planning](../project-planning/SKILL.md) 的里程碑拆 Epic 和 Issue。同一需求的前端與後端分開。先查所有狀態的相關 Issue，依產品、需求 ID、元件和交付範圍重用既有工作。已完成工作的新變更另建關聯 Issue。
 3. 在 Issue 本文用一個標為 `yaml` 的程式碼區塊保存[任務契約](references/task.schema.json)，見[範例](references/task.example.yaml)。只更新受管區塊並保留其他內容，有多個候選區塊先釐清。Issue 標題與契約一致，進度、優先順序和負責人從平台讀取。依賴使用完整的 `owner/repo#編號`。
 4. 資料不足的草案留在 Draft。前端或涉及畫面的工作須等[核准設計與快照](../design-management/SKILL.md#版本與任務)在指定的規格版本可讀，才補齊契約並排程。其餘工作照常同步。依下表設定 Project 狀態並讀回。

@@ -9,10 +9,10 @@ import { runCommitContext } from "./commit-context.js";
 import { option, parseArgs, stateRoot, stdinJson } from "./core.js";
 import { runLocaleContext } from "./locale-hooks.js";
 import { runLookupContext, runReviewGuard, runSecurityBoundary } from "./review-guard.js";
-import { runSessionStart, runStopCheck } from "./worktree-hooks.js";
+import { runPromptContext, runSessionStart, runStopCheck } from "./worktree-hooks.js";
 
 const [command, ...rest] = process.argv.slice(2);
-const HOOK_COMMANDS = new Set(["session-start", "stop-check", "locale-context", "review-guard", "security-boundary", "lookup-context", "commit-context"]);
+const HOOK_COMMANDS = new Set(["session-start", "stop-check", "prompt-context", "locale-context", "review-guard", "security-boundary", "lookup-context", "commit-context"]);
 if (!HOOK_COMMANDS.has(command)) {
   process.stderr.write(`Unknown command: ${command}\n`);
   process.exitCode = 2;
@@ -32,6 +32,7 @@ if (!HOOK_COMMANDS.has(command)) {
     if (command === "review-guard") runReviewGuard(payload, platform, root);
     else if (command === "security-boundary") runSecurityBoundary(payload, platform, root);
     else if (command === "lookup-context") runLookupContext(payload, platform, root);
+    else if (command === "prompt-context") runPromptContext(payload, platform);
     else if (command === "locale-context") runLocaleContext(payload, root, platform);
     else if (command === "commit-context") runCommitContext(payload, platform);
     else if (command === "session-start") runSessionStart(payload, root, platform);

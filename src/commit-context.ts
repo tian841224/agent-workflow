@@ -16,7 +16,8 @@ import { commitMarkerPath, hookSessionId, isSubagentNotification, JsonObject, ou
 // 推 or 提交 with a remote later in the same sentence (提交變更到 GitHub) is a push; a halfwidth period does not end the
 // sentence, so a version such as v1.2 in between does not cut it.
 const COMMIT = /\bcommits?\b|提交/i;
-const PULL_REQUEST = /\bpush\b|pull request|merge request|推送|(?:推|提交)[^，。；！？,;!?\n]*(?:到|上)\s*(?:遠端|remote|origin|github|gitlab)|推上去/i;
+const PUSH = /\bpush\b|推送|(?:推|提交)[^，。；！？,;!?\n]*(?:到|上)\s*(?:遠端|remote|origin|github|gitlab)|推上去/i;
+const PULL_REQUEST = /pull request|merge request/i;
 const PR_OR_MR = /\b(?:PR|MR)s?\b/;
 const REWRITE = /\brebase\b|\bsquash\b|\breword\b|(?:整理|重整)\s*commit|改寫歷史/i;
 
@@ -24,7 +25,7 @@ export function commitFiles(prompt: string): string[] {
   const files: string[] = [];
   const pullRequest = PULL_REQUEST.test(prompt) || PR_OR_MR.test(prompt);
   const rewrite = REWRITE.test(prompt);
-  if (COMMIT.test(prompt) || pullRequest || rewrite) files.push("SKILL.md");
+  if (COMMIT.test(prompt) || PUSH.test(prompt) || pullRequest || rewrite) files.push("SKILL.md");
   if (pullRequest) files.push("pull-request.md");
   if (rewrite) files.push("rewrite-history.md");
   return files;
@@ -43,14 +44,19 @@ function notYetInjected(sessionId: string | undefined, files: string[]): string[
   return fresh;
 }
 
-export function runCommitContext(payload: JsonObject, platform = "Claude"): void {
-  if (platform.toLowerCase() === "antigravity") return;
+export function collectCommitContext(payload: JsonObject, platform = "Claude"): string | undefined {
+  if (platform.toLowerCase() === "antigravity") return undefined;
   const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-  if (isSubagentNotification(prompt)) return;
+  if (isSubagentNotification(prompt)) return undefined;
   const skill = join(homedir(), ".agents", "skills", "git-commit");
   const installed = commitFiles(prompt).filter((file) => existsSync(join(skill, file)));
   const parts = notYetInjected(hookSessionId(payload), installed).map((file) => `### ${file}\n\n${readFileSync(join(skill, file), "utf8").trim()}`);
-  if (!parts.length) return;
-  const context = `git-commit skill（這則訊息提到 commit、push、PR／MR 或改寫歷史：照下列規範撰寫 commit 訊息、拆分與 PR／MR 內文；執行授權仍依 AGENTS.md 的硬護欄）：\n\n${parts.join("\n\n")}`;
+  if (!parts.length) return undefined;
+  return `git-commit skill（這則訊息提到 commit、push、PR／MR 或改寫歷史：照下列規範撰寫 commit 訊息、拆分與 PR／MR 內文；執行授權仍依 AGENTS.md 的硬護欄）：\n\n${parts.join("\n\n")}`;
+}
+
+export function runCommitContext(payload: JsonObject, platform = "Claude"): void {
+  const context = collectCommitContext(payload, platform);
+  if (!context) return;
   output({ hookSpecificOutput: { hookEventName: typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit", additionalContext: context } });
 }

@@ -9,7 +9,7 @@ description: "接手、恢復指定 Issue 或持續處理專案 Ready 任務時�
 
 ## 選取與接手
 
-1. 依[專案入口](../project-bootstrap/references/manifest.md)定位 Project 和 repo。讀取[任務與認領條件](../project-management/SKILL.md)。依 [workflow](../workflow/SKILL.md#真實環境) 直接呼叫 GitHub MCP 查詢 Project、Issue 與執行者身分。
+1. 依[專案入口](../project-bootstrap/references/manifest.md)定位 Project 和 repo。讀取[任務與認領條件](../project-management/SKILL.md)。依 [workflow 真實環境規則](../workflow/real-env.md) 直接呼叫 GitHub MCP 查詢 Project、Issue 與執行者身分。
 2. 恢復指定工作時先查 Issue、交接紀錄、分支、工作樹、PR 和已完成的檢查。優先恢復自己可繼續的 In Progress 任務。另一人認領或工作樹來源不明時保留現況，確認交接後才能接手。
 3. 已合併或處於 Review 的工作只做[對帳](../project-management/references/github.md#讀回與恢復)，不重新認領。有明確待修事項才依狀態表安排修正。沒有可恢復的工作時，連續模式依專案優先順序和排程選未指派的 Ready 任務。
 4. 重查所有認領條件。新認領前確認仍為未指派的 Ready，用 GitHub MCP 指派執行者，讀回確認唯一負責人與狀態未被他人變更，再寫入 In Progress。分次寫入無法鎖定工作，競爭、逾時或部分成功先停止認領並對帳。讀回確認負責人與狀態均相符才動工。已確認交接的進行中任務不重複認領。

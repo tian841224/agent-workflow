@@ -242,33 +242,40 @@ export function runLookupContext(payload: JsonObject, platform = "Claude", root 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 const SHELL_PROBE_WAIT_MS = 5000;
 
-// Runs before every tool call (Codex: shell calls): settles the previous shell command's probe and, for a shell call, arms
-// a new one. Only an existing state is touched, and a failure here never holds the tool call.
+function alreadyEditor(state: WorktreeState | undefined, session: string | undefined): boolean {
+  if (!session || !Array.isArray(state?.editor_sessions)) return false;
+  return state.editor_sessions.includes(session) || state.editor_sessions.includes(ANY_SESSION);
+}
+
+// Runs before every non-reviewer tool call (Codex: shell calls): settles the previous shell command's probe
+// and, for a shell call by a session not yet recorded as an editor, arms a new one. Only an existing state
+// is touched, and a failure here never holds the tool call.
 function trackShellEdits(payload: JsonObject, root: string): void {
   try {
     const repo = worktreeRoot(realPathOf(hookCwd(payload)));
     if (!repo || !existsSync(statePath(root, repo))) return;
     const state = peekWorktreeState(root, repo);
     const shell = typeof payload.tool_name === "string" && SHELL_TOOLS.has(payload.tool_name);
-    if (!state?.shell_probe && !shell) return;
     // As for edits, a subagent's id does not say which session delegated the command.
     const subagent = typeof payload.agent_id === "string" || typeof payload.agent_type === "string";
     const session = subagent ? ANY_SESSION : hookSessionId(payload);
+    if (!state?.shell_probe && (!shell || !session || alreadyEditor(state, session))) return;
     withWorktreeState(root, repo, (locked) => {
       resolveShellProbe(repo, locked);
-      if (shell && session) armShellProbe(repo, locked, session);
+      if (shell && session && !alreadyEditor(locked, session)) armShellProbe(repo, locked, session);
     }, { waitMs: SHELL_PROBE_WAIT_MS });
   } catch { /* an unreadable state is reported by the session and stop hooks */ }
 }
 
 export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
-  trackShellEdits(payload, root);
   const reason = reviewGuardReason(payload, platform);
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+  if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return;
+  trackShellEdits(payload, root);
   const dispatch = platform.toLowerCase() === "claude" ? reviewerDispatch(payload, root) : undefined;
   if (dispatch && "deny" in dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: dispatch.deny } });
   if (dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: dispatch.input } });
-  if (platform.toLowerCase() === "codex" && (typeof payload.agent_type !== "string" || !REVIEWER_TYPES.has(payload.agent_type))) {
+  if (platform.toLowerCase() === "codex") {
     const note = lookupNoteSafe(payload, platform, root);
     if (note) output({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } });
   }

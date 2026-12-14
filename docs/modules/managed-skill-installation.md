@@ -30,7 +30,7 @@ covers:
 
 產生的內容只寫入 `~/.agents/AGENTS.md`，各平台入口檔不複製這份內文。Claude 的 `CLAUDE.md` 支援 `@~/...` 引入語法，managed 區塊只引入共用入口。Antigravity 的 `GEMINI.md` 支援 `@[label](path)` 引入語法並以規則檔所在位置解析相對路徑，所以共用入口採 installer 依 `GEMINI.md` 所在目錄算出的相對路徑（例如 `@[AGENTS.md](../.agents/AGENTS.md)`）。
 
-平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬的派工設定，也不設定預設模型；模型由主 agent 依 delegation skill 逐次判斷。
+平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬的派工設定，也不設定預設模型；模型由主 agent 依 [AGENTS.md](../../AGENTS.md) 逐次判斷。
 
 Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案。它的受管區塊第一行是指標，要求 agent 開始工作前先完整讀取 `~/.agents/AGENTS.md` 的絕對路徑並遵守其中的共用規則。共用規則的內文只存在 `~/.agents/AGENTS.md`，Codex 入口不含其複本；Claude 與 Antigravity 維持引入共用入口的方式。各入口各自保留區塊外的使用者文字。
 
@@ -40,9 +40,9 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 
 - `skills.<name>.platforms` 是可選的非空平台清單，值為 `Claude`、`Codex`、`Antigravity`；省略時適用所有平台。無效清單使安裝失敗，避免錯誤設定被當成全平台安裝。
 - 選取的技能保存於 canonical `~/.agents/skills`；建立平台連結時套用清單，不連結整個 skills 根目錄。
-- 三個平台共用 14 個必裝技能，包含 `commit-context` hook 會讀的 `git-commit`。標記 `bundle: "agentic-sdlc"` 的 5 個技能整組選裝，操作方式見[安裝與維護](../installation.md#ai-驅動的專案生命週期管理系統)。
+- 三個平台共用 12 個必裝技能，包含 `prompt-context`（與 `commit-context`）hook 會讀的 `git-commit`。標記 `bundle: "agentic-sdlc"` 的 5 個技能整組選裝，操作方式見[安裝與維護](../installation.md#ai-驅動的專案生命週期管理系統)。
 - Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；另補一條只涵蓋 review 內容副本目錄的 `permissions.allow` Read 規則，讓 Claude reviewer 讀得到副本；細節見 [platform hooks](platform-hooks.md)。
-- `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能，以及 v8 整併或刪除的 8 個技能（併入 `spec`、`architecture`、`testing`、`diagnosing-bugs` 或 `workflow`）；完整名單以 manifest 為準。
+- `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能、v8 整併的 8 個技能，以及之後整併進 `AGENTS.md` 與 `diagnosing-bugs` 的 `delegation`、`fix-convergence`；完整名單以 manifest 為準。
 - Repair／Install 只處理選取平台：舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除；舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。canonical 實體保留供回復。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報；dry-run 只回報 `planned`，未選取平台維持原狀。
 - 寫入前檢查所有選取平台：技能根目錄與共用技能必須是普通目錄；拒絕指向其他目標的既有連結、巢狀連結與不同內容的非 catalog 技能。
 - 「普通目錄」的連結檢查只涵蓋受管 root 本身與其下的路徑：家目錄、state root、本次安裝的各平台 target 目錄，以及實際路徑（realpath）仍與安裝時記錄相同的先前 target（記在 managed state 的 `target_realpaths`；實際路徑改變的舊 target 不算受管 root）。多個受管 root 巢狀時檢查到最外層，例如家目錄內的 target 一路檢查到家目錄。受管 root 以上的路徑屬於系統或使用者，不檢查，例如 macOS 的暫存目錄位於系統連結 `/var` 之下；不在任何受管 root 底下的路徑仍一路檢查到檔案系統根目錄。scratch 使用同一個檢查（`src/path-guard.ts`）。

@@ -14,10 +14,8 @@ test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, User
     assert.deepEqual(commands(hooks.SessionStart).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["session-start"], platform);
     assert.deepEqual(commands(hooks.Stop).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["stop-check"], platform);
     const prompt = commands(hooks.UserPromptSubmit);
-    assert.equal(prompt.length, 3, platform);
-    assert.match(prompt[0], new RegExp(`agent-workflow-hook\\.mjs" locale-context --platform ${platform} `));
-    assert.match(prompt[1], new RegExp(`agent-workflow\\.mjs" memory-context --platform ${platform} --event UserPromptSubmit$`));
-    assert.match(prompt[2], new RegExp(`agent-workflow-hook\\.mjs" commit-context --platform ${platform} --state-root `));
+    assert.equal(prompt.length, 1, platform);
+    assert.match(prompt[0], new RegExp(`agent-workflow-hook\\.mjs" prompt-context --platform ${platform} --state-root `));
   }
 });
 
@@ -57,8 +55,8 @@ test("Codex Stop has a short explicit timeout and fails open", () => {
   assert.equal(JSON.stringify(codex).includes("onFailure"), false);
 });
 
-test("Antigravity starts sessions with session-start, locale and memory context, and checks on Stop", () => {
-  assert.deepEqual(Object.keys(antigravity).sort(), ["agent-workflow-locale-context", "agent-workflow-memory-context", "agent-workflow-session-start", "agent-workflow-stop-check"]);
+test("Antigravity starts sessions with consolidated session-start and checks on Stop", () => {
+  assert.deepEqual(Object.keys(antigravity).sort(), ["agent-workflow-session-start", "agent-workflow-stop-check"]);
   const allowed = new Set(["SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"]);
   for (const [name, definition] of Object.entries(antigravity)) {
     for (const event of Object.keys(definition)) assert.ok(allowed.has(event), `${name} declares '${event}', which Antigravity does not support`);
@@ -66,8 +64,6 @@ test("Antigravity starts sessions with session-start, locale and memory context,
   }
   assert.match(commands(antigravity["agent-workflow-session-start"].SessionStart)[0], /agent-workflow-hook\.mjs" session-start --platform Antigravity /);
   assert.match(commands(antigravity["agent-workflow-stop-check"].Stop)[0], /agent-workflow-hook\.mjs" stop-check --platform Antigravity /);
-  assert.match(commands(antigravity["agent-workflow-locale-context"].SessionStart)[0], /locale-context --platform Antigravity /);
-  assert.match(commands(antigravity["agent-workflow-memory-context"].SessionStart)[0], /agent-workflow\.mjs" memory-context --platform Antigravity --event SessionStart$/);
 });
 
 test("no adapter carries a retired hook or a Git guard, and only Claude registers PostToolUse", () => {

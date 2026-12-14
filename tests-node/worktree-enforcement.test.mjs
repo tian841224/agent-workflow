@@ -51,7 +51,8 @@ function sandbox(t) {
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const state = join(base, "state");
-  const env = { ...process.env, ...GIT_ENV, HOME: join(base, "home"), AGENT_WORKFLOW_STATE_ROOT: state };
+  const home = join(base, "home");
+  const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), CLAUDE_CONFIG_DIR: join(home, ".claude"), AGENT_WORKFLOW_STATE_ROOT: state };
   const git = (...args) => {
     const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env });
     assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
@@ -254,6 +255,16 @@ test("a shell command that only changes documents does not make its session an e
   box.write("notes.md", "docs\n");
   assert.equal(blocked(box.stop({ session_id: "docs-only" })), false);
   assert.deepEqual(editors(box), ["editor"]);
+});
+
+test("shell_probe is skipped for a session already recorded as an editor and for reviewer read-only calls", (t) => {
+  const box = sandbox(t);
+  box.start();
+  edit(box, "editor");
+  shell(box, "editor", "Bash", "npm test");
+  assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).shell_probe, undefined, "known editor needs no shell_probe");
+  box.hook("review-guard", { hook_event_name: "PreToolUse", agent_type: "code-reviewer", tool_name: "Read", tool_input: { file_path: join(box.repo, "src/app.js") }, session_id: "rev" });
+  assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).shell_probe, undefined);
 });
 
 test("an edit by a subagent keeps every session blocked, since its parent cannot be told from its session id", (t) => {
@@ -1955,14 +1966,14 @@ test("a fail recorded after a pass at the same code takes the pass back", (t) =>
   assert.equal(box.stop().decision, "block");
 });
 
-test("the hook bundle accepts only session-start, stop-check, locale-context, review-guard, security-boundary and lookup-context", (t) => {
+test("the hook bundle accepts only session-start, stop-check, prompt-context, locale-context, commit-context, review-guard, security-boundary and lookup-context", (t) => {
   const box = sandbox(t);
   for (const retired of ["session-baseline", "session-cleanup", "task-reminder", "edit-reminder", "check-run", "final-check", "review-capture"]) {
     const result = spawnSync(process.execPath, [hookBundle, retired], { encoding: "utf8", input: "{}" });
     assert.equal(result.status, 2, retired);
     assert.match(result.stderr, /Unknown command/);
   }
-  for (const command of ["session-start", "stop-check", "locale-context", "review-guard", "security-boundary", "lookup-context"]) {
+  for (const command of ["session-start", "stop-check", "prompt-context", "locale-context", "commit-context", "review-guard", "security-boundary", "lookup-context"]) {
     const result = spawnSync(process.execPath, [hookBundle, command, "--state-root", box.state], { encoding: "utf8", input: "{}" });
     assert.equal(result.status, 0, `${command}: ${result.stderr}`);
   }

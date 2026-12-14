@@ -22,7 +22,9 @@
     "tdd",
     "root-cause",
     "operational-verification",
-    "task-retrospective"
+    "task-retrospective",
+    "delegation",
+    "fix-convergence"
   ],
   "skills": {
     "workflow": {
@@ -47,11 +49,7 @@
     },
     "diagnosing-bugs": {
       "required": true,
-      "description": "實際行為與預期不符、而原因尚未有證據確認時使用；用最短的診斷路徑建立可重現證據、隔離原因並確認修正，修好後補上能擋住它的測試，同一類問題再次出現時寫成專案規則。"
-    },
-    "fix-convergence": {
-      "required": true,
-      "description": "修正後又出現新問題、同一個測試或 review 再次失敗，準備對同一任務做第二次修正時使用。"
+      "description": "實際行為與預期不符、原因尚未確認，或修正後又出錯、準備對同一任務做第二次修正時使用；建立可重現證據、收斂根本原因並補上測試。"
     },
     "project-docs": {
       "required": true,
@@ -85,10 +83,6 @@
       "required": false,
       "bundle": "agentic-sdlc",
       "description": "接手、恢復指定 Issue 或持續處理專案 Ready 任務時使用。"
-    },
-    "delegation": {
-      "required": true,
-      "description": "派 subagent 前使用：依任務需要的判斷量選模型、撰寫 brief 與限定權限，並在採用前核對回報。"
     },
     "learn": {
       "required": true,

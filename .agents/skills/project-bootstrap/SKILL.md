@@ -15,7 +15,7 @@ description: "初始化產品與 project.yaml、建立或補齊專案開發規�
 ## 1. 探索與審查（先唯讀）
 
 - 先讀目標 repo 的入口規則、README、目錄、建置設定、現有 docs、Formatter／Linter／CI 與測試設定；以有代表性的入口、模組及測試判斷既有慣例。已讀過且未改變的資料不重讀。
-- 有現有架構時，依 [architecture](../architecture/SKILL.md) 的架構評估區分靜態事實、假設與實際驗證；不要因為偏好某種架構就要求改寫。
+- 有現有架構時，依 [架構評估](../architecture/diagnosis.md) 區分靜態事實、假設與實際驗證；不要因為偏好某種架構就要求改寫。
 - 空白專案只根據已確認的語言、框架、需求與部署條件提出可支援的規範；無證據的細節列為未確認，不虛構既有實作。
 - 檢查是否已有相同用途的規則；保留合理的原有慣例，避免新增第二份 authority。
 - 盤點測試基礎建設：測試、lint、格式與型別檢查各用什麼指令執行，能不能用一條指令全部跑完；程式依賴哪些外部服務（資料庫、cache、queue 等），目前怎麼測；環境有沒有 Docker。
@@ -50,7 +50,7 @@ description: "初始化產品與 project.yaml、建立或補齊專案開發規�
 
 - 已有這樣的指令時只把它寫進 `AGENTS.md`，不重建。
 - 沒有時，用專案既有的工具（例如 package script、Makefile target）把既有檢查串成一條指令。
-- 程式依賴外部服務且環境有 Docker 時，一次建好一次性整合測試環境：由測試指令本身建立與清除，做法依 [testing](../testing/SKILL.md) 的測試環境規則。沒有 Docker 時以原生工具鏈與本機替代品執行，無法代表真實服務行為的部分在 `AGENTS.md` 標成驗證缺口。
+- 程式依賴外部服務且環境有 Docker 時，一次建好一次性整合測試環境：由測試指令本身建立與清除，做法依 [testing 測試環境規則](../testing/references/edge-cases.md#測試環境)。沒有 Docker 時以原生工具鏈與本機替代品執行，無法代表真實服務行為的部分在 `AGENTS.md` 標成驗證缺口。
 - 補 Formatter、Linter 或 CI 只在使用者要求且專案確有對應工具時進行。
 - 這些都是程式修改：新增設定檔、腳本或相依套件前，依 [workflow](../workflow/SKILL.md) 把做法寫成規格請使用者確認，之後照一般修改跑檢查與 review。
 

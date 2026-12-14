@@ -10,7 +10,7 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 - **結束前把關**：改過程式時，要有 review 紀錄與通過的最後檢查（`final-check`），或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
 - **規格先確認**：非小修改先寫規格與具體例子，使用者確認後才動手。
-- **獨立 review**：凡涉及執行邏輯的修改都由唯讀 subagent review，由 code reviewer 判斷是否碰到資安邊界，碰到時結束前再加一次 security review，第二輪起只審 delta 並沿改動走完整流程。
+- **獨立 review**：邏輯修改由唯讀 subagent 依系統產生的 `.patch` diff 與 brief review（低風險邏輯小修改可自查放行），由 code reviewer 判斷是否碰到資安邊界，碰到時結束前再加一次 security review，第二輪起只審 delta 並沿改動走完整流程。
 - **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
 - **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
 
@@ -56,7 +56,7 @@ npm run setup
 agent-workflow verify
 ```
 
-首次安裝按 Enter 只裝 14 個核心技能。選擇 `y` 會加裝 5 個技能，並補齊 GitHub、Penpot 與 Playwright 的 MCP 設定。只使用 Codex 時，最後兩步可改用以下指令。
+首次安裝按 Enter 只裝 12 個核心技能。選擇 `y` 會加裝 5 個技能，並補齊 GitHub、Penpot 與 Playwright 的 MCP 設定。只使用 Codex 時，最後兩步可改用以下指令。
 
 ```powershell
 npm run setup -- --target-agent Codex
@@ -75,8 +75,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：Goal、具體例子、假設與非目標，經使用者確認後才動手。 |
 | [architecture](.agents/skills/architecture/SKILL.md) | 實作前的設計檢查與 reviewer 的架構診斷：檔案放置、依賴方向、分層與避免多餘的包裝層。 |
 | [testing](.agents/skills/testing/SKILL.md) | 測試分層、各階段跑哪些測試與最後的檢查、一次性測試環境、mock 範圍與預期值來源，並依 TDD 先紅後綠。 |
-| [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認時，建立可重現的證據並縮小範圍，修好後補上能擋住它的測試。 |
-| [fix-convergence](.agents/skills/fix-convergence/SKILL.md) | 同一任務第二次修正前，判斷歷次修正是否同一個起因，改在起因處修正並移除多餘的補丁。 |
+| [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認，或第二次修正同一任務時，建立可重現證據、收斂根本原因並補上測試。 |
 | [refactor-sweep](.agents/skills/refactor-sweep/SKILL.md) | 移除、合併、搬移或改名既有識別字時，追查引用與測試替身，確認文件和行為同步收斂。 |
 | [project-docs](.agents/skills/project-docs/SKILL.md) | 依路徑找出專案文件，以卡片與自動索引關聯文件，依 6 種文件類型判斷何時建立與更新。 |
 | [project-planning](.agents/skills/project-planning/SKILL.md) | 從討論整理需求、商業規則、驗收例子與 Roadmap。 |
@@ -85,7 +84,6 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [project-management](.agents/skills/project-management/SKILL.md) | 管理 GitHub Projects、Issues、依賴關係和進度。 |
 | [design-management](.agents/skills/design-management/SKILL.md) | 管理 Penpot 原生設計、核准快照與 Playwright 視覺驗收。 |
 | [task-execution](.agents/skills/task-execution/SKILL.md) | 接手指定 Issue 或依序處理 Ready 任務，保留交接與驗收證據。 |
-| [delegation](.agents/skills/delegation/SKILL.md) | 派 subagent 前依任務複雜度選模型、撰寫 brief 與限定權限，並核對回報。 |
 | [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，專案決策寫進 `docs/`，其餘寫進平台原生記憶。 |
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |
 | [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
@@ -97,7 +95,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 
 ```mermaid
 flowchart TD
-    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、locale-context、memory-context、commit-context、lookup-context、review-guard、security-boundary"]
+    P["Claude Code · Codex · Antigravity"] --> H["平台 hooks：session-start、stop-check、prompt-context、lookup-context、review-guard、security-boundary"]
     H --> R["共用 Node.js runtime / CLI"]
     S["AGENTS.md 與 Skills：依情境提供工作指引"] --> P
     R --> W["工作樹狀態：基準、最後檢查、review、暫停紀錄"]

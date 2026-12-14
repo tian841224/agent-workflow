@@ -14,7 +14,7 @@ description: "討論產品需求、商業規則、架構取捨或 Roadmap，以�
 
 ## 定案後接續執行
 
-依對話判斷使用者確認的是哪一版、哪些項目。「就照這版」指向唯一方案時，依 [workflow](../workflow/SKILL.md#真實環境) 在本輪執行以下適用步驟，不等另一句「幫我同步」。僅討論或有多個候選版本時，交付草案與待決問題。
+依對話判斷使用者確認的是哪一版、哪些項目。「就照這版」指向唯一方案時，依 [workflow 真實環境規則](../workflow/real-env.md) 在本輪執行以下適用步驟，不等另一句「幫我同步」。僅討論或有多個候選版本時，交付草案與待決問題。
 
 - 產品範圍定案後，由 [project-bootstrap](../project-bootstrap/SKILL.md) 補齊缺少的專案關聯。依 knowledge-management 更新已確認的規格與影響範圍。
 - 畫面需求定案後，直接依 design-management 呼叫 Penpot MCP 製作可編輯的設計稿並交付預覽。使用者核准預覽後才固定快照與版本，接續同步設計引用。

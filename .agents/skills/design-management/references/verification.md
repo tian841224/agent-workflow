@@ -1,6 +1,6 @@
 # 前端驗收
 
-依[版本與任務](../SKILL.md#版本與任務)取得核准設計，核對 `project.yaml` 的 `verification.frontend.provider: playwright`。依 [testing](../../testing/SKILL.md#ui) 保留並執行專案測試，另直接呼叫 Playwright MCP 逐項驗收。只操作這次建立、用完清除的測試站與測試資料，先核對站台及其後端都指向一次性環境。
+依[版本與任務](../SKILL.md#版本與任務)取得核准設計，核對 `project.yaml` 的 `verification.frontend.provider: playwright`。依 [testing](../../testing/references/edge-cases.md#ui) 保留並執行專案測試，另直接呼叫 Playwright MCP 逐項驗收。只操作這次建立、用完清除的測試站與測試資料，先核對站台及其後端都指向一次性環境。
 
 1. **固定條件**。使用指定的測試資料、瀏覽器版本、作業系統、字型、語系、視窗尺寸與像素比例。等資料和字型載入、動畫穩定後再比對。把時間或亂數固定在測試資料來源，避免遮住要驗收的區域。
 2. **功能**。從本機測試站的任務路由開始，先讀 DOM，按驗收條件操作並核對可見結果與狀態轉換。例如已出貨的訂單不得取消，核對畫面上無法執行取消操作。另以契約或整合測試確認後端限制。

@@ -2,7 +2,10 @@
 // what an earlier session left unfinished; the stop hook is the single enforcement point that lets
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
-import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
+import { collectCommitContext } from "./commit-context.js";
+import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, writeJson } from "./core.js";
+import { collectLocaleContext } from "./locale-hooks.js";
+import { collectMemoryContext } from "./memory.js";
 import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
@@ -79,10 +82,33 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
       ? `agent-workflow ${lockBusyMessage(error)}，這次沒有讀取工作樹基準；結束時會再檢查。`
       : `agent-workflow 無法讀取或建立工作樹基準：${displayText((error as Error).message)}`);
   }
+  const locale = collectLocaleContext(root);
+  if (locale) lines.push(locale);
+  if (antigravity) {
+    const memory = collectMemoryContext({ platform: platformName, event: "SessionStart", payload });
+    if (memory) lines.push(memory);
+  }
   if (!lines.length) { if (antigravity) output({ injectSteps: [] }); return; }
-  const context = lines.join("\n");
+  const context = lines.join("\n\n");
   if (antigravity) output({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
   else output({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
+}
+
+export function runPromptContext(payload: JsonObject, platformName: string): void {
+  if (platformName.toLowerCase() === "antigravity") return;
+  const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+  if (isSubagentNotification(prompt)) return;
+  const parts = [
+    collectMemoryContext({ platform: platformName, event: "UserPromptSubmit", payload }),
+    collectCommitContext(payload, platformName) ?? ""
+  ].filter(Boolean);
+  if (!parts.length) return;
+  output({
+    hookSpecificOutput: {
+      hookEventName: typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit",
+      additionalContext: parts.join("\n\n")
+    }
+  });
 }
 
 type Verdict = { allow: true; notices: string[] } | { allow: false; notices: string[]; evaluation: Evaluation; count: number };

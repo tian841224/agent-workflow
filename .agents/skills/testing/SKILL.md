@@ -19,23 +19,12 @@ description: "新增或修改程式行為、撰寫或執行測試時使用。"
 
 | 階段 | 做法 |
 |---|---|
-| 開發中、review 後修正 | 跑改到套件的單元測試，直接執行、不記錄；會改寫檔案的 formatter（例如 `prettier --write`、`gofmt -w`）在送 review 前執行，避免最後的檢查才改寫檔案。整合測試只跑本次新寫、或能精準對應到改動行為的那幾個（TDD 的紅綠燈需要）；找不到精準對應的就不跑，全部留到最後的檢查 |
+| 開發中、review 後修正 | 跑改到套件的單元測試，直接執行、不記錄；送 review 前先跑快速靜態檢查（typecheck／lint／build，幾秒內可完成者）與會改寫檔案的 formatter（例如 `prettier --write`、`gofmt -w`），避免最後的檢查才爆出格式或型別錯誤。整合測試只跑本次新寫、或能精準對應到改動行為的那幾個（TDD 的紅綠燈需要）；找不到精準對應的就不跑，全部留到最後的檢查 |
 | review | 審開發完的程式，這時還沒跑最後的檢查 |
 | 最後（review 全部通過後） | 用 `agent-workflow final-check --command "<指令>"` 跑專案完整的檢查：全部的單元測試、整合測試、e2e 與 lint。預設在前景直接執行；預期會超過工具逾時才改背景執行 |
-| 最後的檢查失敗 | 修正（同「開發中」）→ 對這次修正做 delta review → 再執行 `final-check` |
+| 最後的檢查失敗 | 修正（同「開發中」）→ 純非邏輯修正（型別標註、lint 微調、格式）可用 `--skip-reason`，其餘做 delta review → 再執行 `final-check` |
 
 最後的檢查不改程式，所以 review 紀錄仍有效；正常情況完整檢查只跑一次。
-
-## 不在改動範圍內的測試失敗
-
-| 情況 | 做法 |
-|---|---|
-| 失敗的測試在這次改動範圍內 | 修 |
-| 不在改動範圍內 | 在修改前的版本跑同一個測試 |
-| 修改前也失敗（含環境造成的失敗） | 既有問題：在結束回報寫明測試名稱與失敗訊息，不排查、不修 |
-| 修改前會通過 | 這次改壞的，要修 |
-
-在修改前的版本跑測試時，用 `git worktree add <repo 之外的暫存目錄> <base_commit>`（`base_commit` 是 `review-mark --prepare` 的輸出），不碰目前工作樹。worktree 只有已提交的內容：依賴（例如 `node_modules`）要自行安裝，未提交的既有修改不在其中，判斷會受它影響時在結束回報說明。跑完用 `git worktree remove --force <目錄>` 移除，並確認 `git worktree list` 沒有留下它。
 
 ## 最後的檢查（final-check）
 
@@ -49,24 +38,6 @@ agent-workflow final-check --command "<指令>" [--command "<指令>" ...] [--cw
 - 指令以你的權限執行；clone 他人的 repo 時，先看過要跑的 `Makefile` 目標或腳本內容。
 - 被拒絕或結果不算數時（review 還沒通過、執行期間檔案被改寫等），照輸出的指示處理。
 - 結束回報列出實際跑的指令；輸出的 `ci_only_files` 是只在 CI 執行的設定，結束回報寫「沒有在 CI 實跑」。
-
-## UI
-
-UI 的行為獨立驗證，不以閱讀程式碼代替：
-
-| 情況 | 做法 |
-|---|---|
-| 專案已有 e2e（Playwright 等） | 規格中 UI 的具體例子寫成 e2e 測試，照 TDD 先紅後綠；整套 e2e 由 `final-check` 執行 |
-| 專案沒有 e2e | 主 agent 實際用瀏覽器操作；結果寫進結束回報，沒驗到的列為驗證缺口。不自行加入 e2e 框架（新依賴），需要時先問使用者 |
-| 外觀、排版等 e2e 驗不了的部分 | 列為驗證缺口，請使用者確認 |
-
-## 測試環境
-
-真實環境的定義依 `AGENTS.md`；既有的容器、資料庫和 volume 也算。
-
-- 測試需要 PostgreSQL、Redis、Kafka 這類外部服務時，建立一次性環境，有 Docker 時優先用 Docker。
-- 建立與清除由測試本身或工具負責（testcontainers、`docker run --rm`、compose 的 `down -v`），不靠 agent 記得收尾。
-- 沒有 Docker 時，外部服務改用本機替代品（記憶體資料庫、暫存目錄）。替代品代表不了真實服務的部分（SQL 方言、交易隔離、broker 的投遞語意）列為驗證缺口。
 
 ## 外部邊界
 
@@ -91,3 +62,7 @@ mock 或 fake 只用在外部系統邊界：第三方 API、email、時間、亂
 新增或修改行為時，一次一個 seam、一個行為：先寫測試並實際跑一次，確認它失敗，而且失敗原因是缺少這次的行為，不是語法錯誤或環境問題；紅燈那次直接執行，不經 `final-check`；再寫最少的實作讓它通過；最後在測試保持通過下重構。
 
 修 bug 時，重現缺陷的測試就是紅燈，依 [diagnosing-bugs](../diagnosing-bugs/SKILL.md) 建立。
+
+## 條件情境參考
+
+遇到**不在改動範圍內的測試失敗**（`git worktree` 比對 `base_commit`）、**UI 測試與實機驗證**，或**外部服務一次性環境（Docker）**時，讀 [edge-cases.md](references/edge-cases.md)。

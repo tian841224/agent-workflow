@@ -11,7 +11,7 @@
 
 ## 建立或補齊
 
-1. 依 [workflow 的真實環境規則](../../workflow/SKILL.md#真實環境) 呼叫 GitHub MCP，以穩定的 `project.id`、owner、Project 編號和 repo 完整名稱查現有關聯。只有新建範圍已定案且確認資源不存在時才建立。建立 repo 前核對擁有者、名稱、可見性與預設分支，工具無法保證必要設定時先處理缺口。讀回符合後才寫入入口，空 repo 尚無分支時保留待驗證狀態。
+1. 依 [workflow 的真實環境規則](../../workflow/real-env.md) 呼叫 GitHub MCP，以穩定的 `project.id`、owner、Project 編號和 repo 完整名稱查現有關聯。只有新建範圍已定案且確認資源不存在時才建立。建立 repo 前核對擁有者、名稱、可見性與預設分支，工具無法保證必要設定時先處理缺口。讀回符合後才寫入入口，空 repo 尚無分支時保留待驗證狀態。
 2. 每個產品一份入口，置於共通知識 repo 根目錄。單一 repo 的 `knowledge.repository` 指向自己。Monorepo 用相同 repo 和不同的 `repositories.<元件>.path` 區隔模組。多 repo 或多服務沿用指定的共通知識 repo，前後端和各服務只加指標及自身實作文件。元件鍵就是任務的 `component`，同一 repo 可有多個元件。
 3. 依 [knowledge-management](../../knowledge-management/SKILL.md) 在 `knowledge.entrypoint` 建立首批有內容的索引。需要 API 時，`contracts.openapi` 指向唯一契約。已有後端維護來源就引用該處。產品索引不取代各 repo 的文件卡片。
 4. 由 [project-management](../../project-management/SKILL.md) 透過 GitHub MCP 關聯單一 Project。涉及畫面時，透過 Penpot MCP 核對指定專案與檔案，依工具能力補建已定案且缺少的資源。若工具只能操作開啟的檔案，請使用者連接指定檔案後讀回 ID。依 [design-management](../../design-management/SKILL.md) 關聯 Penpot 與 Playwright。還沒取得的選用區塊先省略並回報，相關任務等資料齊備才開始。

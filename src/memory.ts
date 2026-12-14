@@ -110,6 +110,25 @@ export function renderSelection(selection: Selection): string {
 
 export type MemoryOptions = { platform?: string; event?: "SessionStart" | "UserPromptSubmit"; query?: string; cwd?: string; payload?: JsonObject };
 
+export function collectMemoryContext(options: MemoryOptions): string {
+  const exclude = options.platform ? PLATFORM_OF[options.platform.toLowerCase()] : undefined;
+  if (options.platform && !exclude) throw new Error(`memory-context: unknown --platform ${options.platform}; expected Claude, Codex or Antigravity`);
+  const payload = options.payload || {};
+  const cwd = options.cwd || hookCwd(payload);
+  const antigravity = exclude === "gemini";
+  const invocationNum = hookInvocationNum(payload);
+  // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
+  if (antigravity && invocationNum !== undefined && invocationNum !== 0) return "";
+  const prompt = options.event === "UserPromptSubmit" ? (typeof payload.prompt === "string" ? payload.prompt : "") : undefined;
+  if (prompt !== undefined && isSubagentNotification(prompt)) return "";
+  try {
+    const marker = sessionMarker(hookSessionId(payload));
+    const selection = selectMemory(nativeMemoryEntries(cwd, exclude), prompt, marker.seen);
+    marker.save(selection);
+    return renderSelection(selection);
+  } catch { return ""; }
+}
+
 export function memoryContext(options: MemoryOptions): number {
   const exclude = options.platform ? PLATFORM_OF[options.platform.toLowerCase()] : undefined;
   if (options.platform && !exclude) throw new Error(`memory-context: unknown --platform ${options.platform}; expected Claude, Codex or Antigravity`);
@@ -128,18 +147,7 @@ export function memoryContext(options: MemoryOptions): number {
     return 0;
   }
   const antigravity = exclude === "gemini";
-  const invocationNum = hookInvocationNum(payload);
-  // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
-  if (antigravity && invocationNum !== undefined && invocationNum !== 0) { output({ injectSteps: [] }); return 0; }
-  const prompt = options.event === "UserPromptSubmit" ? (typeof payload.prompt === "string" ? payload.prompt : "") : undefined;
-  if (prompt !== undefined && isSubagentNotification(prompt)) return 0;
-  let context = "";
-  try {
-    const marker = sessionMarker(hookSessionId(payload));
-    const selection = selectMemory(nativeMemoryEntries(cwd, exclude), prompt, marker.seen);
-    marker.save(selection);
-    context = renderSelection(selection);
-  } catch { context = ""; }
+  const context = collectMemoryContext(options);
   if (antigravity) output({ injectSteps: context ? [{ systemMessage: { systemMessage: context } }] : [] });
   else if (context) output({ hookSpecificOutput: { hookEventName: options.event, additionalContext: context } });
   return 0;

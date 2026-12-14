@@ -16,23 +16,5 @@
         "timeout": 30
       }
     ]
-  },
-  "agent-workflow-locale-context": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" locale-context --platform Antigravity --state-root \"{{STATE_ROOT}}\"",
-        "timeout": 15
-      }
-    ]
-  },
-  "agent-workflow-memory-context": {
-    "SessionStart": [
-      {
-        "type": "command",
-        "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow.mjs\" memory-context --platform Antigravity --event SessionStart",
-        "timeout": 15
-      }
-    ]
   }
 }

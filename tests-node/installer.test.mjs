@@ -30,7 +30,7 @@ test("a fresh install only exposes core skills and leaves MCP alone", () => {
   const { root, run } = delegationFixture();
   const installed = run("install");
   assert.equal(installed.status, 0, installed.stderr);
-  assert.equal(JSON.parse(installed.stdout).selected_skills.length, 14);
+  assert.equal(JSON.parse(installed.stdout).selected_skills.length, 12);
   for (const name of sdlcSkills) {
     assert.equal(existsSync(join(root, "home", ".agents", "skills", name)), false);
     assert.ok(!readFileSync(join(root, "home", ".agents", "AGENTS.md"), "utf8").includes("skills/" + name + "/"));
@@ -80,12 +80,12 @@ test("interactive setup asks once, defaults to no, remembers yes and preserves M
     assert.equal(result.stdout.split("是否安裝 AI 驅動的專案生命週期管理系統").length, 2, result.stdout);
     assert.equal(JSON.parse(readFileSync(join(state, "managed-runtime.json"), "utf8")).selected_skills.length, expectedCount);
   }
-  prompt("", 14);
+  prompt("", 12);
   assert.equal(existsSync(config), false);
-  prompt("y", 19);
+  prompt("y", 17);
   const configured = readFileSync(config, "utf8");
-  prompt("", 19);
-  prompt("n", 14);
+  prompt("", 17);
+  prompt("n", 12);
   for (const name of sdlcSkills) assert.equal(existsSync(join(root, "home", ".codex", "skills", name)), false);
   assert.equal(readFileSync(config, "utf8"), configured);
   assert.equal(run("verify").status, 0);
@@ -403,7 +403,7 @@ test("verify identifies missing or changed Codex handlers while accepting user h
   const good = run("verify", "Codex");
   assert.equal(good.status, 0, good.stdout + good.stderr);
   config.hooks.Stop[0].matcher = "unmatched";
-  config.hooks.UserPromptSubmit[0].hooks.splice(1, 1);
+  config.hooks.UserPromptSubmit[0].hooks.splice(0, 1);
   writeFileSync(path, JSON.stringify(config));
   const bad = run("verify", "Codex");
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
@@ -417,15 +417,22 @@ test("the installed Windows Codex handler passes its payload through PowerShell"
   const installed = run("install", "Codex");
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   const hooks = JSON.parse(readFileSync(join(root, "codex", "hooks.json"), "utf8")).hooks;
-  const command = hooks.UserPromptSubmit[0].hooks[0].commandWindows;
-  assert.ok(command, "Windows Codex must select an explicit launcher");
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
-    cwd: root, encoding: "utf8", input: JSON.stringify({ hook_event_name: "UserPromptSubmit" })
+  const startCmd = hooks.SessionStart[0].hooks[0].commandWindows;
+  assert.ok(startCmd, "Windows Codex must select an explicit launcher");
+  const startResult = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", startCmd], {
+    cwd: root, encoding: "utf8", input: JSON.stringify({ hook_event_name: "SessionStart", source: "startup" })
   });
-  assert.equal(result.status, 0, result.stderr);
-  const context = JSON.parse(result.stdout).hookSpecificOutput;
-  assert.equal(context.hookEventName, "UserPromptSubmit");
-  assert.match(context.additionalContext, /臺灣/);
+  assert.equal(startResult.status, 0, startResult.stderr);
+  const startContext = JSON.parse(startResult.stdout).hookSpecificOutput;
+  assert.equal(startContext.hookEventName, "SessionStart");
+  assert.match(startContext.additionalContext, /臺灣/);
+
+  const promptCmd = hooks.UserPromptSubmit[0].hooks[0].commandWindows;
+  assert.ok(promptCmd);
+  const promptResult = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", promptCmd], {
+    cwd: root, encoding: "utf8", input: JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt: "hello" })
+  });
+  assert.equal(promptResult.status, 0, promptResult.stderr);
 });
 
 test("verify resolves installed skill references and identifies missing targets", () => {
@@ -1211,8 +1218,8 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
   assert.doesNotMatch(JSON.stringify(hooks), /review-capture/);
   assert.ok(existsSync(join(isolatedHome(root).HOME, ".agents", "skills", "workflow", "review-checklists.md")), "the checklist file review-mark --prepare reads is installed");
   const prompt = JSON.stringify(hooks.UserPromptSubmit);
-  assert.equal((prompt.match(/locale-context --platform Claude/g) || []).length, 1);
-  assert.equal((prompt.match(/memory-context --platform Claude/g) || []).length, 1);
+  assert.equal((prompt.match(/prompt-context --platform Claude/g) || []).length, 1);
+  assert.doesNotMatch(prompt, /locale-context|memory-context|commit-context/);
 });
 
 test("v8 hooks install once per platform across repairs, an upgrade removes the v7 hooks, and uninstall removes them", () => {
@@ -1257,8 +1264,8 @@ test("v8 hooks install once per platform across repairs, an upgrade removes the 
   }
   assert.deepEqual(count(/session-start --platform/g), [1, 1, 1]);
   assert.deepEqual(count(/stop-check --platform/g), [1, 1, 1]);
-  assert.deepEqual(count(/locale-context --platform/g), [1, 1, 1]);
-  assert.deepEqual(count(/memory-context --platform/g), [1, 1, 1]);
+  assert.deepEqual(count(/prompt-context --platform/g), [1, 1, 0]);
+  assert.deepEqual(count(/locale-context|memory-context|commit-context/g), [0, 0, 0]);
   assert.deepEqual(count(/session-cleanup|task-reminder|edit-reminder|--auto/g), [0, 0, 0]);
   assert.deepEqual(count(/user-prompt-hook|user's own stop hook/g), [1, 1, 1]);
   const codex = JSON.parse(readFileSync(files[1], "utf8")).hooks;
@@ -1354,10 +1361,10 @@ test("repair removes retired Git guards on all platforms while preserving mixed 
     assert.equal(repaired.status, 0, repaired.stderr || repaired.stdout);
     for (const path of [join(claudeTarget, "settings.json"), join(codexTarget, "hooks.json"), antigravityPath]) {
       const body = readFileSync(path, "utf8");
-      assert.doesNotMatch(body, /git-guard/, path);
+      assert.doesNotMatch(body, /git-guard|locale-context|memory-context|commit-context/, path);
       assert.match(body, /user-git-policy/, path);
-      assert.match(body, /locale-context/, path);
-      assert.match(body, /memory-context/, path);
+      assert.match(body, /session-start/, path);
+      if (!path.includes("hooks.json") || path.includes("codex")) assert.match(body, /prompt-context/, path);
       const parsed = JSON.parse(body);
       const groups = parsed.hooks?.PreToolUse || parsed["user-git-policy"].PreToolUse;
       // The guard registered by this install sits beside the user's own group, once however often it repairs.
@@ -1380,7 +1387,7 @@ test("install keeps clean-comments out of runtime hooks while retaining locale l
   const stop = JSON.stringify(hooks.Stop || []);
   const preToolUse = JSON.stringify(hooks.PreToolUse || []);
   assert.doesNotMatch(stop, /locale-lint/, "no after-reply lint is installed");
-  assert.equal((JSON.stringify(hooks.UserPromptSubmit || []).match(/locale-context --platform Claude/g) || []).length, 1, "locale-context UserPromptSubmit hook must not duplicate across repairs");
+  assert.equal((JSON.stringify(hooks.UserPromptSubmit || []).match(/prompt-context --platform Claude/g) || []).length, 1, "prompt-context UserPromptSubmit hook must not duplicate across repairs");
   assert.doesNotMatch(stop, /\[agent-workflow managed: clean-comments\]|clean-comments\/SKILL\.md|\"type\":\"agent\"/);
   assert.doesNotMatch(preToolUse, /\[agent-workflow managed: clean-comments\]|clean-comments\/SKILL\.md|Edit\|Write/, "clean-comments must not run on every Edit/Write");
 });
@@ -1425,8 +1432,10 @@ test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own
   for (const definition of Object.values(managed)) {
     assert.equal(definition.SessionEnd, undefined, "Antigravity must not declare SessionEnd");
   }
-  assert.ok(repaired["agent-workflow-memory-context"].SessionStart, "repair must install the SessionStart memory hook");
-  assert.equal(repaired["agent-workflow-memory-context"].SessionStart[0].type, "command", "SessionStart handler must use the flat command shape");
+  assert.equal(repaired["agent-workflow-memory-context"], undefined, "legacy separate memory-context hook is swept");
+  assert.equal(repaired["agent-workflow-locale-context"], undefined, "legacy separate locale-context hook is swept");
+  assert.ok(repaired["agent-workflow-session-start"].SessionStart, "repair must install the consolidated SessionStart hook");
+  assert.equal(repaired["agent-workflow-session-start"].SessionStart[0].type, "command", "SessionStart handler must use the flat command shape");
   assert.match(JSON.stringify(repaired["user-own-hook"]), /user's own stop hook/);
 });
 
@@ -1638,17 +1647,13 @@ test("Antigravity hook command assembly outputs clean node on Windows and avoids
 
   const hooksPath = join(geminiTarget, "config", "hooks.json");
   const config = JSON.parse(readFileSync(hooksPath, "utf8"));
-  const memoryCmd = config["agent-workflow-memory-context"].SessionStart[0].command;
-  const localeCmd = config["agent-workflow-locale-context"].SessionStart[0].command;
+  const startCmd = config["agent-workflow-session-start"].SessionStart[0].command;
 
-  assert.match(memoryCmd, /^node\s+"/, "memory-context hook must start with clean node invocation");
-  assert.match(localeCmd, /^node\s+"/, "locale-context hook must start with clean node invocation");
-  assert.match(memoryCmd, /--platform Antigravity/);
-  assert.match(localeCmd, /--platform Antigravity/);
-  assert.match(memoryCmd, /--event SessionStart/);
+  assert.match(startCmd, /^node\s+"/, "session-start hook must start with clean node invocation");
+  assert.match(startCmd, /--platform Antigravity/);
 
   if (process.platform === "win32") {
-    const result = spawnSync("cmd.exe", ["/c", memoryCmd], {
+    const result = spawnSync("cmd.exe", ["/c", startCmd], {
       windowsVerbatimArguments: true,
       encoding: "utf8",
       input: JSON.stringify({ invocationNum: 1 })

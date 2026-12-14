@@ -34,17 +34,21 @@ function firstInjectionOfSession(sessionId: string | undefined): boolean {
   return true;
 }
 
-export function runLocaleContext(payload: JsonObject, root: string, platform = "Claude"): void {
+export function collectLocaleContext(root: string): string | undefined {
   const policy = readLocalePolicy(root);
+  return policy && policy.terms.length ? localeContext(policy) : undefined;
+}
+
+export function runLocaleContext(payload: JsonObject, root: string, platform = "Claude"): void {
   const antigravity = platform.toLowerCase() === "antigravity";
   const invocationNum = hookInvocationNum(payload);
   // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
   if (antigravity && invocationNum !== undefined && invocationNum !== 0) { output({ injectSteps: [] }); return; }
-  if (!policy || !policy.terms.length) { if (antigravity) output({ injectSteps: [] }); return; }
+  const context = collectLocaleContext(root);
+  if (!context) { if (antigravity) output({ injectSteps: [] }); return; }
   // session-start clears the marker on SessionStart with source "compact", which Claude and Codex both send after a
   // compaction (Codex queues it in codex-rs/core/src/session/mod.rs, checked at openai/codex 3ce49ef).
   if (!antigravity && !firstInjectionOfSession(hookSessionId(payload))) return;
-  const context = localeContext(policy);
   if (antigravity) output({ injectSteps: [{ systemMessage: { systemMessage: context } }] });
   else output({ hookSpecificOutput: { hookEventName: typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit", additionalContext: context } });
 }

@@ -30,7 +30,7 @@
  +-- 結束 -------- stop-check：開發完畢或已暫停才放行
 ```
 
-「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與動手前的文件評估，但 review 照常；只有純非邏輯變更（文案、註解、log 文字、排版）可以用 `review-mark --skip-reason` 略過。
+「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與動手前的文件評估；低風險邏輯小修改（單檔局部、不碰資安／權限／金流／資料結構／對外契約且已有紅轉綠測試）可由主 agent 依檢查表自查後用 `review-mark --skip-reason` 略過獨立 subagent，純非邏輯變更亦同；其餘邏輯修改仍走獨立 review。
 
 ## 最後的檢查怎麼決定
 
@@ -40,7 +40,7 @@
 
 agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改了文件或沒有改東西時直接放行；改過程式（含 `AGENTS.md`、`SKILL.md` 這類 agent 指令文件）時，要符合下列其一：
 
-- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
+- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更、低風險邏輯小修改自查的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
 - **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。暫停只對下一次結束有效，理由會寫在結束回報裡。
 
 缺少的 review 都已經 `review-mark --prepare`、還沒記錄結果時，hook 判為 review 進行中而放行，讓 agent 結束回合等 reviewer 回報；這不算完成。
@@ -60,11 +60,11 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 
 ## 編輯前的 Lookup
 
-Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不擋編輯，在那次編輯的結果旁附上全部相關文件（命中的文件在前，再補提到該路徑但沒有卡片的文件，後者只列路徑）與一行收尾順序「review → final-check → 結束」；同一目錄之後的編輯不再附加，根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息。用 shell 修改或使用 Antigravity 時沒有這道提示，agent 自行執行 Lookup 指令。結束時不檢查 Lookup。
+Claude 與 Codex 的 agent 第一次編輯某個目錄的程式檔時，hook 不擋編輯，在那次編輯的結果旁附上全部相關文件（命中的文件在前，再補提到該路徑但沒有卡片的文件，後者只列路徑）與一行收尾順序「review → final-check → 結束」，因此日常開發免去事前重複手動執行 Lookup；同一目錄之後的編輯不再附加，根目錄的檔案與沒有任何文件涵蓋的目錄不附訊息。探索階段、用 shell 修改或使用 Antigravity 時沒有這道提示，agent 自行執行 Lookup 指令。結束時不檢查 Lookup。
 
 ## 派原生 subagent
 
-何時派 subagent 只看 [AGENTS.md](../AGENTS.md) 的「Subagent」段落，派出時的模型級別、brief 與核對回報依 [delegation](../.agents/skills/delegation/SKILL.md)；其餘工作由主對話自己完成，避免交接遺失細節。Claude 與 Codex 以 `code-reviewer` agent 類型派 reviewer，Antigravity 沒有這個類型，用一般 subagent 並在 brief 要求只讀；code reviewer 在回報最後一行寫「資安邊界：是／否＋依據」，判斷是「是」時，code review 通過後再以 `security-reviewer` 派一次。這兩種類型由 hook 限制為唯讀；改用其他類型（含 Antigravity 的一般 subagent）時沒有這個限制，只靠 brief 的要求。reviewer 只看 `review-mark --prepare` 產生的 brief（需求與規格原文、改動的檔案與修改前副本、相關文件、檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並讀取資安邊界那一行，Codex 與 Antigravity 把 brief 原封不動交給 reviewer，由主 agent 在記錄結果時用 `--security-boundary yes|no` 照 reviewer 的判斷填寫（系統無法驗證這個值）。security 有 finding 時，先記 `--result fail --role security`，修正後照一般流程再做 code 與 security 各一輪 delta review。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
+何時派 subagent、模型級別、brief 與核對回報依 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。Claude 與 Codex 以 `code-reviewer` agent 類型派 reviewer，Antigravity 沒有這個類型，用一般 subagent 並在 brief 要求只讀；code reviewer 在回報最後一行寫「資安邊界：是／否＋依據」，判斷是「是」時，code review 通過後再以 `security-reviewer` 派一次。這兩種類型由 hook 限制為唯讀；改用其他類型（含 Antigravity 的一般 subagent）時沒有這個限制，只靠 brief 的要求。reviewer 只看 `review-mark --prepare` 產生的 brief（需求與規格原文、unified diff `.patch` 與修改前副本、相關文件、依改動裁剪後的檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並讀取資安邊界那一行，Codex 與 Antigravity 把 brief 原封不動交給 reviewer，由主 agent 在記錄結果時用 `--security-boundary yes|no` 照 reviewer 的判斷填寫（系統無法驗證這個值）。security 有 finding 時，先記 `--result fail --role security`，修正後照一般流程再做 code 與 security 各一輪 delta review。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
 
 ## 記憶
 
