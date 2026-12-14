@@ -99,7 +99,11 @@ function fileLine(file: ScopeFile, directory: string | undefined): string {
 }
 
 // A document no card covers is listed by path alone: its title says little, and the marker says why it was picked.
-const docLine = (doc: DocRef): string => doc.kind === "covers" ? `- ${displayText(doc.path)}：${displayText(doc.description)}` : `- ${displayText(doc.path)}（提到這次改動的路徑、沒有卡片）`;
+const docLine = (doc: DocRef): string => {
+  const path = `- ${displayText(doc.path)}`;
+  if (doc.kind === "unindexed") return `${path}（提到這次改動的路徑、沒有卡片）`;
+  return doc.description ? `${path}：${displayText(doc.description)}` : path;
+};
 
 const READ_INSTRUCTION = "讀完 patch 的 diff（沒有或被略過的檔案用 files 的 base／since 副本與目前的檔案比對）並依需要讀原檔上下文，再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
 

@@ -16,11 +16,11 @@ const USE = "import { compute } from \"./lib.js\";\n\nexport function run(input)
 const UTIL = "export function helper(x) {\n  return x * 2;\n}\n";
 const CARD = (name, covers = "src/") => `---\ndoc_type: module\ndescription: ${name} 的說明，改到 ${covers} 前先讀\ncovers:\n  - ${covers}\n---\n# ${name}\n\n## Responsibility\nx\n## Entrypoints\nx\n## Flow\nx\n## Shared state\nx\n## Invariants and gotchas\nx\n## Unverified\nx\n`;
 
-function fixture(t, { checklist = true, homeName = "home" } = {}) {
-  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "agent-workflow-brief-")));
+function fixture(t, { checklist = true, homeName = "home", stateName = "state", prefix = "agent-workflow-brief-" } = {}) {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
-  const state = join(base, "state");
+  const state = join(base, stateName);
   const home = join(base, homeName);
   const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, AGENT_WORKFLOW_STATE_ROOT: state };
   if (checklist) {
@@ -112,6 +112,61 @@ test("prepare prints only valid, round, scope, base_commit and the briefs", (t) 
   assert.equal(prepared.json.scope, "full");
   assert.match(prepared.json.base_commit, /^[0-9a-f]{40}$/);
   assert.deepEqual(prepared.json.briefs.map((brief) => Object.keys(brief).sort()), [["role", "text"]]);
+});
+
+test("compact prepare hands the same full brief to the hook or a file without echoing its contents", (t) => {
+  const box = fixture(t, { prefix: "agent-workflow brief-" });
+  editForReview(box);
+  // Relative to the fixture repo, so file delivery works even under a temp directory with spaces.
+  const prepare = (...args) => box.prepare(["--state-root", "../state", ...args]);
+  const full = prepare().json.briefs[0].text;
+  const hook = prepare("--brief-output", "hook");
+  assert.equal(hook.status, 0, hook.stderr);
+  assert.deepEqual(hook.json.briefs, [{ role: "code", id: full.split("\n")[0], delivery: "hook" }]);
+  assert.equal(dispatched(box.dispatch("code-reviewer")).prompt, full);
+  const file = prepare("--brief-output", "file");
+  assert.equal(file.status, 0, file.stderr);
+  const [brief] = file.json.briefs;
+  assert.equal(brief.id, full.split("\n")[0]);
+  assert.equal(brief.role, "code");
+  assert.equal(brief.text, undefined);
+  assert.equal(readFileSync(join(box.repo, brief.path), "utf8"), full);
+  writeFileSync(box.specFile, "different spec");
+  const replaced = prepare("--brief-output", "file").json.briefs[0];
+  assert.notEqual(replaced.path, brief.path);
+  assert.match(readFileSync(join(box.repo, replaced.path), "utf8"), /different spec/);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "yes"]).status, 0);
+  assert.equal(readdirSync(join(box.repo, dirname(brief.path))).some((name) => name.endsWith(".brief.md")), false);
+  const security = prepare("--role", "security", "--brief-output", "file").json.briefs[0];
+  assert.equal(security.role, "security");
+  assert.equal(readFileSync(join(box.repo, security.path), "utf8"), dispatched(box.dispatch("security-reviewer")).prompt);
+});
+
+test("file mode falls back to the full brief for a path the reviewer cannot read", (t) => {
+  const box = fixture(t, { stateName: "state with spaces" });
+  editForReview(box);
+  const prepared = box.prepare(["--brief-output", "file"]);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.equal(prepared.json.briefs[0].text, dispatched(box.dispatch("code-reviewer")).prompt);
+  assert.equal(prepared.json.briefs[0].path, undefined);
+  assert.notEqual(box.prepare(["--brief-output", "bad"]).status, 0);
+  assert.notEqual(box.cli(["review-mark", "--skip-reason", "text", "--brief-output", "hook"]).status, 0);
+});
+
+test("a delta keeps all document paths but expands only cards covering the delta", (t) => {
+  const box = fixture(t);
+  box.write("docs/lib.md", CARD("Library", "src/lib.js"));
+  box.write("docs/use.md", CARD("Caller", "src/use.js"));
+  box.hook("session-start", { source: "startup" });
+  editForReview(box);
+  assert.match(box.prepare().json.briefs[0].text, /Caller 的說明/);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix lib", "--security-boundary", "no"]).status, 0);
+  box.write("src/lib.js", LIB + "// updated\n");
+  const text = box.prepare().json.briefs[0].text;
+  assert.match(text, /Library 的說明/);
+  assert.match(text, /docs\/use.md/);
+  assert.doesNotMatch(text, /Caller 的說明/);
+  assert.match(text, /fix lib/);
 });
 
 test("a code brief holds the spec verbatim, the changed files with their copies, the read instruction, the checklist, the levels and a findings-only report format", (t) => {

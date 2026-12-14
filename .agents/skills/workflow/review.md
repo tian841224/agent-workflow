@@ -1,9 +1,6 @@
 # Review
 
-邏輯修改原則上由獨立 reviewer 審查。以下兩種情況可直接記錄 `agent-workflow review-mark --skip-reason "<理由>"` 並寫進結束回報，免派獨立 subagent：
-
-- **純非邏輯變更**：文案、註解、log 文字、排版，或僅修正型別標註／lint／格式且不改邏輯的微調。
-- **低風險邏輯小修改**：單檔局部邏輯（符合 `AGENTS.md` 小修改定義，不碰資安、權限、金流、資料結構或對外契約）且已有紅轉綠測試，由主 agent 依 [review-checklists.md](review-checklists.md) 自查無誤後，在 `--skip-reason` 簡述自查結論與測試結果。
+是否需要獨立審查依 [workflow](SKILL.md#流程)。以下只處理獨立審查與平台缺少 reviewer 時的替代流程。
 
 所有需要的 review 都通過之後：只改文件時沿用通過紀錄，不必重審；只改程式註解等非邏輯內容時用 `--skip-reason` 記錄；改到邏輯照常 review。
 
@@ -15,10 +12,11 @@ UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的內
 
 ## 每一輪
 
-1. 準備：`agent-workflow review-mark --prepare --spec "<需求與規格>"`。`--spec` 寫一句需求目標，加上規格文件的路徑與章節（例如「實作 roadmap 3.3，規格見 docs/design/03-party.md §11」），reviewer 自己讀文件；不貼使用者的流程指示，也不重抄已寫在文件裡的決定。規格還沒寫成文件時（口頭確認），才寫確認過的規格與具體例子，內容長時存成檔案、給檔案路徑。同一個基準下第一次 `--prepare` 必須帶，之後沿用，需求或規格有變動時帶新的。輸出的 `briefs` 是要交給 reviewer 的全文（含產生的 `.patch` 路徑，reviewer 優先讀 patch）。
+1. 準備 `agent-workflow review-mark --prepare --spec "<目標與規格章節>"`，依下一步選擇輸出方式。已有規格寫一句目標、路徑與章節。口頭確認才寫規格與具體例子，長文可給檔案路徑。相同基準下僅第一次或規格變動時帶 `--spec`。
 2. 派 reviewer：
-   - **Claude Code**：以 `code-reviewer` agent 類型派 subagent，`prompt` 隨便寫（hook 會換成 brief）。reviewer 在背景執行時，可以先結束回合等完成通知，這時不宣告完成。
-   - **Codex、Antigravity**：把 brief 原封不動貼給 reviewer（Codex 用 `code-reviewer` 類型，Antigravity 用一般 subagent 並要求只讀）。
+   - **Claude Code**：確認派工 hook 啟用時加 `--brief-output hook`，以 `code-reviewer` 派工，hook 換入全文。背景執行時可先結束回合等通知，不宣告完成。
+   - **Codex、Antigravity**：可讀本機檔案時加 `--brief-output file`。只交付 `briefs` 中的角色、識別碼和路徑，要求唯讀、核對首行並讀完該檔。Codex 用指定 reviewer 類型，Antigravity 用一般 subagent。無法讀取、識別不符或額外往返不划算時，重新準備並改用預設全文。
+   - **全文**：輸出含 `text` 時原樣交給 reviewer。舊版不支援選項時移除該選項。所有模式都要讀完整 brief，優先讀 patch，漏列的差異再比對副本。
    - 沒有原生 subagent 的平台：主 agent 另開一次 review，只讀 brief 列出的範圍與判斷所需的程式，不沿用實作時的推論；`--summary` 與結束回報都標明「這次 review 不是由獨立 agent 執行」。
 3. 主 agent 逐項核對 finding 是否成立（等級定義見 [review-checklists.md](review-checklists.md)），成立的依等級處理：
 
@@ -38,6 +36,6 @@ UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的內
 
 code reviewer 判斷「資安邊界：是」時，code review 通過後、結束前要做 security review；判斷「否」不需要。「是」會留到這個基準結束，之後只看修正部分的 code review 回報「否」也不會取消。
 
-1. `agent-workflow review-mark --prepare --role security`，派 `security-reviewer`（Codex、Antigravity 照上面第 2 步貼 brief）。
+1. `agent-workflow review-mark --prepare --role security`，依上面第 2 步選擇輸出方式，派 `security-reviewer`。
 2. 沒有 finding：`agent-workflow review-mark --result pass --role security --summary "<結論>"`。
 3. 有 finding：修正前先記 `--result fail --role security --summary "<findings>"`。修正後照一般流程重新 review：先做一輪 code review（只審修正），通過後再 `--prepare --role security` 做一輪 security review，security reviewer 會核對自己的 findings 是否已修正。

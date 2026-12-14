@@ -4,8 +4,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { flag, now, option, output, readText, runShell, stateRoot, writeAtomic, type OptionValue } from "./core.js";
-import { BriefContext, RoleRun, ScopeFile, buildRoleRun, readChecklist } from "./review-brief.js";
+import { flag, now, option, output, readText, runShell, sha256, stateRoot, writeAtomic, type JsonObject, type OptionValue } from "./core.js";
+import { BriefContext, ScopeFile, buildRoleRun, readChecklist } from "./review-brief.js";
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_FAIL, USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
@@ -99,7 +99,7 @@ export function finalCheck(values: Options): number {
 
 type FileEntry = ScopeFile;
 
-const DIFF_HINT = "有 patch 時（只有檔名的在 base_dir 底下）優先讀 patch 查看改動；需要上下文或 patch 略過時再讀原檔與 base/since 副本比對（Claude reviewer 用 Read 讀副本與目前的檔案比對，Codex reviewer 用 cat（或 git --no-pager diff --no-index -- <副本> <檔案>））；absent 表示當時檔案不存在，直接讀全文；unavailable（超過 8 MiB）或 HEAD（例如 submodule）表示取不到基準內容，無從比對，請依改動的檔案讀目前的檔案";
+const DIFF_HINT = "patch 只有檔名時在 base_dir 下。base／since 為 absent 表示當時不存在，unavailable／HEAD 表示無副本，請核對現有檔案。";
 const SPEC_HELP = "--spec <檔案或文字>：一句需求目標加規格文件的路徑與章節（規格還沒寫成文件時，才寫確認過的規格與具體例子）；同一個基準下第一次 --prepare 必須帶，之後沿用，帶了新的就更新";
 const MAX_PATCH_BYTES = 128 * 1024;
 const portable = (path: string): string => path.replaceAll("\\", "/");
@@ -219,6 +219,28 @@ function specText(cwd: string, value: string): string {
   return value;
 }
 
+// A new spec can produce a different brief for the same worktree fingerprint.
+function briefPath(root: string, repo: string, text: string): string {
+  return join(blobDirectory(root, repo), `review-${sha256(text)}.brief.md`);
+}
+
+function deliverBrief(mode: string, root: string, repo: string, role: ReviewRole, text: string): JsonObject {
+  const id = text.slice(0, text.indexOf("\n"));
+  if (mode === "hook") return { role, id, delivery: "hook" };
+  if (mode === "file") {
+    const path = portable(briefPath(root, repo, text));
+    // Codex reviewers cannot quote paths. Fall back to inline delivery if the file cannot be handed off.
+    if (/^[\p{L}\p{N}_./:+-]+$/u.test(path)) {
+      try {
+        mkdirSync(blobDirectory(root, repo), { recursive: true });
+        if (!existsSync(path)) writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+        if (lstatSync(path).isFile() && readText(path) === text) return { role, id, path };
+      } catch { /* The stored brief is still available. */ }
+    }
+  }
+  return { role, text };
+}
+
 // --prepare lists what the reviewer must read and remembers the full fingerprint it listed; a later
 // --result is refused unless the worktree still matches it, so a pass cannot cover code or documents
 // the reviewer never saw. Round 1 lists every change against the baseline; later rounds list only
@@ -282,35 +304,39 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
       scope: last ? "delta" as const : "full" as const,
       // Only a round that failed leaves something to carry; the pass of an earlier round has nothing to fix.
       lastFail: last?.result === "fail" ? last.summary : undefined,
-      lookup_paths: evaluation.code.map((change) => change.path)
+      lookup_paths: [...new Set([...evaluation.code.map((change) => change.path), ...files.filter(file => file.class === "code").map(file => file.path)])]
     };
   });
   if (typeof first === "string") return refuse(first);
   const checklist = readChecklist(role, directory);
   const fp12 = first.fingerprint.slice(0, 12);
   const patch = buildReviewPatch(root, repo, fp12, role, first.files);
+  const expand = first.scope === "delta" ? new Set(first.files.map(file => file.path)) : undefined;
   const brief: BriefContext = {
     role, fp12, spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: displayText(portable(resolve(directory, "risk-checklist.md"))),
     ...(patch ? { patch } : {}),
-    files: first.files, docs: relatedDocs(repo, first.lookup_paths).filter((doc) => !first.scope_paths.has(doc.path)), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
+    files: first.files, docs: relatedDocs(repo, first.lookup_paths, expand).filter((doc) => !first.scope_paths.has(doc.path)), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
     ...(first.lastFail === undefined ? {} : { previous: first.lastFail })
   };
   const built = buildRoleRun(brief);
-  const kept = withWorktreeState(root, repo, (state): RoleRun => {
+  const kept = withWorktreeState(root, repo, (state) => {
     // A prepare that ran in between owns the state; this one's brief is stale.
-    if (!state.prepared || state.prepared.at !== first.preparedAt) return built;
+    if (!state.prepared || state.prepared.baseline_rebuilt || state.prepared.at !== first.preparedAt || state.prepared.fingerprint !== first.fingerprint) return;
     const old = first.previous?.fingerprint === first.fingerprint ? first.previous.roles ?? {} : {};
     // The same prepare repeated keeps what the hook read from the reviewer's reply; the other role's brief of the same code stays too.
     const run = old[role]?.text === built.text ? old[role]! : built;
     state.prepared.roles = { ...old, [role]: run };
-    return run;
+    const previous = first.previous?.roles?.[role];
+    if (previous && previous.text !== run.text) rmSync(briefPath(root, repo, previous.text), { force: true });
+    return deliverBrief(option(values, "brief-output"), root, repo, role, run.text);
   });
+  if (!kept) return refuse("review-mark: 基準或準備中的審查已變動，請重新 --prepare");
   output({
     valid: true,
     round: first.round,
     scope: first.scope,
     base_commit: first.base_commit,
-    briefs: [{ role, text: kept.text }]
+    briefs: [kept]
   });
   return 0;
 }
@@ -333,6 +359,7 @@ export function reviewMark(values: Options): number {
   if (rawRole !== undefined && skipMode) return refuseUsage("review-mark: --role 只用於 --prepare 或 --result 加 --summary", USAGE_SKIP);
   if (rawRole !== undefined && rawRole !== "code" && rawRole !== "security") return refuseUsage("review-mark: --role 必須是 code 或 security", usage);
   if (values.has("spec") && !prepare) return refuseUsage("review-mark: --spec 只用於 --prepare", usage);
+  if (values.has("brief-output") && (!prepare || !["inline", "file", "hook"].includes(option(values, "brief-output")))) return refuseUsage("review-mark: --brief-output 只用於 --prepare，請指定 inline、file 或 hook", USAGE_PREPARE);
   if (rawBoundary !== undefined && !resultMode) return refuseUsage("review-mark: --security-boundary 只用於 --result 加 --summary", usage);
   if (rawBoundary !== undefined && rawBoundary !== "yes" && rawBoundary !== "no") return refuseUsage("review-mark: --security-boundary 必須是 yes 或 no", USAGE_RESULT);
   const result = rawResult as ReviewResult | undefined;
@@ -362,6 +389,7 @@ export function reviewMark(values: Options): number {
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
       rmSync(join(blobDirectory(root, repo), patchFileName(prepared.fingerprint.slice(0, 12), role)), { force: true });
+      if (run) rmSync(briefPath(root, repo, run.text), { force: true });
       state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
     } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, check_fingerprint: evaluation.checkFingerprint, at: now() });
     const next = role === "code" && result === "pass" && (boundary === "yes" || evaluation.securityReviewRequired) ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;

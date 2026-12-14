@@ -1153,7 +1153,13 @@ test("review-mark --prepare gives a clean tracked file's pre-edit content as a c
   assert.doesNotMatch(entry("src/app.js").base, /\\/, "copy paths use forward slashes so a Codex reviewer's allow list accepts them on Windows");
   assert.equal(entry("src/fresh.js").base, "absent");
   assert.equal(readFileSync(entry("README.md").base, "utf8"), "# Fixture\n", "a deleted file's base is its committed content");
-  assert.match(prepared.json.briefs[0].text, /diff_hint: .*Claude reviewer 用 Read.*Codex reviewer 用 cat（或 git --no-pager diff --no-index/);
+  const brief = prepared.json.briefs[0].text;
+  assert.match(brief, /^diff_hint: .*patch.*base_dir.*absent.*unavailable.*HEAD/m);
+  const patch = /^patch: (\S+\.patch)$/m.exec(brief)?.[1];
+  assert.ok(patch);
+  const diff = readFileSync(join(dirname(entry("src/app.js").base), patch), "utf8");
+  assert.match(diff, /^-export const value = 1;$/m);
+  assert.match(diff, /^\+export const value = 2;$/m);
   assert.doesNotMatch(prepared.json.briefs[0].text, /git diff HEAD/);
   // The copy is content-addressed: preparing again names the same path.
   assert.equal(box.filesOf(box.prepare()).find((file) => file.path === "src/app.js").base, entry("src/app.js").base);

@@ -43,7 +43,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 |---|---|---|
 | `agent-workflow-hook.mjs` | `session-start`、`stop-check`、`prompt-context`、`locale-context`、`commit-context`、`review-guard`、`security-boundary`、`lookup-context` | 平台 hook（預設流程使用 `session-start`、`stop-check`、`prompt-context`、`review-guard`、`security-boundary`、`lookup-context`）；只接受 `--platform` 與 `--state-root`，payload 從 stdin 讀取，讀不到時當成空物件 |
 | `agent-workflow.mjs` | `final-check` | 只在 review 條件已成立時執行：指令由 agent 以 `--command "<指令>"` 給出（可重複），透過 scratch supervisor 與平台 shell 從 repo 根目錄依序執行指令，任一失敗即停止，並以程式碼指紋記錄結果 |
-| | `review-mark` | `--prepare [--role code\|security] [--spec <檔案或文字>]` 輸出 `round`、`scope`、`base_commit` 與該角色的 brief，並記下當時的完整指紋；`--role security` 只在目前的程式與文件已有 code 的 `pass` 時接受；`--result pass\|fail --summary "<…>" [--role code\|security] [--security-boundary yes\|no]` 記錄一輪 review（`--role` 預設 `code`；code 的 `pass` 與 `fail` 都要有資安邊界判斷：hook 讀到的，或 `--security-boundary`），只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更或低風險邏輯小修改自查的略過理由。 |
+| | `review-mark` | `--prepare [--role code\|security] [--spec <檔案或文字>] [--brief-output inline\|hook\|file]` 輸出 `round`、`scope`、`base_commit` 與該角色的 brief，並記下當時的完整指紋；`--role security` 只在目前的程式與文件已有 code 的 `pass` 時接受；`--result pass\|fail --summary "<…>" [--role code\|security] [--security-boundary yes\|no]` 記錄一輪 review（`--role` 預設 `code`；code 的 `pass` 與 `fail` 都要有資安邊界判斷：hook 讀到的，或 `--security-boundary`），只在目前的完整指紋與最近一次 `--prepare` 相同時接受；`--skip-reason` 記錄純非邏輯變更或低風險邏輯小修改自查的略過理由。 |
 | | `pause` | `--reason` 記錄一次性暫停 |
 | | `project-doc` | `--action Lookup\|Check\|List\|Stale\|Index`（`Index` 可加 `--dry-run`；`Lookup` 支援 `--state-root` ，有 `CLAUDE_CODE_SESSION_ID` 或 `CODEX_THREAD_ID` 時只記錄實際回傳的文件，讓同一 session 的編輯提示略過這些文件；結束時不檢查 Lookup） |
 | | `memory-context` | `--event` 由 hook 注入記憶；`--query` 主動查詢 |
@@ -60,7 +60,9 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `final-check --command <指令>... > 沒有 --command 或任一個是空的：拒絕並附用法（在 review 條件之前處理）> 短鎖取得改動的檔案與 review 條件 > 缺少任何必要角色的 pass（略過紀錄算成立）則拒絕並列出缺的角色 > 列出改動中的 CI 設定檔 > 先把完整計畫（每個指令）印到 stderr > 依序以 runShell（獨立 TEMP）執行，輸出即時顯示，任一失敗即停止 > 算執行後的指紋 > 與執行前相同：記錄 final_check | 不同（程式或文件被改寫）：不記錄，列出執行期間被改寫的路徑並要求重跑 > 輸出 JSON 摘要（commands、ci_only_files）`
 
-`review-mark --prepare [--spec] > 第一次沒有 --spec：拒絕；有則存進狀態檔 review_spec（--spec 是存在的檔案就讀內容，否則整個值是規格文字）> --role security 且目前沒有 code 的 pass：拒絕 > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列該角色上一筆 review 紀錄後的 delta > 取全部相關文件（扣掉已列在範圍的檔案）> 以 git diff --no-index 產出 unified diff `.patch` 檔至 `blobs/`（總大小上限 128 KiB，超限單檔註記略過）> review-brief 產生該角色的一份 brief（無 UI 檔案且規格無 UI 驗證紀錄時省略 code-reviewer 檢查表的 UI 列），連同 security-boundary 判斷的位置存進狀態檔 prepared.roles > 輸出 round、scope、base_commit、briefs`
+`review-mark --prepare [--spec] > 第一次沒有 --spec：拒絕；有則存進狀態檔 review_spec（--spec 是存在的檔案就讀內容，否則整個值是規格文字）> --role security 且目前沒有 code 的 pass：拒絕 > 記下目前的完整指紋 > 第一輪列出相對基準的全部變更，之後只列該角色上一筆 review 紀錄後的 delta > 取全部相關文件（排除已列在範圍的檔案，delta 只展開本輪命中的卡片描述，其餘保留路徑）> 以 git diff --no-index 產出 unified diff `.patch` 檔至 `blobs/`（總大小上限 128 KiB，超限單檔註記略過）> review-brief 產生該角色的一份 brief（無 UI 檔案且規格無 UI 驗證紀錄時省略 code-reviewer 檢查表的 UI 列），連同 security-boundary 判斷的位置存進狀態檔 prepared.roles > 輸出 round、scope、base_commit、briefs`
+
+`--brief-output` 只用於 `--prepare`。預設 `inline` 保留 `briefs[].role` 與 `text`。`hook` 回傳角色、首行識別碼 `id` 和 `delivery: "hook"`，供 Claude 派工 hook 從狀態取回全文。`file` 回傳角色、`id` 和 `path`，檔名含全文 SHA-256，規格更新會換路徑。路徑有空白等不適用唯讀指令的字元或無法交付時回傳全文。讀取端必須核對首行並讀完，無法確認時改用全文。
 
 `review-guard（PreToolUse）> 主 agent 以 Agent／Task 派 code-reviewer／security-reviewer > 在狀態鎖之外讀狀態並算目前的完整指紋，鎖內只比對指紋 > 沒有對應目前指紋的 prepare、沒有該角色的 brief：擋下 | 狀態檔讀不到、鎖等了 5 秒仍被占用或其他例外：擋下並要求重試，不放行主 agent 自己寫的 prompt（只有 cwd 不在工作樹內才原樣放行）| 把 prompt 換成該角色的 brief，並把 run_in_background 設為 false`
 
@@ -87,7 +89,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 |---|---|---|
 | `<state-root>/worktrees/<工作樹路徑雜湊>.json` | 基準快照 `{ head_sha, file_digests }`、最近一次 `final_check` 紀錄、review 紀錄（結果、summary、檔案 digest，code 的資安邊界判斷 `security_boundary`、只算程式的 `check_fingerprint`）、基準下的需求與規格原文 `review_spec`、最近一次 `--prepare` 的完整指紋與各角色的 brief、hook 讀到的資安邊界判斷 `prepared.roles`、暫停、基準遺失時待核對的程式路徑 `unconfirmed_paths`、編輯過程式的 session 名單 `editor_sessions`、一次性通知、連續擋下計數 | `session-start`、`stop-check`、`final-check`、`review-mark`、`pause`，以及 `review-guard`（主 agent 派 reviewer 時）、`security-boundary` 與 `lookup-context`，都經同一個檔案鎖（同名 `.lock` 目錄） |
 | `<state-root>/worktrees/<工作樹路徑雜湊>.json.busy` | 狀態檔鎖被占用時 `stop-check` 連續擋下的次數 | `stop-check`；取得鎖時刪除 |
-| `<state-root>/worktrees/<工作樹路徑雜湊>/blobs/<sha256>`（與 `review-<fp12>-<role>.patch`） | 已有未提交修改的檔案在基準當下的內容副本、每輪 review 時的內容、`--prepare` 為基準時乾淨的檔案從基準 commit 取出的內容，以及 `--prepare` 產出的 unified diff `.patch` 檔 | 同上；`--result` 刪除當輪 `.patch`，條件 A 放行或其他原因重建基準時，刪除不再被基準、review 紀錄或目前 `prepared` 引用的檔案 |
+| `<state-root>/worktrees/<工作樹路徑雜湊>/blobs/<sha256>`（與 `review-<fp12>-<role>.patch`、`review-<sha256>.brief.md`） | 已有未提交修改的檔案在基準當下的內容副本、每輪 review 時的內容、`--prepare` 為基準時乾淨的檔案從基準 commit 取出的內容，以及 `--prepare` 產出的 unified diff `.patch` 檔與選用的 brief 全文 | 同上；`--result` 刪除當輪 `.patch` 和任務檔，條件 A 放行或其他原因重建基準時，刪除不再被基準、review 紀錄或目前 `prepared` 引用的檔案 |
 | `<state-root>/scratch/<UUID>` 與 `<UUID>.json` | `final-check` 每個指令的 TEMP 目錄與擁有者紀錄 | `src/scratch.ts` |
 | `os.tmpdir()` 的 `agent-workflow-memory-<hash>.json` | 這個 session 已注入過的記憶 | `memory-context`；壓縮時由 `session-start` 刪除 |
 | `os.tmpdir()` 的 `agent-workflow-locale-<hash>` | 這個 session 已注入過用詞清單 | `locale-context`；壓縮時由 `session-start` 刪除 |

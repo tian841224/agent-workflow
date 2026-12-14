@@ -387,7 +387,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
       missing.push({
         item: "review",
         detail: codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-        remedy: `${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)} 取得 brief（規格是使用者原始需求原文與確認過的規格；同一個基準下第二次起可省略），派 reviewer 後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\" --security-boundary yes|no")}（有要修的 finding 時用 --result fail 記錄；Claude 的 hook 讀到 reviewer 的資安邊界回報時 --security-boundary 可省略；僅限純非邏輯變更或低風險邏輯小修改自查：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
+        remedy: `${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)} 取得 brief（寫目標與規格章節，或已確認的規格與例子；同一個基準下第二次起可省略），派 reviewer 後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\" --security-boundary yes|no")}（有要修的 finding 時用 --result fail 記錄；Claude 的 hook 讀到 reviewer 的資安邊界回報時 --security-boundary 可省略；僅限純非邏輯變更或低風險邏輯小修改自查：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
       });
     } else if (securityRequired) {
       const securityReview = currentReviews.filter(isReview).filter((record) => record.role === "security").at(-1);
@@ -398,7 +398,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
           detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
           remedy: !codeReviewPassed(state, reviewFingerprint)
             ? `目前的變更只有 --skip-reason、沒有 code review 的 pass 紀錄，而 security 的 prepare 要在 code review 通過後才能執行：先做 code review（${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)}，派 code-reviewer 後記錄 --result pass），再執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`
-            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 把 brief 原封不動交給 reviewer）；沒有 finding 時執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<沒有 finding>\"")}；有 finding 時先用 ${remedyCommand(root, "review-mark", "--result fail --role security --summary \"<findings>\"")} 記錄，修正後照一般流程重新 review（code 與 security 各一輪 delta）`
+            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 把任務檔路徑與識別碼或完整 brief 交給 reviewer）；沒有 finding 時執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<沒有 finding>\"")}；有 finding 時先用 ${remedyCommand(root, "review-mark", "--result fail --role security --summary \"<findings>\"")} 記錄，修正後照一般流程重新 review（code 與 security 各一輪 delta）`
         });
       }
     }
@@ -451,6 +451,7 @@ function pruneBlobs(root: string, repo: string, state: WorktreeState): void {
   const activeFp12 = state.prepared && !state.prepared.baseline_rebuilt ? state.prepared.fingerprint.slice(0, 12) : undefined;
   for (const name of readdirSync(directory)) {
     if (!keep.has(name) && /^[a-f0-9]{64}$/.test(name)) rmSync(join(directory, name), { force: true });
+    else if (/^review-[a-f0-9]{64}\.brief\.md$/.test(name)) rmSync(join(directory, name), { force: true });
     else if (/^review-[0-9a-f]{12}-(?:code|security)\.patch$/.test(name) && (!activeFp12 || !name.startsWith(`review-${activeFp12}-`))) rmSync(join(directory, name), { force: true });
   }
 }
@@ -649,10 +650,13 @@ export function docLookup(repo: string, paths: string[], withUnindexed = false, 
 
 // Every document to read for changed paths, no cap: the ones whose card covers a path first, then documents that only
 // mention it. What the brief lists and what a Claude or Codex edit gets next to its result.
-export function relatedDocs(repo: string, paths: string[]): DocRef[] {
+export function relatedDocs(repo: string, paths: string[], expand?: ReadonlySet<string>): DocRef[] {
   const found = docLookup(repo, paths, true, Infinity);
   return [
-    ...found.docs.map((doc): DocRef => ({ path: doc.path, description: doc.description, kind: "covers" })),
+    ...found.docs.map((doc): DocRef => ({
+      path: doc.path, kind: "covers",
+      description: !expand || doc.matched_by.some(path => expand.has(path)) ? doc.description : ""
+    })),
     ...(found.related_unindexed ?? []).map((doc): DocRef => ({ path: String(doc.path), description: String(doc.title), kind: "unindexed" }))
   ];
 }

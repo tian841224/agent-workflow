@@ -153,7 +153,7 @@ test("an agents directory that is a link receives nothing and the install says w
   const elsewhere = join(target.root, "dotfiles-agents");
   mkdirSync(elsewhere, { recursive: true });
   mkdirSync(target.claude, { recursive: true });
-  symlinkSync(elsewhere, join(target.claude, "agents"), "dir");
+  symlinkSync(elsewhere, join(target.claude, "agents"), process.platform === "win32" ? "junction" : "dir");
   const installed = JSON.parse(target.ok("install").stdout);
   assert.deepEqual(readdirSync(elsewhere), [], "nothing is written through the link");
   assert.ok(installed.notices.some((text) => text.includes(join(target.claude, "agents")) && /連結/.test(text)), installed.notices.join("\n"));
