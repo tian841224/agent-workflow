@@ -39,7 +39,9 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 臺灣用詞清單讀取安裝時由 localization-tw 的 `vocabulary.md` 產生的 `runtime/localization-tw-policy.json`，於三個平台的 `session-start`（包含 Claude 與 Codex 壓縮後的 `source: compact`）一併注入，核心語言規則常駐 `AGENTS.md`，不由 hook 重複注入；獨立的 `locale-context`、`commit-context` 指令仍保留於 bundle 以維持直接呼叫相容性。
 
-`prompt-context` 在單一行程中合併執行記憶注入與 `commit-context`：依使用者訊息的關鍵字，從安裝後的 `~/.agents/skills/git-commit/` 讀取檔案全文注入：提到 commit、push、推送、推到遠端、推上去、PR／MR 或改寫歷史時注入 `SKILL.md`；僅在提到 PR、MR、pull request 或 merge request 時另加 `pull-request.md`（單純 push 不注入 PR 規範）；提到 rebase、squash、reword、整理 commit 或改寫歷史時另加 `rewrite-history.md`。英文關鍵字不分大小寫、只比對完整單字，只有 PR、MR 要大寫（避免「Mr.」與一般英文的 pr）。「提交」「推送」出現在任何位置都觸發，「推上去」與同一句中（以「，。；！？」、半形的「,;!?」與換行分句，半形句點不算，避免切開 v1.2 這類版本號）「推」或「提交」之後接「到」或「上」，再接遠端、remote、origin、GitHub、GitLab 也算推送，所以中文採寬鬆比對。注入過的檔案留在對話紀錄裡，每個 session 每份檔案只注入一次（標記檔 `commitMarkerPath`，之後的訊息只補還沒注入的檔案）；壓縮後的 `session-start` 移除標記，下一則訊息再注入；payload 沒有 session id 或標記檔寫不進去時每次都注入。沒有安裝 git-commit 時不輸出。Claude 會把背景 subagent 的完成通知當成一則訊息送進來（開頭是 `<task-notification>`），那是平台回報而不是使用者的要求，`prompt-context`（含記憶與 commit 邏輯）一律略過，也不記入這個 session 已注入的紀錄。Antigravity 沒有每則訊息的 hook，記憶改於 `session-start` 合併注入。
+`prompt-context` 合併記憶注入與 `commit-context`。Claude、Codex 依訊息分句比對常見操作與撰寫請求。提交或推送讀取安裝後的 `~/.agents/skills/git-commit/SKILL.md`，建立或撰寫 PR／MR 另讀 `pull-request.md`，改寫歷史另讀 `rewrite-history.md`。只提到關鍵字而未命中請求時（例如「修正表單提交」「只分析 PR 42」），只提醒需要時讀取規範，不記入已注入的檔案。比對結果不代表授權。英文縮寫 PR、MR 限大寫。
+
+同一 session 每份全文只注入一次。壓縮時 `session-start` 清除標記，之後可重新注入。沒有 session ID 或無法寫入標記時，符合條件就注入。未安裝 git-commit 時不附 Git 規範或提示。以 `<task-notification>` 開頭的背景工作完成通知略過記憶及 Git 注入。Antigravity 僅在 `session-start` 注入跨平台記憶。
 
 ## Flow
 

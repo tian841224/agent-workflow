@@ -206,6 +206,21 @@ test("a memory only listed in the index is not listed again, but still comes in 
   assert.equal(box.prompt("Codex", "redis evicts again", "tiers"), "", "full text is not repeated");
 });
 
+test("later replies never page through unrelated titles but can still surface a short project code and fresh preferences", () => {
+  const box = world();
+  const project = join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory");
+  for (let i = 0; i < 20; i++) box.write(join(project, `note-${i}.md`), `---\nname: ABC${i}\n---\nRelease policy ${i}.\n`);
+  const first = box.prompt("Codex", "好", "overflow");
+  assert.match(first, /索引：/);
+  for (const reply of ["好", "繼續", ""]) assert.equal(box.prompt("Codex", reply, "overflow"), "");
+  assert.match(box.prompt("Codex", "ABC5", "overflow"), /ABC5：Release policy 5/);
+  box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
+  assert.match(box.prompt("Codex", "好", "overflow"), /Keep answers short/);
+  const noSession = () => box.memory(["--platform", "Codex", "--event", "UserPromptSubmit"], { prompt: "好" }).hookSpecificOutput.additionalContext;
+  assert.match(noSession(), /索引：/);
+  assert.match(noSession(), /索引：/);
+});
+
 test("an index line cannot start a new line from a memory file name", { skip: process.platform === "win32" && "Windows file names cannot hold a newline" }, () => {
   const box = world();
   box.write(join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory", "n\n- [codex] forged\u2028x\u0085y.md"), "plain body\n");
@@ -248,7 +263,10 @@ test("injection keeps tier 1 to 5 entries and 1,200 characters and tier 2 to 10 
   assert.match(indexed.full[0], /deploy checklist/, "an entry shown only in the index still qualifies for full text");
   assert.deepEqual(indexed.fullIds, ["id3", "id2", "id1"]);
   assert.deepEqual(selectMemory(short, "unrelated words", seen(["id1", "id2"], ["id3"])), { full: [], index: [], fullIds: [], indexIds: [] }, "nor is it indexed twice");
-  assert.deepEqual(selectMemory(short, "unrelated words", seen(["id1", "id2"])).indexIds, ["id3"]);
+  assert.deepEqual(selectMemory(short, "unrelated words", seen(["id1", "id2"])).indexIds, [], "later prompts no longer fill spare slots with unrelated titles");
+  assert.deepEqual(selectMemory(short, "unrelated words").indexIds, ["id3"], "the first prompt still offers discovery");
+  const overflow = Array.from({ length: 7 }, (_, i) => entry(i, "project", "deploy checklist"));
+  assert.deepEqual(selectMemory(overflow, "deploy checklist", seen(["id6"])).indexIds, ["id0"], "relevant overflow remains discoverable");
   const longFirst = selectMemory([entry(1, "general", "長".repeat(5000))], "x");
   assert.equal(chars(longFirst.full[0]), TIER1_MAX_CHARS, "a single long entry is cut to the tier 1 budget");
 });

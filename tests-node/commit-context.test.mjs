@@ -40,7 +40,7 @@ test("a prompt that asks for a commit or push gets the git-commit skill only, wi
 });
 
 test("a prompt that asks for a PR or MR gets the skill and the PR rules", () => {
-  for (const prompt of ["開 PR", "open a pull request", "建立 MR", "merge request 的內文", "push 並開 PR"]) {
+  for (const prompt of ["開 PR", "open a pull request", "建立 MR", "撰寫 merge request 的內文", "push 並開 PR", "更新 PR #42 內文", "draft a PR description"]) {
     const output = commitContext(prompt);
     assert.ok(output && has(output.additionalContext, "SKILL.md") && has(output.additionalContext, "pull-request.md"), prompt);
   }
@@ -57,12 +57,63 @@ test("a prompt about anything else, or a word that only contains a keyword, gets
   for (const prompt of ["修正這個 bug", "the committee meeting", "print the report", "pushover", "expression", "請 Mr. Wang 看一下這段", "the pr value", "mr smith"]) assert.equal(commitContext(prompt), undefined, prompt);
 });
 
-test("提交 or 推送 anywhere counts, without injecting PR rules unless PR/MR is asked", () => {
-  for (const prompt of ["修正表單提交", "幫我提交並推送", "實作通知推送", "推送變更吧"]) {
+test("an operation only receives the rules it needs, even when another clause mentions a PR", () => {
+  for (const prompt of ["幫我提交並推送", "推送變更吧", "查 PR 狀態，然後幫我 commit", "撰寫 commit 訊息", "push，不要開 PR"]) {
     const context = commitContext(prompt)?.additionalContext ?? "";
     assert.ok(has(context, "SKILL.md"), prompt);
     assert.ok(!has(context, "pull-request.md"), prompt);
   }
+});
+
+for (const [prompt, needsPr] of [
+  ["幫我提交並推送但不要開 PR", false],
+  ["開 PR 並說明如何測試", true],
+  ["不要提交並推送但開 PR", true],
+  ["commit and push but do not open a PR", false]
+]) test(`a later restriction or question keeps explicit requests: ${prompt}`, () => {
+  const context = commitContext(prompt)?.additionalContext ?? "";
+  assert.ok(has(context, "SKILL.md"));
+  assert.equal(has(context, "pull-request.md"), needsPr);
+});
+
+test("questions about actions and application features are not direct Git operations", () => {
+  for (const prompt of ["如何開 PR", "commit 是什麼？", "push notifications", "提交這份表單", "compare draft PR versions"]) {
+    const context = commitContext(prompt)?.additionalContext ?? "";
+    assert.match(context, /git-commit/, prompt);
+    assert.ok(context.length < 150, prompt);
+  }
+});
+
+for (const [prompt, action, file] of [
+  ["不要提交並推送", "提交並推送", "SKILL.md"],
+  ["提交並推送會發生什麼事？", "提交並推送", "SKILL.md"],
+  ["開 PR 並更新 PR 需要哪些步驟", "開 PR", "pull-request.md"],
+  ["commit and push?", "commit", "SKILL.md"],
+  ["do not commit and push", "commit", "SKILL.md"],
+  ["rebase 是什麼？", "rebase", "rewrite-history.md"],
+  ["開 PR 需要哪些步驟？", "開 PR", "pull-request.md"],
+  ["開 PR 需要哪些步驟", "開 PR", "pull-request.md"]
+]) test(`a non-request leaves all files available for the next instruction: ${prompt}`, () => {
+  const session = uniqueSession("non-request");
+  const hint = commitContext(prompt, { session })?.additionalContext ?? "";
+  assert.match(hint, /git-commit/);
+  assert.ok(hint.length < 150);
+  const later = commitContext(action, { session })?.additionalContext ?? "";
+  assert.ok(has(later, "SKILL.md") && has(later, file));
+});
+
+test("mentions, read-only queries and negations get a short pointer without consuming the session's rules", () => {
+  const session = uniqueSession("mentions");
+  for (const prompt of ["修正表單提交", "實作通知推送", "只分析 PR 42，不要改", "比較兩個 commit", "不要 commit，先看 PR", "不要開 PR", "explain git rebase", "review this pull request", "merge request 的內文"]) {
+    const context = commitContext(prompt, { session })?.additionalContext ?? "";
+    assert.match(context, /git-commit/, prompt);
+    assert.ok(context.length < 150, prompt);
+    assert.ok(!has(context, "SKILL.md") && !has(context, "pull-request.md") && !has(context, "rewrite-history.md"), prompt);
+  }
+  const write = commitContext("開 PR", { session })?.additionalContext ?? "";
+  assert.ok(has(write, "SKILL.md") && has(write, "pull-request.md"));
+  assert.equal(commitContext("再開 PR", { session }), undefined);
+  assert.ok(has(commitContext("rebase", { session }).additionalContext, "rewrite-history.md"));
 });
 
 test("within a session each file is injected once: a later prompt gets only the files not injected yet", () => {

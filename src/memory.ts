@@ -49,7 +49,8 @@ export type SeenMemory = { full: Set<string>; index: Set<string> };
 
 // Tier 1 (full text): general memory always qualifies; project memory qualifies when relevant to the
 // prompt, or at session start where there is no prompt yet. Relevance first, then the most recent.
-// Tier 2 (titles only): whatever is left and not yet indexed, relevant first, then the most recent.
+// Tier 2 offers discovery once. Later prompts only index relevant overflow, so acknowledgements
+// cannot page through an unrelated project history.
 export function selectMemory(entries: MemoryEntry[], prompt: string | undefined, seen: SeenMemory = { full: new Set(), index: new Set() }): Selection {
   const words = prompt === undefined ? [] : terms(prompt);
   const scored = entries.filter((entry) => !seen.full.has(entry.id)).map((entry) => score(entry, words));
@@ -65,7 +66,8 @@ export function selectMemory(entries: MemoryEntry[], prompt: string | undefined,
     full.push(kept); used += length(kept); fullIds.push(item.entry.id);
   }
   const inFull = new Set(fullIds);
-  const rest = scored.filter((item) => !inFull.has(item.entry.id) && !seen.index.has(item.entry.id))
+  const discover = !seen.full.size && !seen.index.size;
+  const rest = scored.filter((item) => (discover || item.relevant) && !inFull.has(item.entry.id) && !seen.index.has(item.entry.id))
     .sort((left, right) => Number(right.relevant || deferred.has(right.entry.id)) - Number(left.relevant || deferred.has(left.entry.id)) || byRelevance(left, right));
   const index: string[] = []; const indexIds: string[] = []; let indexUsed = 0;
   for (const item of rest) {
