@@ -112,7 +112,7 @@ non_goals:      本次明確不順便處理的項目
 
 Repo 內技能的必裝與平台範圍契約見 [managed skill installation](modules/managed-skill-installation.md)。其他框架（ponytail、hallmark、design-and-refine 等）不複製進本 repo，只在 `adapters/upstream-manifest.json` 記錄上游位置與各平台的安裝指令，見 [upstream integrations](modules/upstream-integrations.md)。
 
-升級不遷移舊版資料：舊版的 task 資料夾與共用記憶原樣保留、不再讀取；舊的 hooks、runtime 檔案與 `retired_skills` 列出的技能在 Install／Repair 時移除，使用者改過的檔案保留。managed state 記錄 package version、runtime hash、Node 路徑、platform targets 與 selected skills。Repair 從目前的 repo checkout 取 source；只有已安裝的 runtime 自我 repair 時才使用記錄的 source。
+升級不遷移舊版資料：舊版的 task 資料夾與共用記憶原樣保留、不再讀取；舊的 hooks、runtime 檔案與 `retired_skills` 列出的技能在 Install／Repair 時移除，使用者改過的檔案保留。退役共用技能只有在內容可核對、未改動且無已知連結時才移至 migrations 的 canonical 備份。managed state 記錄 package version、runtime hash、Node 路徑、platform targets 與 selected skills。Repair 從目前的 repo checkout 取 source；只有已安裝的 runtime 自我 repair 時才使用記錄的 source。
 
 ## Memory 的有界選取
 

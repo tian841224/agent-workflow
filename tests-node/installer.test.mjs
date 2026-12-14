@@ -639,7 +639,7 @@ test("Codex target relocation strips only unchanged old entrypoint blocks and ke
   }
 });
 
-function retirementFixture() {
+function retirementFixture({ nestedState = false } = {}) {
   const root = fixtureTemp("agent-workflow-retirement-");
   const source = join(root, "source");
   mkdirSync(join(source, "dist"), { recursive: true });
@@ -656,11 +656,75 @@ function retirementFixture() {
     writeFileSync(join(source, ".agents", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\nLegacy content\n`);
   }
   writeFileSync(manifestPath, JSON.stringify(legacy));
-  const run = (action, target = "All", extra = []) => spawnSync(process.execPath, [join(source, "dist", "agent-workflow.mjs"), action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: isolatedHome(root) });
+  const targets = { claude: join(root, "claude"), codex: join(root, "codex"), gemini: join(root, "gemini") };
+  const state = nestedState ? join(targets.codex, "skills", ".state") : join(root, "state");
+  const run = (action, target = "All", extra = [], nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, join(source, "dist", "agent-workflow.mjs"), action, "--non-interactive", "--target-agent", target, "--state-root", state, "--claude-target", targets.claude, "--codex-target", targets.codex, "--antigravity-target", targets.gemini, ...extra], { cwd: source, encoding: "utf8", env: isolatedHome(root) });
   assert.equal(run("install", "All", ["--skills", "all"]).status, 0);
   writeFileSync(manifestPath, JSON.stringify(current));
-  return { root, run };
+  return { root, run, targets };
 }
+
+for (const relocate of [false, true]) test(`retirement keeps backups outside platform skills (relocate=${relocate})`, () => {
+  const { root, run, targets } = retirementFixture({ nestedState: true });
+  const state = join(targets.codex, "skills", ".state", "managed-runtime.json");
+  const legacy = legacyCopy(root, state);
+  const other = legacyCopy(root, state, "claude");
+  const before = readFileSync(legacy);
+  if (relocate) targets.codex = join(root, "next-codex");
+  const shared = join(root, "home", ".agents", "skills", "delegation", "SKILL.md");
+  for (const extra of [["--dry-run"], [], ["--dry-run"], []]) {
+    const result = run("repair", "All", extra);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const { notices, skill_backup } = JSON.parse(result.stdout);
+    assert.equal(skill_backup, null);
+    assert.ok(existsSync(shared));
+    assert.deepEqual(readFileSync(legacy), before);
+    assert.deepEqual(readFileSync(other), before);
+    assert.ok(notices.some((line) => line.includes("--state-root")), JSON.stringify(notices));
+  }
+});
+
+test("relocation previews the same canonical backups as a full repair without dropping aliases", () => {
+  const { root, run, targets } = retirementFixture();
+  const shared = join(root, "home", ".agents", "skills");
+  const oldSkills = join(targets.codex, "skills");
+  const alias = join(oldSkills, "user-alias");
+  symlinkSync(join(shared, "delegation"), alias, process.platform === "win32" ? "junction" : "dir");
+  targets.codex = join(root, "next-codex");
+  const dry = run("repair", "All", ["--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.ok(lstatSync(join(oldSkills, "fix-convergence")).isSymbolicLink());
+  assert.ok(existsSync(join(shared, "fix-convergence", "SKILL.md")));
+  const planned = JSON.parse(dry.stdout).notices.flatMap((line) => line.split(/[\\/]canonical[\\/]/).slice(1));
+  const repaired = run("repair");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const moved = readdirSync(join(JSON.parse(repaired.stdout).skill_backup, "canonical"));
+  assert.ok(moved.includes("fix-convergence"));
+  assert.ok(!moved.includes("delegation") && existsSync(join(alias, "SKILL.md")));
+  assert.deepEqual(planned.sort(), moved.sort());
+});
+
+test("retirement keeps aliases under a relocated target across subsequent repairs", () => {
+  const { root, run, targets } = retirementFixture();
+  const canonical = join(root, "home", ".agents", "skills");
+  const custom = join(targets.codex, "skills", "custom");
+  mkdirSync(custom);
+  const alias = join(custom, "references");
+  symlinkSync(join(canonical, "delegation"), alias, process.platform === "win32" ? "junction" : "dir");
+  const statePath = join(root, "state", "managed-runtime.json");
+  const before = readFileSync(statePath);
+  targets.codex = join(root, "next-codex");
+  const dry = run("repair", "Codex", ["--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(readFileSync(statePath), before);
+  for (const target of ["Codex", "All", "All"]) {
+    const result = run("repair", target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(existsSync(join(alias, "SKILL.md")), target);
+  }
+  assert.ok(!existsSync(join(canonical, "fix-convergence")), "other retired skills can still be archived");
+  assert.equal(run("verify").status, 0);
+});
 
 test("retired skills leave the catalog and repair removes only selected unchanged managed links", () => {
   const { root, run } = retirementFixture();
@@ -684,6 +748,96 @@ test("retired skills leave the catalog and repair removes only selected unchange
   const installed = run("install", "All", ["--skills", "all"]);
   assert.equal(installed.status, 0, installed.stderr);
   for (const name of ["adhd-comms", "humanizer"]) assert.equal(JSON.parse(installed.stdout).selected_skills.includes(name), false);
+});
+
+test("repair archives only unreferenced, unchanged canonical skills including ones left by earlier repairs", () => {
+  const { root, run } = retirementFixture();
+  const shared = join(root, "home", ".agents", "skills");
+  const canonical = (name) => join(shared, name, "SKILL.md");
+  const statePath = join(root, "state", "managed-runtime.json");
+  const state = JSON.parse(readFileSync(statePath));
+  for (const directory of [join(root, "claude", "skills"), join(root, "codex", "skills"), join(root, "gemini", "config", "skills")]) {
+    const path = join(directory, "delegation");
+    unlinkSync(path);
+    state.files = state.files.filter((record) => record.path !== path);
+  }
+  const alias = join(shared, "user-alias");
+  symlinkSync(join(shared, "humanizer"), alias, process.platform === "win32" ? "junction" : "dir");
+  const custom = join(shared, "custom");
+  mkdirSync(custom);
+  symlinkSync(join(shared, "root-cause"), join(custom, "references"), process.platform === "win32" ? "junction" : "dir");
+  symlinkSync(custom, join(custom, "loop"), process.platform === "win32" ? "junction" : "dir");
+  state.files = state.files.filter((record) => record.path !== canonical("planning"));
+  writeFileSync(statePath, JSON.stringify(state));
+  const before = readFileSync(statePath);
+  const dry = run("repair", "All", ["--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.ok(JSON.parse(dry.stdout).notices.some((line) => line.includes(join("canonical", "delegation"))));
+  assert.ok(existsSync(canonical("delegation")));
+  assert.deepEqual(readFileSync(statePath), before);
+  const repaired = run("repair");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const { skill_backup } = JSON.parse(repaired.stdout);
+  for (const name of ["delegation", "fix-convergence"]) {
+    assert.equal(existsSync(canonical(name)), false, name);
+    assert.equal(readFileSync(join(skill_backup, "canonical", name, "SKILL.md"), "utf8"), `---\nname: ${name}\n---\nLegacy content\n`);
+    assert.ok(!JSON.parse(readFileSync(statePath)).files.some((record) => record.path === canonical(name)));
+  }
+  assert.ok(existsSync(canonical("planning")), "no matching canonical record");
+  assert.ok(existsSync(join(alias, "SKILL.md")), "custom alias still refers to the shared skill");
+  assert.ok(existsSync(join(custom, "references", "SKILL.md")), "nested alias still refers to the shared skill");
+  assert.equal(run("verify").status, 0);
+  assert.equal(run("repair").status, 0);
+  assert.ok(existsSync(join(skill_backup, "canonical", "delegation", "SKILL.md")));
+});
+
+for (const failure of ["second move", "state", "occupied"]) test(`interrupted retirement restores canonical skills for retry or locates their backups (${failure})`, () => {
+  const { root, run } = retirementFixture();
+  const state = join(root, "state", "managed-runtime.json");
+  const before = readFileSync(state);
+  const fail = `
+    import fs from "node:fs";
+    import { basename, dirname, join } from "node:path";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    const failure = ${JSON.stringify(failure)};
+    let first;
+    fs.renameSync = (from, to) => {
+      if (basename(dirname(to)) === "canonical") {
+        if (first && failure === "second move") throw new Error("retirement interrupted");
+        first ??= from;
+      }
+      if (to.endsWith("managed-runtime.json")) {
+        if (failure === "occupied") {
+          fs.mkdirSync(first);
+          fs.writeFileSync(join(first, "SKILL.md"), "user replacement");
+        }
+        throw new Error("retirement interrupted");
+      }
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `;
+  const failed = run("repair", "All", [], ["--import", "data:text/javascript," + encodeURIComponent(fail)]);
+  assert.match(failed.stderr, /retirement interrupted/);
+  assert.deepEqual(readFileSync(state), before);
+  const shared = join(root, "home", ".agents", "skills");
+  const first = join(shared, "adhd-comms");
+  if (failure === "occupied") {
+    const migrations = join(root, "state", "migrations");
+    const backup = join(migrations, readdirSync(migrations)[0], "canonical", "adhd-comms");
+    assert.ok(failed.stderr.includes(first) && failed.stderr.includes(backup), failed.stderr);
+    assert.match(readFileSync(join(backup, "SKILL.md"), "utf8"), /Legacy content/);
+    assert.equal(readFileSync(join(first, "SKILL.md"), "utf8"), "user replacement");
+  } else {
+    assert.match(readFileSync(join(first, "SKILL.md"), "utf8"), /Legacy content/);
+  }
+  assert.match(readFileSync(join(shared, "delegation", "SKILL.md"), "utf8"), /Legacy content/);
+  const retry = run("repair");
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.ok(existsSync(join(JSON.parse(retry.stdout).skill_backup, "canonical", "delegation", "SKILL.md")));
+  assert.equal(existsSync(first), failure === "occupied");
+  assert.equal(run("verify").status, 0);
 });
 
 test("upgrading to v8 retires the 8 merged or removed skills from every platform", () => {
@@ -730,17 +884,23 @@ test("retirement preserves changed shared content, unexpected targets, extras an
   assert.equal(lstatSync(claude).isSymbolicLink(), false);
 });
 
-test("retirement archives unchanged legacy copies and keeps their canonical recovery copy", () => {
-  const { root, run } = retirementFixture();
-  const directory = join(root, "codex", "skills", "humanizer");
+function legacyCopy(root, statePath, platform = "codex") {
+  const directory = join(root, platform, "skills", "humanizer");
   const shared = join(root, "home", ".agents", "skills", "humanizer");
   unlinkSync(directory); cpSync(shared, directory, { recursive: true });
   const path = join(directory, "SKILL.md");
-  const statePath = join(root, "state", "managed-runtime.json");
   const state = JSON.parse(readFileSync(statePath));
   state.files = state.files.filter((item) => item.path !== directory);
   state.files.push({ path, kind: "platform-skill", sha256: createHash("sha256").update(readFileSync(path)).digest("hex") });
   writeFileSync(statePath, JSON.stringify(state));
+  return path;
+}
+
+test("retirement archives unchanged legacy copies and keeps their canonical recovery copy", () => {
+  const { root, run } = retirementFixture();
+  const directory = join(root, "codex", "skills", "humanizer");
+  const shared = join(root, "home", ".agents", "skills", "humanizer");
+  legacyCopy(root, join(root, "state", "managed-runtime.json"));
   const result = run("repair", "Codex");
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(directory), false);

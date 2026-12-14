@@ -61,6 +61,8 @@ Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` �
 
 技能實體統一放在 `~/.agents/skills`，平台 skills 目錄內逐技能建立 Junction／symlink，同一技能的修改由所有適用平台共用。Repair 會備份普通副本後改為連結；非 catalog 技能內容衝突時保留原狀並回報。細節見 [managed skill installation](modules/managed-skill-installation.md)。
 
+Install／Repair 會將未改動且已無技能連結引用的受管退役技能移出共用技能目錄。先用 `--dry-run` 查看計畫。需要還原時，確認原路徑空缺後，把輸出 `skill_backup` 下的 `canonical/<name>` 搬回 `~/.agents/skills/<name>`。重開工作階段後再確認技能清單。
+
 ## AI 驅動的專案生命週期管理系統
 
 `npm run setup` 只問一次，選擇套用到本次指定的平台。首次安裝按 Enter 預設選否，重裝按 Enter 沿用上次選擇。`repair` 和非互動安裝不詢問，未指定 `--skills` 時沿用已存選擇。

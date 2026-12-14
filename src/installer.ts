@@ -155,16 +155,44 @@ function skillEntries(directory: string): Map<string, string> {
   return entries;
 }
 function skillDigest(directory: string): string { return sha256(JSON.stringify([...skillEntries(directory)])); }
-function unchangedSkill(directory: string, previous: JsonObject, kind: string): boolean {
+function unchangedSkill(directory: string, previous: JsonObject, kind: string, recordedDirectory = directory): boolean {
   try {
     const tree = [...skillEntries(directory)];
     const entries = tree.filter(([, digest]) => digest !== "directory");
     const recorded = (Array.isArray(previous.files) ? previous.files : []).filter((item): item is JsonObject =>
-      Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === kind && typeof item.path === "string" && pathKey(item.path).startsWith(pathKey(directory) + sep)));
+      Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === kind && typeof item.path === "string" && pathKey(item.path).startsWith(pathKey(recordedDirectory) + sep)));
     return tree.every(([path, digest]) => digest !== "directory" || entries.some(([file]) => file.startsWith(path + sep))) && entries.length > 0 && entries.length === recorded.length && entries.every(([path, digest]) =>
-      recorded.some((item) => pathKey(String(item.path)) === pathKey(join(directory, path)) && item.sha256 === digest));
+      recorded.some((item) => pathKey(String(item.path)) === pathKey(join(recordedDirectory, path)) && item.sha256 === digest));
   } catch { return false; }
 }
+
+// Shared skills are discoverable even without a platform link. Include user aliases when checking
+// whether the last reference has gone, and leave the recovery copy alone if a root cannot be checked.
+function remainingSkillTargets(directories: Set<string>, roots: string[], planned: Set<string>): Set<string> | undefined {
+  const targets = new Set<string>();
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (!planned.has(pathKey(path))) targets.add(rootIdentity(path));
+      } else if (entry.isDirectory()) visit(path);
+    }
+  };
+  try {
+    for (const directory of directories) {
+      if (linkedAncestor(directory, roots)) return undefined;
+      if (existsSync(directory)) visit(directory);
+    }
+    return targets;
+  } catch { return undefined; }
+}
+
+function skillReferenced(shared: string, references: Set<string> | undefined): boolean {
+  if (!references) return true;
+  const key = rootIdentity(shared);
+  return [...references].some((target) => target === key || target.startsWith(key + sep));
+}
+
 function linkSkill(target: string, destination: string, backup: string, records: FileRecord[], dryRun: boolean, roots: string[]): (() => void) | undefined {
   if (linkedAncestor(dirname(destination), roots)) throw new Error(`skills root must be an ordinary directory: ${dirname(destination)}`);
   const existing = lstatSync(destination, { throwIfNoEntry: false });
@@ -325,10 +353,14 @@ function reviewCopyReadRule(state: string): string {
     : `/${state.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`)}`;
   return `Read(${root}/worktrees/*/blobs/**)`;
 }
-function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonical: string, selected: Platform[], targetRoots: Record<Platform, string>, rewrittenSkillRoots: string[], dryRun: boolean, roots: string[]): void {
+function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonical: string, selected: Platform[], targetRoots: Record<Platform, string>, rewrittenSkillRoots: string[], retiredSkills: string[], dryRun: boolean, roots: string[]): Set<string> {
+  const plannedLinks = new Set<string>();
   const keep = new Set(records.filter((record) => MANAGED_ASSET_KINDS.has(record.kind)).map((record) => pathKey(record.path)));
   const pruneScope = [canonical, ...selected.map((platform) => targetRoots[platform])].map(pathKey);
   const rewritten = rewrittenSkillRoots.map(pathKey);
+  // Only whole-skill retirement may move legacy copies. Per-file pruning would lose the
+  // recovery copy at a former target and could split a user-edited directory.
+  const retiredCopies = selected.flatMap((platform) => retiredSkills.map((name) => pathKey(join(targetRoots[platform], ...platforms[platform].skills, name)) + sep));
   for (const item of Array.isArray(previous.files) ? previous.files : []) {
     if (!item || typeof item !== "object") continue;
     const record = item as JsonObject;
@@ -341,8 +373,12 @@ function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonic
     // that list is a file deleted from the source. Other canonical skills keep their recovery copy.
     const skillRoot = record.kind === "canonical-skill" ? rewritten.find((root) => key.startsWith(root + sep)) : undefined;
     if (record.kind === "canonical-skill" && !skillRoot) continue;
+    if (record.kind === "platform-skill" && retiredCopies.some((prefix) => key.startsWith(prefix))) continue;
     if (record.kind === "platform-skill-link") {
-      if (typeof record.target === "string" && safeSkillLink(record, previous, roots) && linkPointsTo(path, record.target) && !dryRun) unlinkSync(path);
+      if (typeof record.target === "string" && safeSkillLink(record, previous, roots) && linkPointsTo(path, record.target)) {
+        if (dryRun) plannedLinks.add(key);
+        else unlinkSync(path);
+      }
       continue;
     }
     if (record.kind === "platform-entrypoint") {
@@ -360,6 +396,7 @@ function pruneManagedAssets(previous: JsonObject, records: FileRecord[], canonic
       if (record.kind === "canonical-template" && readdirSync(dirname(path)).length === 0 && pathKey(dirname(path)) === pathKey(join(canonical, "templates"))) rmdirSync(dirname(path));
     } catch { /* preserve files that cannot be checked or removed */ }
   }
+  return plannedLinks;
 }
 function catalog(root: string): Record<string, JsonObject> {
   const value = readJson(join(root, "adapters", "managed-manifest.json")).skills;
@@ -677,6 +714,27 @@ export async function install(options: InstallOptions): Promise<number> {
   const canonical = join(home(), ".agents"); const sharedSkills = join(canonical, "skills"); const targetRoots = roots(options);
   const mcpPlans = enabled.map(platform => ({ platform, ...prepareMcp(platform, targetRoots[platform], guardRoots) }));
   const skillBackup = join(state, "migrations", `skills-${now().replace(/[:.]/g, "-")}-${process.pid}`);
+  const previousTargets = recordedTargets(previous);
+  const previousRoots = { ...targetRoots, ...previousTargets };
+  const directories = new Set([sharedSkills]);
+  const relocated = new Set<string>();
+  for (const platform of Object.keys(platforms) as Platform[]) {
+    directories.add(join(targetRoots[platform], ...platforms[platform].skills));
+    const old = join(previousRoots[platform], ...platforms[platform].skills);
+    if (!selected.includes(platform)) directories.add(old);
+    else if (pathKey(previousRoots[platform]) !== pathKey(targetRoots[platform])) relocated.add(old);
+  }
+  // A custom state root can put the backup itself in a platform's discovery path.
+  const backupRoot = rootIdentity(skillBackup);
+  const overlapsBackup = (directory: string): boolean => {
+    const root = rootIdentity(directory);
+    return backupRoot === root || backupRoot.startsWith(root + sep) || root.startsWith(backupRoot + sep);
+  };
+  // The old target leaves the registry after relocation. Its discovery path still applies
+  // to every platform that shares this backup location on subsequent repairs.
+  const oldOverlap = previous.retirement_backup_overlap === true || [...relocated].some(overlapsBackup);
+  const preserveBackups = oldOverlap || [...directories].some(overlapsBackup);
+  if (preserveBackups) notices.push("--state-root 的備份位置與技能目錄重疊，保留需要搬移的退役技能原檔。");
   const imports = new Map<string, string[]>();
   const materializedSkills = new Set(selectedSkills);
   const exposures: { platform: Platform; name: string; destination: string }[] = [];
@@ -701,7 +759,7 @@ export async function install(options: InstallOptions): Promise<number> {
       const oldRecords = (Array.isArray(previous.files) ? previous.files : []).filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && typeof item.path === "string" && (pathKey(item.path) === pathKey(destination) || pathKey(item.path).startsWith(pathKey(destination) + sep))));
       const link = oldRecords.find((item) => item.kind === "platform-skill-link" && pathKey(item.path) === pathKey(destination));
       const safeLink = Boolean(link && safeSkillLink(link, previous, guardRoots) && link.target === resolve(shared) && link.sha256 === sha256(resolve(shared)) && linkMatches(destination, shared) && unchangedSkill(shared, previous, "canonical-skill"));
-      const safeCopy = Boolean(!existing.isSymbolicLink() && existing.isDirectory() && unchangedSkill(destination, previous, "platform-skill"));
+      const safeCopy = Boolean(!preserveBackups && !existing.isSymbolicLink() && existing.isDirectory() && unchangedSkill(destination, previous, "platform-skill"));
       const safe = safeLink || safeCopy;
       retirements.push({ platform, name, path: destination, status: safe ? (options.dryRun ? "planned" : "retired") : "preserved" });
       if (safe) retirementActions.push(() => {
@@ -782,8 +840,6 @@ export async function install(options: InstallOptions): Promise<number> {
     copyTree(sourceSkill, shared, records, "canonical-skill", options.dryRun);
   }
   const entrySource = existsSync(join(source, "AGENTS.md")) ? join(source, "AGENTS.md") : join(runtime, "AGENTS.md");
-  const previousTargets = previous.targets && typeof previous.targets === "object" && !Array.isArray(previous.targets) ? previous.targets as JsonObject : {};
-  const previousRoots = { ...targetRoots, ...Object.fromEntries(Object.entries(previousTargets).filter(([, value]) => typeof value === "string").map(([name, value]) => [name, resolve(value as string)])) };
   const retainedPlatformSkills = (Array.isArray(previous.files) ? previous.files : [])
     .filter((item): item is FileRecord => Boolean(item && typeof item === "object" && !Array.isArray(item) && item.kind === "platform-skill-link" && typeof item.path === "string"))
     .filter((record) => !selected.some((platform) => pathKey(record.path).startsWith(pathKey(previousRoots[platform]) + sep) || pathKey(record.path).startsWith(pathKey(targetRoots[platform]) + sep)))
@@ -792,7 +848,7 @@ export async function install(options: InstallOptions): Promise<number> {
   // Claude and Antigravity import the canonical rules. Codex has no import syntax and loads a single global
   // file, so its block tells the agent to read the canonical file.
   const entryImports = new Map<string, string>();
-  if (selected.includes("Codex")) entryImports.set(join(targetRoots.Codex, platforms.Codex.entrypoint), `開始任何工作前，先完整讀取 \`${join(canonical, "AGENTS.md")}\` 並遵守其中的共用規則。`);
+  if (selected.includes("Codex")) entryImports.set(join(targetRoots.Codex, platforms.Codex.entrypoint), `開始任何工作前，先完整讀取 \`${join(canonical, "AGENTS.md")}\` 並遵守其中的共用規則。僅當能確認本次對話已載入該檔目前的完整內容（含自訂文字）時才可沿用，版本號相同不足以判定。`);
   for (const platform of ["Claude", "Antigravity"] as const) {
     if (!selected.includes(platform)) continue;
     const entry = join(targetRoots[platform], platforms[platform].entrypoint);
@@ -802,11 +858,11 @@ export async function install(options: InstallOptions): Promise<number> {
       : `@[AGENTS.md](${relative(dirname(entry), join(canonical, "AGENTS.md")).replaceAll("\\", "/")})`;
     entryImports.set(entry, shared);
   }
-  const undoBundleLinks: { destination: string; undo: () => void }[] = [];
+  const skillRollbacks: { destination: string; undo: () => void }[] = [];
   try {
     for (const { name, platform, destination } of exposures) {
       const undo = linkSkill(join(sharedSkills, name), destination, join(skillBackup, platform, name), records, options.dryRun, guardRoots);
-      if (undo && skillCatalog[name]?.bundle === sdlcBundle) undoBundleLinks.push({ destination, undo });
+      if (undo && skillCatalog[name]?.bundle === sdlcBundle) skillRollbacks.push({ destination, undo });
     }
     if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), records, options.dryRun, presentSkills, entryImports);
     const node = process.execPath;
@@ -827,12 +883,49 @@ export async function install(options: InstallOptions): Promise<number> {
       }
     }
     const rewrittenSkillRoots = [...materializedSkills].map((skill) => join(sharedSkills, skill));
-    pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, options.dryRun, guardRoots);
+    const planned = pruneManagedAssets(previous, records, canonical, selected, previousRoots, rewrittenSkillRoots, retiredSkills as string[], options.dryRun, guardRoots);
+    // Preserve names affected by old links after dropping the old target.
+    const retained = new Set((retiredSkills as string[]).filter((name) => Array.isArray(previous.retained_retired_skills) && previous.retained_retired_skills.includes(name)));
+    if (relocated.size) {
+      const oldReferences = remainingSkillTargets(relocated, guardRoots, planned);
+      for (const name of retiredSkills as string[]) {
+        if (skillReferenced(join(sharedSkills, name), oldReferences)) retained.add(name);
+      }
+    }
+    const archived = new Set<string>();
+    const candidates = (retiredSkills as string[]).filter((name) => {
+      const shared = join(sharedSkills, name);
+      return !preserveBackups && !retained.has(name) && !linkedAncestor(shared, guardRoots) && existsSync(shared) && unchangedSkill(shared, previous, "canonical-skill");
+    });
+    if (candidates.length) {
+      const references = remainingSkillTargets(directories, guardRoots, planned);
+      for (const name of candidates) {
+        const shared = join(sharedSkills, name);
+        const backup = join(skillBackup, "canonical", name);
+        if (skillReferenced(shared, references)) continue;
+        if (linkedAncestor(backup, guardRoots) || existsSync(backup)) continue;
+        if (!options.dryRun) {
+          mkdirSync(dirname(backup), { recursive: true });
+          renameSync(shared, backup);
+          skillRollbacks.push({
+            destination: `${shared} (backup: ${backup})`,
+            undo: () => {
+              if (linkedAncestor(shared, guardRoots) || linkedAncestor(backup, guardRoots) || lstatSync(shared, { throwIfNoEntry: false })
+                || !unchangedSkill(backup, previous, "canonical-skill", shared)) throw new Error("skill path or backup changed");
+              renameSync(backup, shared);
+            }
+          });
+          archived.add(pathKey(shared));
+        }
+        notices.push(`${options.dryRun ? "預計備份" : "已備份"}退役共用技能 ${name} 至 ${backup}`);
+      }
+    }
     // A single-platform repair must keep the other platforms visible to Verify and Uninstall.
     for (const item of Array.isArray(previous.files) ? previous.files : []) {
       if (!item || typeof item !== "object") continue;
       const record = item as FileRecord;
       if (typeof record.path !== "string" || records.some((current) => pathKey(current.path) === pathKey(record.path))) continue;
+      if (record.kind === "canonical-skill" && [...archived].some((root) => pathKey(record.path).startsWith(root + sep))) continue;
       // `records` already holds the full file list of every canonical skill rewritten this run. A
       // source-deleted file still on disk with its recorded hash could not be removed; keeping its
       // record lets the next run retry.
@@ -848,10 +941,17 @@ export async function install(options: InstallOptions): Promise<number> {
     // Recorded after this run wrote into the targets, so the real path is the one Verify and Uninstall
     // compare against to decide whether a recorded target can still be trusted as a managed root.
     const targetRealpaths = Object.fromEntries(Object.entries(targets).filter(([, path]) => typeof path === "string").map(([name, path]) => [name, realTarget(path)]));
-    if (!options.dryRun) writeJson(managedPath, { schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node, runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source, targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills, claude_permissions: { ask: claudeAskRecorded, allow: claudeAllowRecorded }, files: records });
+    if (!options.dryRun) writeJson(managedPath, {
+      schema_version: 8, product_version: PRODUCT_VERSION, runtime_kind: "node", node,
+      runtime_hash: sha256(readFileSync(join(runtime, "agent-workflow.mjs"))), installed_at: now(), source,
+      targets, target_realpaths: targetRealpaths, selected_skills: selectedSkills,
+      ...(oldOverlap ? { retirement_backup_overlap: true } : {}),
+      ...(retained.size ? { retained_retired_skills: [...retained] } : {}),
+      claude_permissions: { ask: claudeAskRecorded, allow: claudeAllowRecorded }, files: records
+    });
   } catch (error) {
     const incomplete: string[] = [];
-    for (const { destination, undo } of undoBundleLinks.reverse()) {
+    for (const { destination, undo } of skillRollbacks.reverse()) {
       try { undo(); }
       catch { incomplete.push(destination); }
     }

@@ -32,7 +32,7 @@ covers:
 
 平台專屬的設定放在 `adapters/<platform>/`。三個平台都沒有專屬的派工設定，也不設定預設模型；模型由主 agent 依 [AGENTS.md](../../AGENTS.md) 逐次判斷。
 
-Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案。它的受管區塊第一行是指標，要求 agent 開始工作前先完整讀取 `~/.agents/AGENTS.md` 的絕對路徑並遵守其中的共用規則。共用規則的內文只存在 `~/.agents/AGENTS.md`，Codex 入口不含其複本；Claude 與 Antigravity 維持引入共用入口的方式。各入口各自保留區塊外的使用者文字。
+Codex 的全域入口 `~/.codex/AGENTS.md` 以絕對路徑指向 `~/.agents/AGENTS.md`。開始工作前先讀共用入口，只有在能確認本次對話已載入該檔目前的完整內容（含自訂文字）時才沿用。僅有相同版本號、專案規則或區塊雜湊，都無法證明已載入全文。
 
 安裝產物與 Verify 不證明一次任務實際有沒有派 subagent。
 
@@ -43,7 +43,12 @@ Codex 沒有引入語法，全域也只載入 `~/.codex/AGENTS.md` 一個檔案�
 - 三個平台共用 12 個必裝技能，包含 `prompt-context`（與 `commit-context`）hook 會讀的 `git-commit`。標記 `bundle: "agentic-sdlc"` 的 5 個技能整組選裝，操作方式見[安裝與維護](../installation.md#ai-驅動的專案生命週期管理系統)。
 - Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；另補一條只涵蓋 review 內容副本目錄的 `permissions.allow` Read 規則，讓 Claude reviewer 讀得到副本；細節見 [platform hooks](platform-hooks.md)。
 - `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能、v8 整併的 8 個技能，以及之後整併進 `AGENTS.md` 與 `diagnosing-bugs` 的 `delegation`、`fix-convergence`；完整名單以 manifest 為準。
-- Repair／Install 只處理選取平台：舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除；舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。canonical 實體保留供回復。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報；dry-run 只回報 `planned`，未選取平台維持原狀。
+- Repair／Install 只處理選取平台的舊連結與普通副本。舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除。舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報。dry-run 只回報 `planned`，未選取平台維持原狀。
+- 退役的共用技能若仍符合全部納管紀錄，且共用與各平台技能目錄（含先前安裝位置）已無連結指向該技能或其子目錄，就搬到 `skill_backup` 下的 `canonical/<name>` 並移除原檔案紀錄。這也適用於先前只移除平台連結的安裝。逐層檢查普通子目錄，遇到連結只核對目標，不沿連結遞迴。目錄無法核對或備份路徑有連結時保留原檔，`notices` 列出預計或實際備份的路徑。
+- 搬移其他退役共用技能或寫入安裝紀錄失敗時，依相反順序還原已搬移的共用技能。原路徑被占用、路徑遭重新導向、備份已變更或無法搬回時，保留現況並回報原路徑與備份位置。已移除的平台連結不重建，重試時仍可依原安裝紀錄核對共用技能。
+- 自訂 `--state-root` 的備份位置若與共用、目前或先前的平台技能目錄實際路徑重疊，預覽和正式執行都會提示並保留需要搬移的退役技能原檔。可安全解除的受管連結照常移除。
+- 退役技能的舊版實體副本只由退役流程整份備份。搬移平台時，舊位置的實體副本留在原處，避免一般清理逐檔刪除。
+- 變更平台安裝位置時，舊位置若仍有連結引用退役技能，將該技能名稱寫入 `managed-runtime.json` 的 `retained_retired_skills`。舊位置無法核對時保守保留所有退役共用技能。若舊位置與備份位置重疊，另記 `retirement_backup_overlap`，同一份安裝紀錄下所有平台的退役副本與共用技能都保留。之後的 Repair 沿用這些紀錄，不再掃描已解除納管的舊位置。即使後來手動移除該連結，也不自動搬移這些共用技能。
 - 寫入前檢查所有選取平台：技能根目錄與共用技能必須是普通目錄；拒絕指向其他目標的既有連結、巢狀連結與不同內容的非 catalog 技能。
 - 「普通目錄」的連結檢查只涵蓋受管 root 本身與其下的路徑：家目錄、state root、本次安裝的各平台 target 目錄，以及實際路徑（realpath）仍與安裝時記錄相同的先前 target（記在 managed state 的 `target_realpaths`；實際路徑改變的舊 target 不算受管 root）。多個受管 root 巢狀時檢查到最外層，例如家目錄內的 target 一路檢查到家目錄。受管 root 以上的路徑屬於系統或使用者，不檢查，例如 macOS 的暫存目錄位於系統連結 `/var` 之下；不在任何受管 root 底下的路徑仍一路檢查到檔案系統根目錄。scratch 使用同一個檢查（`src/path-guard.ts`）。
 - 選取平台內既有的有效技能（根目錄有 `SKILL.md` 且名稱合法）也轉為共用實體連結。已安裝的 catalog 技能以 repo 更新 canonical；這不會額外將未選取的 optional 技能加入其他平台。非 catalog 技能合併缺少的檔案，不覆寫既有檔案；同一路徑內容不同時失敗並保留原狀。`.system` 與 plugin cache 不在這個流程內。
@@ -93,7 +98,7 @@ managed-runtime.json 的 selected_skills 記錄 repo 選取結果，不代表每
 ## Invariants and gotchas
 
 - Repair 僅移除不再適用且仍指向預期 canonical 的 managed 連結；不透過 Junction 刪除檔案。舊普通副本只清除雜湊未變的 managed 檔案，保留使用者修改及未納管檔案。
-- 來源已刪除檔案的清理只套用在本次有重新寫入的 canonical 技能（選取的技能與選取平台上已存在的 catalog 技能）；本次未重新寫入的技能（退役技能，以及未選取且不在選取平台上的技能）其 canonical 實體與紀錄維持原狀，供回復與其他平台的退役判斷使用。
+- 來源已刪除檔案的清理只套用在本次有重新寫入的 canonical 技能（選取的技能與選取平台上已存在的 catalog 技能）。未重新寫入且未退役的技能維持原狀。
 - 若 hook 檔或其上層路徑改成連結，Uninstall 會在清理前停止並回報路徑，保留安裝紀錄與 runtime 供還原路徑後重試。Uninstall 成功時移除 `managed-runtime.json`，避免單平台重裝沿用已移除的目標。保留 canonical 技能實體與 migrations 備份，僅移除仍屬預期目標的 managed 平台連結。錯誤目標、使用者替換的目錄或未知連結保留。
 - Uninstall 先讀取並解析所有記錄平台的 hook 設定檔，任一檔無法解析時整體失敗，受管檔案、連結、runtime 與安裝紀錄都保留，修好設定檔後可重試；全部解析成功才寫入 hook 清理結果並移除受管檔案與 runtime。對 `managed-runtime.json` 記錄的每個平台移除 agent-workflow 寫入的 hook（Claude `settings.json`、Codex `hooks.json`、Antigravity `config/hooks.json`），使用者自己的 hook 與設定原樣保留；Claude 的 orchestration `additionalDirectories` 項目在同一次讀寫中移除。內容沒有變化就不寫檔，dry-run 不寫檔。
 - Claude 與 Antigravity 的共用規則來自引入，Codex 的來自入口檔的指標，`~/.agents/AGENTS.md` 不存在時三者都讀不到共用規則。舊安裝缺少入口紀錄時 Verify 提示 Repair。
