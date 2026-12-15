@@ -19,12 +19,12 @@ description: "接手、恢復指定 Issue 或持續處理專案 Ready 任務時�
 1. 依 [knowledge-management](../knowledge-management/SKILL.md) 沿用認領時已核對的固定版本內容，補讀尚未展開的引用，再讀元件所在 repo 的規範和相關實作。從使用者確認過的規格與例子開始，Issue 文字及 Ready 標籤本身不能替代確認。
 2. 依 [workflow](../workflow/SKILL.md) 在目標 repo 實作。把驗收條件逐項對應到測試，先紅後綠。跨端依固定版 OpenAPI 建立前端 mock、驗證後端回應與錯誤，再對一次性環境做整合與端到端測試。mock 通過只代表單端驗證。
 3. 牽涉畫面時執行 [Playwright 驗收](../design-management/references/verification.md)。交付前比對規格、API 和設計版本，若影響工作，保留成果並依任務狀態表重新規劃。同步受影響的知識與本地文件，每個有改動的 repo 各自完成獨立 review 與最後檢查。
-4. 依 [git-commit](../git-commit/SKILL.md) 準備 PR，列出 Issue、規格 SHA、影響、驗收結果和缺口。提交、推送、建立 PR 與合併分別核對授權和環境限制。未取得 PR 或缺少合併證據時，依[狀態表](../project-management/SKILL.md#狀態與恢復)保留未完成狀態。
+4. 依 [PR 規範](../git-commit/pull-request.md) 說明變更影響與驗證缺口，在摘要後附上關聯 Issue 和規格 SHA。提交、推送、建立 PR 與合併分別核對授權和環境限制。未取得 PR 或缺少合併證據時，依[狀態表](../project-management/SKILL.md#狀態與恢復)保留未完成狀態。
 
 ## 回報與續作
 
-接手後遇到阻礙、重新規劃、交付驗收或 PR 狀態改變時，用 GitHub MCP 依[狀態表](../project-management/SKILL.md#狀態與恢復)同步 Project。在授權範圍內，以對應 Issue 的交接留言記錄進度、版本、驗收結果與證據位置、阻礙和下一步。依[讀回與恢復](../project-management/references/github.md#讀回與恢復)確認結果。
+接手後遇到阻礙、重新規劃、交付驗收或 PR 狀態改變時，用 GitHub MCP 依[狀態表](../project-management/SKILL.md#狀態與恢復)同步 Project。依[協作授權與分享範圍](../workflow/real-env.md)，於對應 Issue 留下交接紀錄，包含進度、repo、分支與 HEAD、是否有未提交的相關變更、規格與設計版本、PR、各項驗收結果與證據位置、阻礙和下一步。依[讀回與恢復](../project-management/references/github.md#讀回與恢復)確認寫入結果。
 
-向使用者回報 Issue、已確認狀態、repo、分支與 HEAD、未提交變更、規格與設計版本、PR、已執行驗證及證據、阻礙和下一步。恢復時以讀回結果為準，程式或規格變動後重驗受影響項目。
+依 [workflow](../workflow/SKILL.md#流程) 向使用者回報，附上已確認的 Issue 與交接連結，聚焦狀態變化、阻礙和下一步。未獲留言授權、無法留言或無法確認寫入時，標明未寫入或尚未確認，直接提供交接草稿。恢復時以讀回結果為準，程式或規格變動後重驗受影響項目。
 
 連續模式每輪重新讀取佇列。已交付審查且工作樹可安全切換時才接下一件。沒有可執行項目、狀態無法確認、需要使用者決定或要求停止時結束循環，列出跳過原因。修改程式後如需暫停，依 workflow 辦理。

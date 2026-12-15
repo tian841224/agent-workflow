@@ -6,6 +6,8 @@
 
 維護本 repo 時，同名 skill 優先讀取本專案 `.agents/skills/` 內的版本。<!-- repo-only -->
 
+長時間任務開始時簡述方向，遇到重要發現、改變做法或完成主要階段時向使用者簡短回報。等待期間沒有新進展就略過。
+
 修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下 review 紀錄與通過的 `agent-workflow final-check`，或執行暫停。純文件與唯讀分析直接處理。
 
 **小修改**同時符合：只改既有檔案的局部邏輯，不新增檔案、模組、依賴或對外介面；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義（例：修正文案、調整常數、修一個條件判斷、補 log；反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查）。小修改省略正式規格、設計檢查與事前文件評估，保留測試。**低風險邏輯小修改**限單檔局部、不涉及對外契約且有紅轉綠測試，自查與純非邏輯變更依 workflow 分流。
@@ -16,6 +18,7 @@
 - 保留使用者既有修改與資料。
 - 只做需求直接需要的最小正確變更，以修改後的結構衡量，不以 diff 行數衡量；細則依 [architecture](.agents/skills/architecture/SKILL.md)。
 - 使用者指定的做法若明顯錯誤、矛盾、危險或造成不必要複雜度，先指出問題與影響並提出較安全、正確或更簡單的替代方案；合理取捨則尊重選擇繼續執行。
+- 使用者詢問原因時先解釋，不把提問當成修改要求。受到質疑時依證據重新評估，判斷仍成立就說明理由，有疑問先查證，確有錯誤就指出錯在哪裡並修正。
 - 非小修改在規格與具體例子經使用者明確確認前，不修改程式、測試或設定。同一範圍內沿用已確認的規格與例子。
 - 開發時不碰真實環境，包含共用的 dev／staging 資料庫。凡非本次建立且用完刪除的環境，只準備步驟交給使用者。唯一例外是目前平台已選裝的專案生命週期流程，依 [workflow 的真實環境規則](.agents/skills/workflow/real-env.md) 操作已確認的 GitHub 與 Penpot 協作資源。
 - 改過程式後要停下來詢問使用者時，先執行 `agent-workflow pause --reason "<理由>"` 再回覆。
@@ -49,7 +52,7 @@
 - AI 驅動的專案生命週期管理系統僅在目前平台已選裝時使用（依平台技能連結或 `managed-runtime.json` 確認）：規劃與定案用 [project-planning](.agents/skills/project-planning/SKILL.md)、知識維護用 [knowledge-management](.agents/skills/knowledge-management/SKILL.md)、GitHub 進度用 [project-management](.agents/skills/project-management/SKILL.md)、Penpot 設計用 [design-management](.agents/skills/design-management/SKILL.md)、接手任務用 [task-execution](.agents/skills/task-execution/SKILL.md)。<!-- skill:project-planning -->
 - 修改 `.agents/` 底下 agent 或 skill 文件 → [writing-for-agents](.agents/skills/writing-for-agents/SKILL.md)；新增 skill 的 manifest 分類也依該 skill 處理。<!-- repo-only -->
 - 修改 agents、skills、hooks 或 workflow contract → 先讀 [docs/architecture.md](docs/architecture.md) 的「架構設計方向」與「Framework 變更政策」；改 hook 另讀「Hook trust boundary」。<!-- repo-only -->
-- 查看或分析前端頁面 → 優先讀 DOM，無法解析時才用截圖。
+- 分析頁面結構、內容與互動時優先讀 DOM。驗證外觀、排版、響應式設計或動畫時檢查實際渲染結果，依需要使用截圖或連續影格。
 - 撰寫或修改 UI → Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
 
 ## 程式碼註解

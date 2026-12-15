@@ -9,14 +9,14 @@ description: "設計或診斷模組結構時使用：實作前要新增檔案、
 
 ## 術語
 
-一律使用下列用語，不替換成其他說法：
+說明架構時沿用專案慣用的名稱。遇到歧義時，依下列定義釐清討論的是哪個概念。
 
-- **Module**：任何有 interface 與 implementation 的東西，不限尺度（函式、類別、套件、跨層的一段功能）。不用 unit、component、service。
-- **Interface**：呼叫端正確使用 module 需要知道的一切，含型別簽章、不變式、順序限制、錯誤模式、必要設定與效能特性。不用 API 或 signature。
-- **Implementation**：module 背後的程式碼。
-- **Depth**：interface 提供的槓桿。小 interface 藏大量行為是 **deep**；interface 和 implementation 一樣複雜是 **shallow**。
-- **Seam**：不必改它本身就能替換行為的位置，也就是 module interface 所在的地方。不用 boundary。
-- **Adapter**：在某個 seam 上滿足 interface 的具體實作；描述的是**角色**，不是內容。
+- **Module** 指具有介面與實作的單位，可以是函式、類別、套件或跨層的一段功能。
+- **Interface** 涵蓋呼叫端正確使用 module 所需知道的型別簽章、不變式、順序限制、錯誤模式、必要設定與效能特性。
+- **Implementation** 是實現 module 行為的程式碼。
+- **Depth** 描述 interface 隱藏多少複雜度。簡單的介面封裝大量行為稱為 **deep**，介面與實作一樣複雜稱為 **shallow**。
+- **Seam** 是能在不改動介面的前提下替換行為的位置。
+- **Adapter** 是具體實作在某個 seam 上滿足介面要求時扮演的角色。
 
 ## 判準
 
