@@ -10,9 +10,27 @@
       "repositories": { "additionalProperties": { "required": ["path"] } }
     }
   },
+  "allOf": [{
+    "if": { "properties": { "knowledge": { "const": { "provider": "youtrack" } } } },
+    "then": {
+      "required": ["management"],
+      "properties": { "management": { "$ref": "#/$defs/youtrack" } }
+    }
+  }],
   "$defs": {
+    "githubRepo": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
     "text": { "type": "string", "pattern": "\\S" },
-    "repo": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*$" },
+    "repo": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$" },
+    "youtrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "url", "project_key"],
+      "properties": {
+        "provider": { "const": "youtrack" },
+        "url": { "type": "string", "pattern": "^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*/?$" },
+        "project_key": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" }
+      }
+    },
     "path": { "type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/\\\\:]+(?:/[^/\\\\:]+)*$" }
   },
   "properties": {
@@ -28,14 +46,21 @@
       }
     },
     "knowledge": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["repository", "branch", "entrypoint"],
-      "properties": {
-        "repository": { "$ref": "#/$defs/repo" },
-        "branch": { "$ref": "#/$defs/text" },
-        "entrypoint": { "$ref": "#/$defs/path" }
-      }
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repository", "branch", "entrypoint"],
+          "properties": {
+            "provider": { "const": "git" },
+            "repository": { "$ref": "#/$defs/repo" },
+            "branch": { "$ref": "#/$defs/text" },
+            "entrypoint": { "$ref": "#/$defs/path" }
+          }
+        },
+        { "const": { "provider": "youtrack" } },
+        { "$ref": "#/$defs/youtrack" }
+      ]
     },
     "repositories": {
       "type": "object",
@@ -45,7 +70,13 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["repository", "type"],
+        "if": { "properties": { "provider": { "const": "github" } } },
+        "then": { "properties": {
+          "repository": { "$ref": "#/$defs/githubRepo" }
+        } },
         "properties": {
+          "provider": { "enum": ["github", "gitlab", "git"] },
+          "host": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?$" },
           "repository": { "$ref": "#/$defs/repo" },
           "type": { "enum": ["frontend", "backend", "service", "shared", "infrastructure", "fullstack"] },
           "path": { "$ref": "#/$defs/path" }
@@ -53,14 +84,21 @@
       }
     },
     "management": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["provider", "owner", "project_number"],
-      "properties": {
-        "provider": { "const": "github" },
-        "owner": { "$ref": "#/$defs/text" },
-        "project_number": { "type": "integer", "minimum": 1 }
-      }
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider", "owner", "project_number"],
+          "properties": {
+            "provider": { "const": "github" },
+            "owner": { "$ref": "#/$defs/text" },
+            "issue_repository": { "$ref": "#/$defs/githubRepo" },
+            "project_number": { "type": "integer", "minimum": 1 }
+          }
+        },
+        { "$ref": "#/$defs/youtrack" },
+        { "const": { "provider": "local" } }
+      ]
     },
     "contracts": {
       "type": "object",
@@ -79,14 +117,28 @@
       }
     },
     "design": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["provider", "project_id", "file_id"],
-      "properties": {
-        "provider": { "const": "penpot" },
-        "project_id": { "$ref": "#/$defs/text" },
-        "file_id": { "$ref": "#/$defs/text" }
-      }
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider", "project_id", "file_id"],
+          "properties": {
+            "provider": { "const": "penpot" },
+            "project_id": { "$ref": "#/$defs/text" },
+            "file_id": { "$ref": "#/$defs/text" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider"],
+          "properties": {
+            "provider": { "const": "image-generation" },
+            "strategy": { "const": "auto" }
+          }
+        },
+        { "const": { "provider": "existing" } }
+      ]
     },
     "verification": {
       "type": "object",

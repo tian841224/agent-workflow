@@ -1,0 +1,19 @@
+schema_version: 1
+project_id: inventory
+title: 庫存頁顯示低庫存警示
+component: frontend
+specification:
+  revision: INV-A-8@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  contract_revision: "0123456789abcdef0123456789abcdef01234567"
+  references: [REQ-012, BR-008, UI-001]
+dependencies: [INV-7]
+scope: [庫存頁的警示與一般狀態]
+acceptance_criteria:
+  - 數量 4 低於門檻 5，顯示警示
+  - 數量 5 等於門檻 5，不顯示警示
+verification: [contract_test, functional, responsive, visual]
+route: /inventory
+design:
+  provider: image-generation
+  revision: "1.0"
+  snapshot: inventory-low-desktop-v1.png

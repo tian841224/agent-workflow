@@ -2,17 +2,10 @@
 
 ## 建立與更新
 
-先查目前 GitHub MCP 提供的操作與權限。依[讀回與恢復](#讀回與恢復)逐項比對，只寫入定案範圍內的差異。
+先查目前 GitHub MCP 提供的操作與權限。依[讀回與恢復](../SKILL.md#讀回與恢復)逐項比對，只寫入定案範圍內的差異。
 
 - 依 `management.owner`、`project_number` 核對目標。尚無編號時先查 owner 下含產品 ID 的 Project 與關聯 repo，只有確認不存在才建立，並將產品 ID 寫入簡介。名稱相同但識別不明時交使用者選定。讀回編號後才回填入口。
 - 查既有欄位和選項 ID，依[狀態表](../SKILL.md#狀態與恢復)對應 Status，補齊 Priority、Component、Phase、Iteration、Risk。沿用原生 Repository、Assignees、Milestone 和 Issue 關聯。依產品階段同步各 repo 的里程碑。
 - 依需要建立或更新 Roadmap、Backlog、Agent Queue（Ready 且未指派）、按元件與狀態分組的檢視。
-- 建立或更新 Epic 與 Issue，取得編號後查是否已加入 Project，補入缺少的項目。用該 Project 的 item ID 設欄位，分別同步 Epic 的子任務和契約中的前置依賴。父子關係不代表前置依賴。逐項核對並保留 URL 與 ID。
-
-## 讀回與恢復
-
-查詢涵蓋所有分頁，結果不完整時不得推定不存在。更新前比對剛讀取的內容、狀態、負責人與更新時間。若已變動就重新判斷。每次寫入後讀回。逾時或中斷時先按 ID 或原識別條件查現況，只補確認未生效的部分。結果不明時保留原識別資訊，停止重送及相依操作。
-
-例如 Issue 已建立但加入 Project 失敗，保留 Issue URL，只補加入與後續欄位。PR 已合併時，核對 Issue 關聯、repo、目標分支與合併紀錄，依[狀態表](../SKILL.md#狀態與恢復)逐項查驗必要審查、CI 和驗收證據再補進度。PR 關閉未合併時回報原因，保留交接資訊。
-
-工具或權限不足時，完成其餘可獨立執行的同步。只就缺口交付目標、原值、預期值、操作順序和查核方法。復原前再比對目前值，僅回復本次改動的欄位或關聯。新增資源保留 ID 交使用者決定是否封存。
+- 既有 Issue 核對原位置，不自動搬移。新開單時先沿用元件已確認的開單位置，GitHub 元件預設在自己的 repo 開單。只有其他平台且尚無開單位置的元件才用 `management.issue_repository`。缺少時首次確認後記入產品入口，例如 `management: {provider: github, owner: example, project_number: 23, issue_repository: example/inventory-issues}`。保留 `component` 指向實作位置。全產品改址須另行確認範圍。
+- 取得 Issue 編號後查是否已加入 Project，補入缺少的項目。用該 Project 的 item ID 設欄位，分別同步 Epic 的子任務和契約中的前置依賴。逐項核對並保留 URL 與 ID。例如 Issue 已建立但加入 Project 失敗，保留 Issue URL，只補加入與後續欄位。

@@ -1,0 +1,32 @@
+schema_version: 1
+project:
+  id: inventory
+  name: 庫存管理系統
+  type: multi-repository
+management:
+  provider: youtrack
+  url: https://example.youtrack.cloud
+  project_key: INV
+knowledge:
+  provider: youtrack
+repositories:
+  frontend:
+    type: frontend
+    provider: gitlab
+    host: gitlab.example.org
+    repository: group/team/web
+  backend:
+    type: backend
+    provider: gitlab
+    host: gitlab.example.org
+    repository: group/team/api
+contracts:
+  openapi:
+    repository: group/team/api
+    path: contracts/openapi.yaml
+design:
+  provider: image-generation
+  strategy: auto
+verification:
+  frontend:
+    provider: playwright

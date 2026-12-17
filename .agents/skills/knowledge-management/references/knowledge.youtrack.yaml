@@ -1,0 +1,14 @@
+schema_version: 1
+project_id: inventory
+entries:
+  REQ-012:
+    path: INV-A-5@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    status: Approved
+    references: [BR-008]
+  BR-008:
+    path: INV-A-6@cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    status: Approved
+  UI-001:
+    path: INV-A-7@dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    status: Approved
+    references: [REQ-012]

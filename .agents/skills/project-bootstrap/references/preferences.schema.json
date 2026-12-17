@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Personal lifecycle provider suggestions",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["defaults"],
+  "properties": {
+    "defaults": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "management": { "enum": ["youtrack", "github", "local"] },
+        "repository": { "enum": ["gitlab", "github", "git"] },
+        "knowledge": { "enum": ["youtrack", "git"] },
+        "design": { "enum": ["image-generation", "existing", "penpot"] },
+        "verification": { "const": "playwright" }
+      }
+    }
+  }
+}

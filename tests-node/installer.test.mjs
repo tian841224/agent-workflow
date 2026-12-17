@@ -56,10 +56,20 @@ test("one selected member installs all lifecycle skills and contracts on all thr
       assert.ok(existsSync(join(skills, name, "SKILL.md")), platform + "/" + name);
     }
     for (const [name, base] of Object.entries(contracts)) {
-      for (const suffix of [".schema.json", ".example.yaml"]) {
+      for (const suffix of [".schema.json", ".example.yaml", ".youtrack.yaml"]) {
         const asset = join(name, "references", base + suffix);
         assert.deepEqual(readFileSync(join(skills, asset)), readFileSync(join(".agents", "skills", asset)));
       }
+    }
+    for (const asset of [
+      "project-bootstrap/references/preferences.schema.json",
+      "project-bootstrap/references/preferences.example.yaml",
+      "knowledge-management/references/youtrack.md",
+      "project-management/references/youtrack.md",
+      "design-management/references/image-generation.md",
+      "design-management/references/penpot.md"
+    ]) {
+      assert.deepEqual(readFileSync(join(skills, asset)), readFileSync(join(".agents", "skills", asset)));
     }
   }
   assert.ok(existsSync(join(root, "codex", "config.toml")));

@@ -1,0 +1,5 @@
+defaults:
+  management: youtrack
+  knowledge: youtrack
+  design: image-generation
+  verification: playwright

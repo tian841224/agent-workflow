@@ -12,7 +12,7 @@ covers:
 
 ## Responsibility
 
-測試只驗證程式行為與機器契約：hook 輸出、工作樹狀態與結束判斷、CLI 指令與選項、安裝器、原生記憶讀取、文件檢查器與 scratch，以及 Node 版本下限在 `engines`、建置目標與 CI 之間的一致性。文件措辭、skill 內容與文件連結在修改時檢查，不維護成固定測試；`skills.test.mjs` 只檢查 skill 目錄與 managed manifest 的一致性。
+測試只驗證程式行為與機器契約，包括產品設定、知識索引、任務格式、hook 輸出、工作樹狀態與結束判斷、CLI 指令與選項、安裝器、原生記憶讀取、文件檢查器與 scratch，以及 Node 版本下限在 `engines`、建置目標與 CI 之間的一致性。文件措辭、skill 內容與文件連結在修改時檢查，不維護成固定測試；`skills.test.mjs` 只檢查 skill 目錄與 managed manifest 的一致性。
 
 ## Entrypoints
 
@@ -27,6 +27,8 @@ covers:
 `npm run build > scripts/run-tests.mjs 選取測試檔 > 建立本次執行的暫存 root > node --test（繼承暫存環境）> finally 刪除暫存 root，以 exit code 回報`
 
 `--profile` 可選 `focused`、`affected`（兩者都需指定路徑）、`regression`（路徑可省略，省略時跑全部）、`full`（不接受路徑）；沒有指定時，有路徑用 `focused`，沒有路徑用 `full`。指定路徑不存在、在 `tests-node/` 以外或沒有選到測試時失敗，不改跑全套。
+
+`project-lifecycle.test.mjs` 使用測試相依 js-yaml 和 Ajv 驗證 Draft 2020-12 契約及跨檔範例。安裝後由 agent 依技能選擇平台，測試工具不加入執行環境。
 
 ## Shared state
 

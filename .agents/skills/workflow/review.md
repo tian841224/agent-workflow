@@ -8,6 +8,8 @@
 
 reviewer 只看系統產生的 brief（需求與規格、`.patch` unified diff 與檔案副本、相關文件、依改動裁剪後的檢查表 [review-checklists.md](review-checklists.md)、回報格式）。派工時不寫實作說明、不轉述需求，也不替 reviewer 預先判斷。
 
+已關聯產品在 `--spec` 附上相關本地文件、共用規格 ID、完整版本（Git SHA 或 YouTrack 索引文章 ID 與 SHA-256）與 reviewer 可唯讀查閱的對應版本正文或摘錄，涵蓋本次驗收條件。
+
 UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的內容後另列「UI 驗證紀錄」，寫明操作、預期與實際結果，以及無法驗證的項目。UI 有變更時更新紀錄，保留原本的需求與規格。
 
 ## 每一輪

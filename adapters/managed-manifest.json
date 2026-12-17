@@ -62,27 +62,27 @@
     "project-planning": {
       "required": false,
       "bundle": "agentic-sdlc",
-      "description": "討論產品需求、商業規則、架構取捨或 Roadmap，以及需求、畫面或排程定案時使用。"
+      "description": "整理新需求、受理指定卡片、規格變更與 Bug 回報，規劃下一個版本、討論商業規則、架構取捨或 Roadmap，以及需求、畫面或排程定案時使用。"
     },
     "project-management": {
       "required": false,
       "bundle": "agentic-sdlc",
-      "description": "管理 GitHub Projects、Issues、任務依賴與進度，或核對合併狀態時使用。"
+      "description": "管理 YouTrack、GitHub Projects 或本機任務、依賴與進度，或核對合併狀態時使用。"
     },
     "knowledge-management": {
       "required": false,
       "bundle": "agentic-sdlc",
-      "description": "建立或查閱產品共用規格、商業規則與決策，或分析知識版本變更對任務的影響時使用。"
+      "description": "已關聯產品的功能問答、分析、一般開發、除錯，以及建立或查閱產品共用規格、商業規則與決策，或分析知識版本變更對任務的影響時使用。"
     },
     "design-management": {
       "required": false,
       "bundle": "agentic-sdlc",
-      "description": "建立或修改 Penpot 原生設計稿、核准設計快照，或依設計版本驗收前端任務時使用。"
+      "description": "建立或修改 UI 設計、核准設計快照，或依設計版本驗收前端任務時使用。"
     },
     "task-execution": {
       "required": false,
       "bundle": "agentic-sdlc",
-      "description": "接手、恢復指定 Issue 或持續處理專案 Ready 任務時使用。"
+      "description": "查詢下一個任務、接手、恢復指定 Issue 或持續處理專案 Ready 任務時使用，含「繼續開發這個專案」。"
     },
     "learn": {
       "required": true,

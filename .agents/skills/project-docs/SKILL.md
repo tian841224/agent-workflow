@@ -23,7 +23,7 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 
 另有 `overview_candidates`（`architecture`、`glossary`），影響面需要時才讀。`related_unindexed_incomplete: true` 表示 repo 太大、結果不完整，改用模組名稱搜尋。
 
-文件與現況程式不一致時以程式為準，並把差異列入更新；**規範條目例外**：以文件為準，程式不符代表尚未遷移，本次新增與修改照文件寫。
+已核准的產品規則與程式不符時，列出差異，保留核准規則並依規格處理。文件與現況程式不一致時以程式為準，並把差異列入更新；**規範條目例外**：以文件為準，程式不符代表尚未遷移，本次新增與修改照文件寫。
 
 ### 動手前評估
 
@@ -31,7 +31,7 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 
 ## 2. Review 前：更新文件
 
-專案入口已指定共用規格、商業規則或 OpenAPI 來源時，直接核對受影響條目（已選裝 [knowledge-management](../knowledge-management/SKILL.md) 時依其分析版本影響）；flow 與 API 文件對共用部分只引用來源版本，不兩處維護。
+專案入口已指定共用規格、商業規則或 OpenAPI 來源時，直接核對受影響條目（已選裝 [knowledge-management](../knowledge-management/SKILL.md) 時依其分析版本影響）；共用 OpenAPI 契約與 flow 對共用部分只引用來源版本和位置，不兩處維護，本端規則依下方「已關聯產品的本地商業規則」記錄。
 
 | 查詢結果 | 處理 |
 |---|---|
@@ -40,6 +40,10 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 | `uncovered` | 符合跨模組流程、公開契約、共用狀態、重要入口、決策或難恢復脈絡才新建；單純 bug fix、簡單 CRUD 或實作細節不建 |
 
 要新建或大幅改寫文件時，只讀 [doc-types.md](references/doc-types.md) 的路由、卡片、檢查與索引、建立與關聯細節，另讀目標類型的章節。新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`。
+
+### 已關聯產品的本地商業規則
+
+初始化與行為變更時，在各元件的 `docs/flows/<功能>.md` 的 `## Business rules` 或既有對應文件寫明本端的條件、限制值、成功與失敗結果，附共用規格 ID 與完整版本（Git commit SHA 或 YouTrack 索引文章 ID 與 SHA-256）。文件要能獨立解釋本端行為。前端涵蓋互動、欄位驗證與錯誤顯示，後端涵蓋獨立驗證、API 錯誤與資料異動。只記錄本端相關內容，沿用唯一 OpenAPI。變更時同步本地規則、實作與測試，區分待實作與現況。
 
 ## 3. Review 時
 

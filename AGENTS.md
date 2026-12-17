@@ -20,7 +20,7 @@
 - 使用者指定的做法若明顯錯誤、矛盾、危險或造成不必要複雜度，先指出問題與影響並提出較安全、正確或更簡單的替代方案；合理取捨則尊重選擇繼續執行。
 - 使用者詢問原因時先解釋，不把提問當成修改要求。受到質疑時依證據重新評估，判斷仍成立就說明理由，有疑問先查證，確有錯誤就指出錯在哪裡並修正。
 - 非小修改在規格與具體例子經使用者明確確認前，不修改程式、測試或設定。同一範圍內沿用已確認的規格與例子。
-- 開發時不碰真實環境，包含共用的 dev／staging 資料庫。凡非本次建立且用完刪除的環境，只準備步驟交給使用者。唯一例外是目前平台已選裝的專案生命週期流程，依 [workflow 的真實環境規則](.agents/skills/workflow/real-env.md) 操作已確認的 GitHub 與 Penpot 協作資源。
+- 開發時不碰真實環境，包含共用的 dev／staging 資料庫。凡非本次建立且用完刪除的環境，只準備步驟交給使用者。唯一例外是目前平台已選裝的專案生命週期流程，依 [workflow 的真實環境規則](.agents/skills/workflow/real-env.md) 操作已確認的協作資源。
 - 改過程式後要停下來詢問使用者時，先執行 `agent-workflow pause --reason "<理由>"` 再回覆。
 - 所有中文自然語言輸出一律使用臺灣慣用繁體中文，不使用簡體字或中國特有用語；技術詞彙沒有自然臺灣譯名時保留英文，保留程式碼與技術術語；中文敘述用全形標點，語氣自然直接；圖示能明顯提高理解時才用 ASCII。套用本次對話的用詞清單。若 hook 未注入且尚未讀取，首次輸出中文前只讀[用詞清單](.agents/skills/localization-tw/references/vocabulary.md) 的 `lint:start` 至 `lint:end` 區塊，疑義再查其他章節。<!-- skill:localization-tw -->
 
@@ -49,7 +49,7 @@
 
 - 涉及金流、schema／migration、認證／權限、對外契約或不可逆操作時 → 實作前與 review 前必讀 [risk-checklist.md](.agents/skills/workflow/risk-checklist.md)。
 - 需查閱未注入全文的跨平台記憶時 → `agent-workflow memory-context --query "<關鍵字>" --cwd <repo>`；記憶只作參考，使用前核對現況。
-- AI 驅動的專案生命週期管理系統僅在目前平台已選裝時使用（依平台技能連結或 `managed-runtime.json` 確認）：規劃與定案用 [project-planning](.agents/skills/project-planning/SKILL.md)、知識維護用 [knowledge-management](.agents/skills/knowledge-management/SKILL.md)、GitHub 進度用 [project-management](.agents/skills/project-management/SKILL.md)、Penpot 設計用 [design-management](.agents/skills/design-management/SKILL.md)、接手任務用 [task-execution](.agents/skills/task-execution/SKILL.md)。<!-- skill:project-planning -->
+- AI 驅動的專案生命週期管理系統僅在目前平台已選裝時使用（依平台技能連結或 `managed-runtime.json` 確認）：規劃、受理需求與定案用 [project-planning](.agents/skills/project-planning/SKILL.md)、知識維護與已關聯產品的功能問答與開發用 [knowledge-management](.agents/skills/knowledge-management/SKILL.md)、YouTrack、GitHub Projects 或本機任務進度用 [project-management](.agents/skills/project-management/SKILL.md)、UI 設計與驗收用 [design-management](.agents/skills/design-management/SKILL.md)、接手任務與持續開發用 [task-execution](.agents/skills/task-execution/SKILL.md)。<!-- skill:project-planning -->
 - 修改 `.agents/` 底下 agent 或 skill 文件 → [writing-for-agents](.agents/skills/writing-for-agents/SKILL.md)；新增 skill 的 manifest 分類也依該 skill 處理。<!-- repo-only -->
 - 修改 agents、skills、hooks 或 workflow contract → 先讀 [docs/architecture.md](docs/architecture.md) 的「架構設計方向」與「Framework 變更政策」；改 hook 另讀「Hook trust boundary」。<!-- repo-only -->
 - 分析頁面結構、內容與互動時優先讀 DOM。驗證外觀、排版、響應式設計或動畫時檢查實際渲染結果，依需要使用截圖或連續影格。

@@ -8,6 +8,7 @@
     "dependencies", "scope", "acceptance_criteria", "verification"
   ],
   "$defs": {
+    "article": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*-A-[1-9][0-9]*@[a-f0-9]{64}$" },
     "text": { "type": "string", "pattern": "\\S" },
     "list": {
       "type": "array", "uniqueItems": true, "minItems": 1, "items": { "$ref": "#/$defs/text" }
@@ -24,7 +25,10 @@
       "additionalProperties": false,
       "required": ["revision", "references"],
       "properties": {
-        "revision": { "$ref": "#/$defs/sha" },
+        "revision": { "oneOf": [
+          { "$ref": "#/$defs/sha" },
+          { "$ref": "#/$defs/article" }
+        ] },
         "contract_revision": { "$ref": "#/$defs/sha" },
         "references": {
           "type": "array", "uniqueItems": true, "minItems": 1,
@@ -34,7 +38,7 @@
     },
     "dependencies": {
       "type": "array", "uniqueItems": true,
-      "items": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*#[1-9][0-9]*$" }
+      "items": { "type": "string", "pattern": "^(?:[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*#|[A-Za-z][A-Za-z0-9_]*-|local#)[1-9][0-9]*$" }
     },
     "scope": { "$ref": "#/$defs/list" },
     "acceptance_criteria": { "$ref": "#/$defs/list" },
@@ -43,9 +47,12 @@
     "design": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["provider", "file_id", "board_id", "revision", "snapshot"],
+      "required": ["provider", "revision", "snapshot"],
+      "if": { "properties": { "provider": { "const": "penpot" } } },
+      "then": { "required": ["file_id", "board_id"] },
+      "else": { "properties": { "file_id": false, "board_id": false } },
       "properties": {
-        "provider": { "const": "penpot" },
+        "provider": { "enum": ["penpot", "image-generation", "existing"] },
         "file_id": { "$ref": "#/$defs/text" },
         "board_id": { "$ref": "#/$defs/text" },
         "revision": { "$ref": "#/$defs/text" },
@@ -65,6 +72,12 @@
   },
   "then": {
     "required": ["route", "design"],
+    "if": { "properties": { "specification": { "properties": {
+      "revision": { "$ref": "#/$defs/article" }
+    } } } },
+    "then": { "properties": { "design": { "properties": {
+      "snapshot": { "pattern": "^[^/]+$" }
+    } } } },
     "properties": {
       "specification": { "properties": {
         "references": { "contains": { "pattern": "^UI-" } }

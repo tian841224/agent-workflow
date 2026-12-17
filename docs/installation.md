@@ -78,6 +78,8 @@ Install／Repair 會將未改動且已無技能連結引用的受管退役技能
 | Penpot | `http://127.0.0.1:4401/mcp` | 啟動[本機 MCP 服務](https://help.penpot.app/mcp/)，在設計檔內連接 Penpot 外掛。 |
 | Playwright | `npx -y @playwright/mcp@0.0.87 --isolated --headless` | 確認平台可執行 `npx`，並備妥 [Playwright MCP](https://github.com/microsoft/playwright-mcp) 所需的瀏覽器。 |
 
+上表是安裝器補齊的連線，實際選用方式由[產品設定](flows/project-lifecycle.md#選擇平台)決定。YouTrack 站台依產品而異，請在本機連接自己的 YouTrack MCP 或 CLI。使用 AI 概念圖時確認圖片生成工具可用，無須先開啟 Penpot。安裝器不建立或覆寫個人偏好。
+
 安裝器保留同名 MCP 設定。若選取平台的 MCP 設定檔無法解析，安裝器會在寫入前停止並指出檔案，修正後即可重跑。`verify` 不測試 MCP 連線，請在平台的 MCP 清單確認工具可用。
 
 ## 更新與移除

@@ -1,25 +1,44 @@
 ---
 name: project-management
-description: "管理 GitHub Projects、Issues、任務依賴與進度，或核對合併狀態時使用。"
+description: "管理 YouTrack、GitHub Projects 或本機任務、依賴與進度，或核對合併狀態時使用。"
 ---
 
-# GitHub 專案與任務
+# 專案與任務
+
+## 平台選擇
+
+依[專案入口](../project-bootstrap/references/manifest.md)決定本次的 `management.provider`，核對產品、任務來源與目標。只讀選定平台的操作指引。依 [workflow](../workflow/real-env.md) 確認操作範圍。管理平台、知識來源和實作 repo 分別定位，不能從其中一項推定另外兩項。
+
+| 平台 | 讀寫位置 | `dependencies` 單筆範例 |
+|---|---|---|
+| `github` | [GitHub Project 與 Issue](references/github.md) | `example/api#12` |
+| `youtrack` | [YouTrack 專案與任務卡](references/youtrack.md) | `TOD-2` |
+| `local` | [入口 repo 的任務檔](#本機任務) | `local#2` |
+
+入口未關聯且只做一般開發時沿用本地流程，不建立任務檔或遠端資源。任務連結與確認的目標不符、平台不可用或操作權限不足時，保留原關聯，依[讀回與恢復](#讀回與恢復)處理。
 
 ## 建立與同步
 
-1. 依[專案入口](../project-bootstrap/references/manifest.md)核對產品與目標。使用者定案後，依 [workflow 真實環境規則](../workflow/real-env.md) 直接呼叫 GitHub MCP 執行[對帳與同步](references/github.md)。排程定案不授權認領或開發。
-2. 每個產品共用一個 Project。依 [project-planning](../project-planning/SKILL.md) 的里程碑拆 Epic 和 Issue。同一需求的前端與後端分開。先查所有狀態的相關 Issue，依產品、需求 ID、元件和交付範圍重用既有工作。已完成工作的新變更另建關聯 Issue。
-3. 在 Issue 本文用一個標為 `yaml` 的程式碼區塊保存[任務契約](references/task.schema.json)，見[範例](references/task.example.yaml)。只更新受管區塊並保留其他內容，有多個候選區塊先釐清。Issue 標題與契約一致，進度、優先順序和負責人從平台讀取。依賴使用完整的 `owner/repo#編號`。
-4. 資料不足的草案留在 Draft。前端或涉及畫面的工作須等[核准設計與快照](../design-management/SKILL.md#版本與任務)在指定的規格版本可讀，才補齊契約並排程。其餘工作照常同步。依下表設定 Project 狀態並讀回。
+1. 原始需求與 Bug 交由 [project-planning](../project-planning/SKILL.md) 釐清，定案後才同步。排程定案不授權認領或開發。
+2. 每個產品共用一份排程。沿用原卡為主需求，按已確認的里程碑與交付範圍拆分設計、後端、前端和整合驗收，連回主需求。沒有獨立實作 repo 的工作可用規劃卡或列入相關任務的驗收條件。寫入前查所有狀態的相關任務，按產品、需求 ID、元件與交付範圍查重，只補差異。已完成工作的新變更另建關聯任務。
+3. 任務本文以一個標為 `yaml` 的程式碼區塊保存[任務契約](references/task.schema.json)，見[範例](references/task.example.yaml)。只更新受管區塊並保留其他內容，有多個候選區塊先釐清。標題與契約一致，進度、優先順序和負責人從所選平台讀取。父子關係不代表前置依賴。
+4. 資料不足的草案留在 Draft。前端或涉及畫面的工作須等[核准設計與快照](../design-management/SKILL.md#版本與任務)在指定的規格版本可讀，才補齊契約並排程。其餘工作照常同步。依[狀態表](#狀態與恢復)更新並讀回。
+
+## 本機任務
+
+僅在 `local` 使用入口 repo 的 `docs/tasks/<正整數>.md`，例如 `local#2` 對應 `docs/tasks/2.md`。核對實際路徑仍在該目錄與 repo 內。新增前掃描全部任務，按最大編號加一（從 1 開始），以不覆寫既有檔案的方式建立，遇到衝突重新查重。檔案以標題開頭，另列狀態、優先順序、負責人、父任務及交接紀錄。依賴以契約為準，逐檔核對。
+
+以同一份工作樹為準。確認只有一位執行者寫入，將執行者識別、分支及起始 HEAD 寫入交接紀錄，重讀核對後才開工。多份複本或並行寫入無法排除時，暫停認領與連續取件，請使用者指定唯一工作樹與負責人。
 
 ## 認領條件
 
 轉 Ready 和實際認領前都查一次。下列任一條不成立，回報具體原因與待辦。
 
+- 僅獨立可執行的最末層開發任務可認領。收件匣原卡、彙總主需求與設計規劃卡即使誤標 Ready 也排除。
 - 契約有效，`project_id` 相符，`component` 指向實作 repo，範圍、具體驗收例子與驗證方式已確認。未確認的規格與例子依 [spec](../spec/SKILL.md) 補齊。
-- [知識與 API](../knowledge-management/SKILL.md) 的版本可重現且已核准。對照最新核准版本檢查實質差異。使用 OpenAPI 時納入 `contract_test`，跨 repo 的契約另填 `specification.contract_revision`。
+- 依[知識與 API](../knowledge-management/SKILL.md) 核對 `specification.revision` 與知識來源相符，能重現指定版本且可查證本人核准紀錄。對照最新核准版本檢查實質差異。使用 OpenAPI 時納入 `contract_test`，無法沿用規格的 Git SHA 時另填 `specification.contract_revision` 的完整 Git SHA。
 - 前端或涉及畫面時，核對設計版本、路由、快照、UI ID 與驗收方法。依元件的 `type` 和實際範圍判斷，包括元件鍵不是 `frontend` 的情況。
-- 依賴清單與平台關聯一致，沒有循環、自己依賴自己、未完成或取消的前置工作。關閉但未完成的 Issue 不算已滿足。
+- 依賴格式符合所選平台，逐一核對同一產品內的任務與依賴關聯。不得有循環、自己依賴自己、無法讀取、未完成或取消的前置工作。關閉但未完成的任務不算已滿足。
 
 ## 狀態與恢復
 
@@ -28,10 +47,14 @@ description: "管理 GitHub Projects、Issues、任務依賴與進度，或核�
 | Draft → Backlog | 已整理出可排程範圍，尚待排入開發。 |
 | Ready | 上述條件都成立，供 [task-execution](../task-execution/SKILL.md) 認領。 |
 | In Progress | 單一執行者認領後，讀回確認負責人與狀態。Review 有明確待修事項時，原負責人重查版本與依賴後才可恢復工作。 |
-| Review | 驗收、獨立 review、最後檢查通過且已取得對應 PR。 |
-| Done | 已確認對應目標分支的所有必要 PR 合併，必要審查、CI 與驗收均通過。`policy.merge: human_review` 要有涵蓋合併版本的人工核准紀錄，機器人或 agent 的 review 無法代替。證據不足時保留未完成狀態。 |
+| Review | 驗收、獨立 review、最後檢查通過且已取得對應 PR／MR。 |
+| Done | 已確認對應目標分支的所有必要 PR／MR 合併，必要審查、CI 與驗收均通過。`policy.merge: human_review` 要有涵蓋合併版本的人工核准紀錄，機器人或 agent 的 review 無法代替。證據不足時保留未完成狀態。 |
 | Blocked | 依賴、工具、權限或證據缺漏。記錄阻礙及解除條件，解除後重查認領條件。 |
 | Needs Replan | 規格、契約或設計變更影響工作。待新版核准後，更新引用、依賴與驗收條件，再判斷 Ready。 |
 | Cancelled | 使用者明確取消，保留歷程並重查下游任務。 |
 
-中斷、重送或 PR 合併後狀態未同步時，依[GitHub 操作](references/github.md)核對再補寫。無法讀回時標明「尚未確認」，不可聲稱已更新。
+## 讀回與恢復
+
+- 查詢涵蓋所有分頁，結果不完整時不得推定不存在。更新前比對剛讀取的內容、狀態、負責人與版本。若已變動就重新判斷。每次寫入後讀回。逾時或中斷時先按 ID 或原識別條件查現況，只補確認未生效的差異。結果不明時保留原識別資訊，標明「尚未確認」，停止重送及相依操作。
+- 從實作 repo 核對任務關聯、PR／MR、目標分支與合併紀錄，按[狀態表](#狀態與恢復)逐項查驗證據再補進度。PR／MR 關閉未合併時回報原因，保留交接資訊。
+- 工具或權限不足時，完成其餘可獨立執行的同步。只就缺口交付目標、原值、預期值、操作順序和查核方法。復原前再比對目前值，僅回復本次改動的欄位或關聯。新增資源保留 ID 交使用者決定是否封存。

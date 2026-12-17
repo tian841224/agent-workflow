@@ -4,7 +4,7 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 安裝後，照常用自然語言提出需求，agent 會依情境載入指引並執行工作。
 
-選裝 [AI 驅動的專案生命週期管理系統](docs/flows/project-lifecycle.md) 並連接指定專案後，畫面定案時 AI 會用 Penpot 製作預覽，核准並發布規格後同步 GitHub 任務，開發時用 Playwright 驗收。
+選裝 [AI 驅動的專案生命週期管理系統](docs/flows/project-lifecycle.md) 並連接指定專案後，由各產品的 `project.yaml` 指定 YouTrack、GitHub Projects 或本機任務。AI 可產生概念圖、沿用設計或使用 Penpot，按核准版本實作與驗收。
 
 ## 主要功能
 
@@ -81,8 +81,8 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [project-planning](.agents/skills/project-planning/SKILL.md) | 從討論整理需求、商業規則、驗收例子與 Roadmap。 |
 | [project-bootstrap](.agents/skills/project-bootstrap/SKILL.md) | 建立專案資源入口、開發規範與測試入口。 |
 | [knowledge-management](.agents/skills/knowledge-management/SKILL.md) | 維護共用規格、決策與版本引用，分析變更影響。 |
-| [project-management](.agents/skills/project-management/SKILL.md) | 管理 GitHub Projects、Issues、依賴關係和進度。 |
-| [design-management](.agents/skills/design-management/SKILL.md) | 管理 Penpot 原生設計、核准快照與 Playwright 視覺驗收。 |
+| [project-management](.agents/skills/project-management/SKILL.md) | 管理 YouTrack、GitHub Projects 或本機任務、依賴與進度。 |
+| [design-management](.agents/skills/design-management/SKILL.md) | 管理 AI 概念圖、既有設計、Penpot、核准快照與 Playwright 視覺驗收。 |
 | [task-execution](.agents/skills/task-execution/SKILL.md) | 接手指定 Issue 或依序處理 Ready 任務，保留交接與驗收證據。 |
 | [learn](.agents/skills/learn/SKILL.md) | 使用者要求記住、更正做法或做出決定時，專案決策寫進 `docs/`，其餘寫進平台原生記憶。 |
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |
