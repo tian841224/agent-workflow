@@ -84,8 +84,10 @@ test("interactive setup asks once, defaults to no, remembers yes and preserves M
     const result = spawnSync(process.execPath, [
       "--import", "data:text/javascript," + encodeURIComponent(tty), "dist/agent-workflow.mjs", "install",
       "--target-agent", "Codex", "--state-root", state
-    ], { env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: state, AGENT_WORKFLOW_CLI_DIR: join(root, "cli") },
-      encoding: "utf8", input: answer + "\n", timeout: 15000 });
+    ], {
+      env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: state, AGENT_WORKFLOW_CLI_DIR: join(root, "cli") },
+      encoding: "utf8", input: answer + "\n", timeout: 15000
+    });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.split("是否安裝 AI 驅動的專案生命週期管理系統").length, 2, result.stdout);
     assert.equal(JSON.parse(readFileSync(join(state, "managed-runtime.json"), "utf8")).selected_skills.length, expectedCount);
@@ -140,8 +142,12 @@ test("an MCP edit during setup cannot leave unrecorded skill links after a core-
   const failed = spawnSync(process.execPath, [
     "--import", "data:text/javascript," + encodeURIComponent(edit), "dist/agent-workflow.mjs",
     "install", "--skills", "all", "--target-agent", "Codex", "--codex-target", join(root, "codex")
-  ], { encoding: "utf8", env: { ...isolatedHome(root), TEST_CONFIG: config,
-    AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+  ], {
+    encoding: "utf8", env: {
+      ...isolatedHome(root), TEST_CONFIG: config,
+      AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli")
+    }
+  });
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /MCP configuration changed/);
   assert.equal(readFileSync(config, "utf8"), "# edited");
@@ -222,8 +228,12 @@ for (const action of ["intact", "removed", "replaced", "redirected-backup", "mis
   const result = spawnSync(process.execPath, [
     "--import", "data:text/javascript," + encodeURIComponent(fail), "dist/agent-workflow.mjs", "install",
     "--skills", "all", "--target-agent", "Codex", "--codex-target", join(root, "codex")
-  ], { encoding: "utf8", env: { ...isolatedHome(root), LINK: custom, ACTION: action,
-    AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+  ], {
+    encoding: "utf8", env: {
+      ...isolatedHome(root), LINK: custom, ACTION: action,
+      AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli")
+    }
+  });
   assert.match(result.stderr, /state write interrupted/);
   if (action === "redirected-backup") {
     assert.ok(result.stderr.includes(custom), result.stderr);
@@ -266,8 +276,12 @@ for (const blocked of [false, true]) {
     const failed = spawnSync(process.execPath, [
       "--import", "data:text/javascript," + encodeURIComponent(fail), "dist/agent-workflow.mjs", "install",
       "--skills", "all", "--target-agent", "Claude", "--claude-target", target
-    ], { encoding: "utf8", env: { ...isolatedHome(root), BLOCKED_LINK: blocked ? retained : "",
-      AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+    ], {
+      encoding: "utf8", env: {
+        ...isolatedHome(root), BLOCKED_LINK: blocked ? retained : "",
+        AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli")
+      }
+    });
     assert.match(failed.stderr, /link interrupted/);
     if (blocked) {
       assert.ok(failed.stderr.includes(retained), failed.stderr);
@@ -1406,12 +1420,14 @@ test("v8 hooks install once per platform across repairs, an upgrade removes the 
   const v7 = (platform) => ({
     SessionStart: [{ hooks: [{ type: "command", command: `node "${hookBundle}" session-start --platform ${platform} --state-root "${state}"` }] }],
     SessionEnd: [{ hooks: [{ type: "command", command: `node "${hookBundle}" session-cleanup --platform ${platform} --state-root "${state}"` }] }],
-    UserPromptSubmit: [{ hooks: [
-      { type: "command", command: `node "${hookBundle}" locale-context --platform ${platform} --state-root "${state}"` },
-      { type: "command", command: `node "${hookBundle}" task-reminder --platform ${platform} --state-root "${state}"` },
-      { type: "command", command: `node "${cliBundle}" memory-context --platform ${platform} --state-root "${state}" --auto --event UserPromptSubmit` },
-      { type: "command", command: "user-prompt-hook" }
-    ] }],
+    UserPromptSubmit: [{
+      hooks: [
+        { type: "command", command: `node "${hookBundle}" locale-context --platform ${platform} --state-root "${state}"` },
+        { type: "command", command: `node "${hookBundle}" task-reminder --platform ${platform} --state-root "${state}"` },
+        { type: "command", command: `node "${cliBundle}" memory-context --platform ${platform} --state-root "${state}" --auto --event UserPromptSubmit` },
+        { type: "command", command: "user-prompt-hook" }
+      ]
+    }],
     PostToolUse: [{ matcher: "Edit|Write", hooks: [{ type: "command", command: `node "${hookBundle}" edit-reminder --platform ${platform} --state-root "${state}"` }] }]
   });
   mkdirSync(claudeTarget, { recursive: true }); mkdirSync(codexTarget, { recursive: true }); mkdirSync(join(geminiTarget, "config"), { recursive: true });
@@ -1458,12 +1474,14 @@ test("repair removes the review-capture registration of the coverage era and reg
   const hookBundle = join(state, "runtime", "agent-workflow-hook.mjs");
   // What the version before this one left in Claude's settings: review-capture on Agent|Task next to a user's own hook, and no edit hook.
   mkdirSync(claudeTarget, { recursive: true });
-  writeFileSync(join(claudeTarget, "settings.json"), JSON.stringify({ hooks: {
-    PostToolUse: [
-      { matcher: "Agent|Task", hooks: [{ type: "command", command: `node "${hookBundle}" review-capture --platform Claude --state-root "${state}"`, timeout: 15 }] },
-      { matcher: "Bash", hooks: [{ type: "command", command: "user-post-hook" }] }
-    ]
-  } }));
+  writeFileSync(join(claudeTarget, "settings.json"), JSON.stringify({
+    hooks: {
+      PostToolUse: [
+        { matcher: "Agent|Task", hooks: [{ type: "command", command: `node "${hookBundle}" review-capture --platform Claude --state-root "${state}"`, timeout: 15 }] },
+        { matcher: "Bash", hooks: [{ type: "command", command: "user-post-hook" }] }
+      ]
+    }
+  }));
   const installed = run("repair");
   assert.equal(installed.status, 0, installed.stderr);
   const settings = readFileSync(join(claudeTarget, "settings.json"), "utf8");
@@ -1513,12 +1531,14 @@ test("repair removes retired Git guards on all platforms while preserving mixed 
   const user = { type: "command", command: "echo user-git-policy" };
   for (const [platform, path] of [["Claude", join(claudeTarget, "settings.json")], ["Codex", join(codexTarget, "hooks.json")]]) {
     const current = JSON.parse(readFileSync(path, "utf8"));
-    current.hooks.PreToolUse = [{ matcher: "*", hooks: [
-      { type: "command", command: `node "${join(state, "runtime", "agent-workflow-hook.mjs")}" git-guard --platform ${platform}` },
-      { type: "command", command: `"python.exe" -X utf8 -u "${join(state, "runtime", "agent_workflow.py")}" role-guard --platform ${platform}` },
-      { type: "command", command: `node "${join(state, "runtime", "agent-workflow-hook.mjs")}" locale-reminder --platform ${platform}` },
-      user
-    ] }];
+    current.hooks.PreToolUse = [{
+      matcher: "*", hooks: [
+        { type: "command", command: `node "${join(state, "runtime", "agent-workflow-hook.mjs")}" git-guard --platform ${platform}` },
+        { type: "command", command: `"python.exe" -X utf8 -u "${join(state, "runtime", "agent_workflow.py")}" role-guard --platform ${platform}` },
+        { type: "command", command: `node "${join(state, "runtime", "agent-workflow-hook.mjs")}" locale-reminder --platform ${platform}` },
+        user
+      ]
+    }];
     writeFileSync(path, JSON.stringify(current));
   }
   const antigravityPath = join(geminiTarget, "config", "hooks.json");
