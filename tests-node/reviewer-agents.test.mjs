@@ -19,12 +19,13 @@ function fixture(label, homeState = false) {
   return { ...paths, run, ok, claudeAgent, codexAgent };
 }
 
-test("install writes the Claude reviewer definitions with read-only tools", () => {
+test("install writes the Claude reviewer definitions with read-only tools on the main conversation's model", () => {
   const target = fixture("claude");
   target.ok("install");
   for (const role of ROLES) {
     const body = readFileSync(target.claudeAgent(role), "utf8");
-    assert.match(body, new RegExp(`^---\\nname: ${role}\\ndescription: .+\\ntools: Read, Grep, Glob\\n---\\n`));
+    // From Claude Code v2.1.251 `model: inherit` outranks CLAUDE_CODE_SUBAGENT_MODEL, so a lower default subagent model never downgrades review.
+    assert.match(body, new RegExp(`^---\\nname: ${role}\\ndescription: .+\\ntools: Read, Grep, Glob\\nmodel: inherit\\n---\\n`));
     assert.match(body, /review-mark --prepare 產生的 brief/);
     assert.match(body, /依 brief 的「回報格式」逐字回報/);
     assert.equal(body, readFileSync(join("adapters", "claude", "agents", `${role}.md`), "utf8"));
