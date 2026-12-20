@@ -55,7 +55,11 @@ function merge(platform: Platform, source: string | undefined) {
   const key = toml ? "mcp_servers" : "mcpServers";
   const servers = Object.hasOwn(config, key) ? table(config[key]) : {};
   for (const server of Object.values(servers)) table(server);
-  const additions = Object.fromEntries(Object.entries(defaults(platform)).filter(([name]) => !Object.hasOwn(servers, name)));
+  // A user's own variant such as `penpot-cloud` already serves the default; adding the default beside it would
+  // register a second, unwanted connection.
+  const existing = Object.keys(servers).map((name) => name.toLowerCase());
+  const covered = (name: string) => existing.some((own) => own === name || own.startsWith(`${name}-`));
+  const additions = Object.fromEntries(Object.entries(defaults(platform)).filter(([name]) => !covered(name)));
   const added = Object.keys(additions);
   if (!added.length) return { added, content: source ?? "" };
   if (!toml) {

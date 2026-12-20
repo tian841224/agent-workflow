@@ -48,6 +48,31 @@ test("opting in registers native MCP servers once and uninstall leaves their con
   assert.deepEqual([claude, codex, gemini].map(path => readFileSync(path, "utf8")), raw);
 });
 
+test("a server named after a default with a hyphen suffix, in any case, counts as that default", () => {
+  const { run, codex } = fixture();
+  // The first install also reports the Codex hook approval; only the MCP notice is under test.
+  const mcpNotices = (result) => JSON.parse(result.stdout).notices.filter((text) => text.startsWith("Codex MCP"));
+  mkdirSync(dirname(codex), { recursive: true });
+  const own = '[mcp_servers.penpot-cloud]\nurl = "https://example.invalid/mcp"\n';
+  writeFileSync(codex, own);
+  const partial = run("Codex");
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.deepEqual(mcpNotices(partial), ["Codex MCP：已新增 github、playwright"]);
+  assert.deepEqual(Object.keys(parse(readFileSync(codex, "utf8")).mcp_servers).sort(), ["github", "penpot-cloud", "playwright"]);
+
+  writeFileSync(codex, own + '\n[mcp_servers.GitHub-Enterprise]\nurl = "https://example.invalid/gh"\n\n[mcp_servers.playwright-custom]\ncommand = "custom"\n');
+  const before = readFileSync(codex, "utf8");
+  const covered = run("Codex");
+  assert.equal(covered.status, 0, covered.stderr);
+  assert.deepEqual(mcpNotices(covered), ["Codex MCP：沿用既有設定"]);
+  assert.equal(readFileSync(codex, "utf8"), before);
+
+  writeFileSync(codex, '[mcp_servers.penpotx]\nurl = "https://example.invalid/mcp"\n');
+  const unrelated = run("Codex");
+  assert.equal(unrelated.status, 0, unrelated.stderr);
+  assert.deepEqual(mcpNotices(unrelated), ["Codex MCP：已新增 github、penpot、playwright"]);
+});
+
 test("MCP notices list only missing names and JSON merges preserve existing numeric literals", () => {
   const { run, claude } = fixture();
   const original = '{"id":9007199254740993,"mcpServers":{"github":{"command":"custom","limits":[9007199254740995,1e400,0.0000123400]}}}';
