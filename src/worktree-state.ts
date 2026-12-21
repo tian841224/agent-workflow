@@ -55,6 +55,8 @@ export type WorktreeState = {
   notices: string[];
   // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
   stop_blocks: { count: number; signature: string } | null;
+  // Only needed while a completed state read could not remove the interrupted busy streak.
+  busy_seen_at?: string;
   // An exact path can match a card that its directory or a sibling did not. Only shown documents are shared across paths.
   lookups?: Record<string, { files: string[]; docs: string[] }>;
   updated_at: string;

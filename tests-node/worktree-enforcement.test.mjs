@@ -152,9 +152,15 @@ test("missing SessionStart allows docs alone and respects the consecutive block 
   assert.equal(blocked(box.stop()), false);
   const dirty = sandbox(t);
   dirty.write("src/app.js", "new\n");
-  for (let index = 0; index < 8; index++) assert.equal(blocked(dirty.stop()), true);
-  assert.match(dirty.stop().systemMessage, /基準遺失/);
-  assert.equal(blocked(dirty.stop()), true);
+  for (let index = 1; index <= 5; index++) {
+    const held = dirty.stop();
+    assert.equal(held.decision, "block");
+    if (index === 5) assert.match(held.reason, /轉人工處理/);
+  }
+  const report = dirty.stop();
+  assert.equal(blocked(report), false);
+  assert.match(report.systemMessage, /基準遺失/);
+  assert.match(dirty.stop().reason, /連續第 1 次擋下/);
 });
 
 // A session that never edited code is let through while another session's unfinished changes stay in the worktree.
@@ -1109,12 +1115,160 @@ test("stop-check blocks with an explanation when the state stays locked, and cou
   assert.ok(Date.now() - started < 12000, "the hook gives up on the lock well before the platform timeout");
   assert.equal(first.decision, "block");
   assert.match(first.reason, /占用/);
-  assert.match(first.reason, /同一輪第 1 次擋下/);
-  assert.match(box.stop({ stop_hook_active: true }).reason, /同一輪第 2 次擋下/);
+  assert.match(first.reason, /連續第 1 次擋下/);
+  for (let n = 2; n <= 5; n++) {
+    const held = box.stop({ turn_id: "turn-" + n, stop_hook_active: false });
+    assert.equal(held.decision, "block");
+    assert.match(held.reason, new RegExp(`連續第 ${n} 次擋下`));
+    if (n === 5) {
+      assert.match(held.reason, /轉人工處理/);
+      assert.match(held.reason, /占用/);
+      assert.doesNotMatch(held.reason, /刪除/);
+    }
+  }
+  const report = box.stop({ turn_id: "turn-5", stop_hook_active: true });
+  assert.equal(blocked(report), false);
+  assert.match(report.systemMessage, /轉人工處理/);
+  assert.match(report.systemMessage, /占用/);
+  assert.ok(existsSync(lock));
   rmSync(lock, { recursive: true });
   const free = box.stop({ stop_hook_active: true });
   assert.equal(free.decision, "block");
   assert.doesNotMatch(free.reason, /占用/);
+});
+
+test("a busy state interrupts the streak, including when canceled with the lock still held", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  const stop = () => box.stop({ terminationReason: "NO_TOOL_CALL" }, "Antigravity");
+  const lock = lockPath(box);
+  for (const canceled of [false, true]) {
+    assert.match(stop().reason, /連續第 1 次擋下/);
+    mkdirSync(lock);
+    writeFileSync(join(lock, "owner"), JSON.stringify({ token: "live", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+    assert.match(stop().reason, /占用.*\n.*連續第 1 次擋下/);
+    if (canceled) {
+      assert.deepEqual(box.stop({ terminationReason: "USER_CANCELED" }, "Antigravity"), { decision: "stop" });
+      assert.match(stop().reason, /占用.*\n.*連續第 1 次擋下/);
+    }
+    rmSync(lock, { recursive: true });
+  }
+  assert.match(stop().reason, /連續第 1 次擋下/);
+});
+
+test("without a session id the turn bounds both ordinary and concurrent busy blocks", async (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  const payload = { hook_event_name: "Stop", cwd: box.repo, session_id: undefined, turn_id: "one" };
+  assert.match(box.stop(payload).reason, /連續第 1 次擋下/);
+  assert.match(box.stop(payload).reason, /連續第 2 次擋下/);
+  assert.match(box.stop({ ...payload, stop_hook_active: false }).reason, /連續第 1 次擋下/);
+  assert.match(box.stop({ ...payload, turn_id: "two" }).reason, /連續第 1 次擋下/);
+  const lock = lockPath(box);
+  mkdirSync(lock);
+  writeFileSync(join(lock, "owner"), JSON.stringify({ token: "live", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  const counts = await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hookBundle, "stop-check", "--platform", "Codex", "--state-root", box.state], { env: box.env, cwd: box.repo });
+    let out = "", err = "";
+    child.stdout.on("data", chunk => { out += chunk; });
+    child.stderr.on("data", chunk => { err += chunk; });
+    child.on("error", reject);
+    child.on("close", code => code === 0 ? resolve(out) : reject(new Error(err)));
+    child.stdin.end(JSON.stringify(payload));
+  })));
+  assert.deepEqual(counts.map(out => JSON.parse(out).reason.match(/連續第 (\d+) 次擋下/)?.[1]).sort(), ["1", "2", "3", "4"]);
+  assert.match(box.stop({ ...payload, turn_id: "two" }).reason, /占用.*\n.*連續第 1 次擋下/);
+});
+
+test("a locked busy counter cannot override a pause, a failed check or a pass", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  assert.equal(box.review().status, 0);
+  assert.equal(box.fail().status, 3);
+  assert.equal(box.cli(["pause", "--reason", "waiting for details"]).status, 0);
+  const file = box.stateFile() + ".busy";
+  writeFileSync(file, JSON.stringify({ count: 1 }));
+  mkdirSync(file + ".lock");
+  writeFileSync(join(file + ".lock", "owner"), JSON.stringify({ token: "active", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  assert.match(box.stop().systemMessage, /waiting for details/);
+  assert.match(box.stop().reason, /exit 3.*node check\.js/);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+  assert.ok(existsSync(file + ".lock"));
+});
+
+test("a delayed busy counter cleanup interrupts ordinary blocks exactly once", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  for (let n = 1; n <= 4; n++) assert.equal(box.stop().decision, "block");
+  const file = box.stateFile() + ".busy";
+  writeFileSync(file, JSON.stringify({ count: 1, at: new Date().toISOString() }));
+  mkdirSync(file + ".lock");
+  writeFileSync(join(file + ".lock", "owner"), JSON.stringify({ token: "active", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  assert.match(box.stop().reason, /連續第 1 次擋下/);
+  assert.match(box.stop().reason, /連續第 2 次擋下/);
+  rmSync(file + ".lock", { recursive: true });
+  assert.match(box.stop().reason, /連續第 3 次擋下/);
+  assert.equal(existsSync(file), false);
+  assert.match(box.stop().reason, /連續第 4 次擋下/);
+  assert.match(box.stop().reason, /停止自動重試/);
+  assert.match(box.stop().systemMessage, /未完成/);
+});
+
+test("a new lock timeout starts over even if a previous busy counter could not be removed", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  const file = box.stateFile() + ".busy";
+  const lock = lockPath(box);
+  const hold = (dir) => {
+    mkdirSync(dir);
+    writeFileSync(join(dir, "owner"), JSON.stringify({ token: "active", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  };
+  hold(lock);
+  assert.match(box.stop().reason, /占用.*\n.*連續第 1 次擋下/);
+  rmSync(lock, { recursive: true });
+  const busy = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...busy, count: 5 }));
+  hold(file + ".lock");
+  assert.match(box.stop().reason, /沒有 review 紀錄/);
+  rmSync(file + ".lock", { recursive: true });
+  hold(lock);
+  assert.match(box.stop().reason, /占用.*\n.*連續第 1 次擋下/);
+  assert.match(box.stop().reason, /占用.*\n.*連續第 2 次擋下/);
+});
+
+test("a corrupt state under a persistent lock still reaches the fifth busy block", (t) => {
+  const box = sandbox(t);
+  box.start();
+  const file = box.stateFile();
+  const lock = lockPath(box);
+  mkdirSync(lock);
+  writeFileSync(join(lock, "owner"), JSON.stringify({ token: "live", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  writeFileSync(file, "{");
+  for (let n = 1; n <= 4; n++) assert.match(box.stop().reason, new RegExp(`連續第 ${n} 次擋下`));
+  assert.match(box.stop().reason, /轉人工處理/);
+  assert.match(box.stop().systemMessage, /未完成/);
+  assert.equal(readFileSync(file, "utf8"), "{");
+});
+
+test("a locked busy counter and a busy worktree allow reporting an incomplete check", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "changed\n");
+  const before = readFileSync(box.stateFile(), "utf8");
+  for (const lock of [lockPath(box), box.stateFile() + ".busy.lock"]) {
+    mkdirSync(lock);
+    writeFileSync(join(lock, "owner"), JSON.stringify({ token: "active", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  }
+  const response = box.stop();
+  assert.equal(blocked(response), false);
+  assert.match(response.systemMessage, /占用.*無法記錄.*未完成/);
+  assert.equal(readFileSync(box.stateFile(), "utf8"), before);
 });
 
 test("switching branches does not count the other branch's files, and the agent's unreviewed file carried over stays tracked", (t) => {
@@ -1180,9 +1334,9 @@ test("Antigravity resets the consecutive-block count when a stop is let through 
   box.start({}, "Antigravity");
   box.write("src/app.js", "export const value = 2;\n");
   const stop = (terminationReason) => box.stop({ terminationReason }, "Antigravity");
-  for (let block = 1; block <= 3; block += 1) assert.match(stop("NO_TOOL_CALL").reason, new RegExp(`同一輪第 ${block} 次擋下`));
+  for (let block = 1; block <= 3; block += 1) assert.match(stop("NO_TOOL_CALL").reason, new RegExp(`連續第 ${block} 次擋下`));
   assert.deepEqual(stop("USER_CANCELED"), { decision: "stop" });
-  assert.match(stop("NO_TOOL_CALL").reason, /同一輪第 1 次擋下/);
+  assert.match(stop("NO_TOOL_CALL").reason, /連續第 1 次擋下/);
 });
 
 test("file names in hook output cannot start a new line", { skip: process.platform === "win32" && "Windows file names cannot hold a newline" }, (t) => {
@@ -1706,7 +1860,7 @@ test("a review prepared at the current change and not yet recorded lets the stop
   assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"]).status, 0);
   const held = box.stop();
   assert.equal(held.decision, "block", "with the review recorded, only the final check is missing, which is not in progress");
-  assert.match(held.reason, /同一輪第 1 次擋下/);
+  assert.match(held.reason, /連續第 1 次擋下/);
 });
 
 test("a prepared review no longer counts as in progress once the code or a document changed, or a result was recorded", (t) => {
@@ -2018,35 +2172,68 @@ test("an unreadable state file is replaced by a fresh baseline instead of disabl
   assert.match(foreign.reason, /基準遺失/);
 });
 
-test("stop-check lets the agent go after 8 consecutive blocks over the same missing items, and every stop is checked", (t) => {
+test("a fifth block across turns asks for a human report and never clears a failed check", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
-  for (let block = 1; block <= 8; block += 1) {
-    const result = box.stop({ stop_hook_active: block > 1 });
-    assert.equal(result.decision, "block", `block ${block}`);
-    assert.match(result.reason, new RegExp(`同一輪第 ${block} 次擋下`));
+  assert.equal(box.review().status, 0);
+  assert.equal(box.fail().status, 3);
+  const before = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+  for (let n = 1; n <= 5; n++) {
+    const held = box.stop({ turn_id: "t" + n, stop_hook_active: false }, "Codex");
+    assert.equal(held.decision, "block");
+    assert.match(held.reason, new RegExp(`連續第 ${n} 次擋下`));
+    if (n < 5) {
+      assert.match(held.reason, /直接重跑/);
+    } else {
+      assert.match(held.reason, /轉人工處理/);
+      assert.match(held.reason, /停止自動重試/);
+      assert.match(held.reason, /回報/);
+      assert.match(held.reason, /exit 3.*node check\.js/);
+      assert.doesNotMatch(held.reason, /直接重跑|補救：/);
+    }
   }
-  const released = box.stop({ stop_hook_active: true });
-  assert.equal(blocked(released), false, "the ninth stop is let through");
-  assert.match(released.systemMessage, /連續擋下 8 次/);
-  assert.match(released.systemMessage, /- 檢查：/, "the release names what is still missing");
-  const next = box.stop({ stop_hook_active: false });
-  assert.equal(next.decision, "block", "the release does not pass the change: the next stop is checked again");
-  assert.match(next.reason, /同一輪第 1 次擋下/);
+  const report = box.stop({ turn_id: "t5", stop_hook_active: true }, "Codex");
+  assert.equal(blocked(report), false);
+  assert.match(report.systemMessage, /轉人工處理/);
+  assert.match(report.systemMessage, /未完成/);
+  assert.match(report.systemMessage, /exit 3.*node check\.js/);
+  const after = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+  assert.deepEqual(after.baseline, before.baseline);
+  assert.deepEqual(after.final_check, before.final_check);
+  assert.deepEqual(after.reviews, before.reviews);
+  assert.match(box.stop({ turn_id: "t6" }, "Codex").reason, /連續第 1 次擋下/);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
 });
 
-test("the consecutive-block count restarts when the missing items change or a new turn starts", (t) => {
+test("the consecutive-block count follows the session across turns and resets on progress or pause", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
-  for (let block = 1; block <= 5; block += 1) box.stop({ stop_hook_active: true, turn_id: "t1" });
-  assert.match(box.stop({ stop_hook_active: true, turn_id: "t1" }).reason, /同一輪第 6 次擋下/);
+  assert.match(box.stop({ turn_id: "t1" }).reason, /連續第 1 次擋下/);
+  assert.match(box.stop({ turn_id: "t2", stop_hook_active: false }).reason, /連續第 2 次擋下/);
+  assert.match(box.stop({ session_id: "other", turn_id: "t2" }).reason, /連續第 1 次擋下/);
+  assert.match(box.stop({ session_id: "other", turn_id: "t2" }).reason, /連續第 2 次擋下/);
   assert.equal(box.review().status, 0);
-  assert.match(box.stop({ stop_hook_active: true, turn_id: "t1" }).reason, /同一輪第 1 次擋下/, "a review that now passes changes what is missing");
-  assert.match(box.stop({ stop_hook_active: true, turn_id: "t1" }).reason, /同一輪第 2 次擋下/);
-  assert.match(box.stop({ stop_hook_active: true, turn_id: "t2" }).reason, /同一輪第 1 次擋下/, "Codex's turn_id marks a new turn");
-  assert.match(box.stop({ stop_hook_active: false, turn_id: "t2" }).reason, /同一輪第 1 次擋下/, "a first stop of a turn starts over");
+  assert.match(box.stop({ session_id: "other", turn_id: "t2" }).reason, /連續第 1 次擋下/);
+  assert.equal(box.cli(["pause", "--reason", "manual question"]).status, 0);
+  assert.equal(blocked(box.stop({ session_id: "other" })), false);
+  assert.match(box.stop({ session_id: "other", turn_id: "t3" }).reason, /連續第 1 次擋下/);
+});
+
+test("a fifth block on Antigravity delivers the handoff before the message-less stop", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const stop = () => box.stop({ terminationReason: "NO_TOOL_CALL" }, "Antigravity");
+  for (let n = 1; n < 5; n++) assert.equal(stop().decision, "continue");
+  const last = stop();
+  assert.equal(last.decision, "continue");
+  assert.match(last.reason, /轉人工處理/);
+  assert.match(last.reason, /沒有 review 紀錄/);
+  assert.deepEqual(stop(), { decision: "stop" });
+  assert.match(stop().reason, /轉人工處理/);
 });
 
 test("review-mark computes fingerprints itself and refuses an externally supplied one", (t) => {

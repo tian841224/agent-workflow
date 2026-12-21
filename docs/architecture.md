@@ -77,7 +77,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 `final-check` 執行 agent 以 `--command` 給的指令，以使用者的權限執行；要跑哪些指令需要讀懂專案（CI 設定、README、`Makefile`），所以交給 agent 判斷，不由 runtime 依建置工具偵測，也不讀框架專屬的設定檔。runtime 負責實際執行、判定結果並綁定程式碼指紋；犧牲的是指令由 agent 決定，系統不檢查它是否涵蓋全部的整合測試，漏掉時要靠結束回報列出的指令與 PR 的 CI 發現。執行前先印出完整計畫，這讓計畫看得見，不是沙箱。
 
-`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊：相對基準改過程式時，要符合「開發完畢」或「暫停」才放行，擋下時列出缺少的項目與補救指令；為了避免 agent 卡死，同一組缺少項目連續擋下數次後放行，hook 自身出錯時也放行。放行條件與各平台差異見 [workflow runtime](modules/workflow-runtime.md)。
+`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊：相對基準改過程式時，檢查是否已完成審查與驗證、已暫停或正在等待審查。缺項時列出補救指令。同一對話在同一工作樹因同一問題連續被擋 5 次，改請 agent 回報問題並轉人工處理。允許結束回合交接，工作仍未完成。hook 自身出錯時放行，Claude Code 與 Codex 顯示原因，Antigravity 的放行回覆無法附帶訊息。放行條件與各平台差異見 [workflow runtime](modules/workflow-runtime.md)。
 
 `review-guard` 在 Claude 與 Codex 擋下 reviewer subagent 的非唯讀工具呼叫，讓 reviewer 唯讀，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief；`security-boundary` 讀回 code reviewer 的資安邊界判斷；`lookup-context`（Codex 由 `review-guard` 兼任）依實際編輯的程式路徑提示同一對話尚未顯示的相關文件，不擋編輯。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另併入其他平台的原生記憶）；`prompt-context`（Claude 與 Codex 的 `UserPromptSubmit`）在單一行程中依訊息注入相關原生記憶，區分 Git 提及與操作需求。用詞清單與記憶均於壓縮後重新注入，不重複帶出已注入的項目；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
 

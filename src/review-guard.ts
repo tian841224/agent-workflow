@@ -2,9 +2,8 @@
 // probe, substitute the prepared brief on Claude, and attach document hints to edits by exact file path.
 //
 // Not a security boundary: Codex commands are judged by their text, and a reviewer that the main
-// agent did not start as one of these two agent types is never matched. The text is never parsed as
-// shell: a command may contain only characters that the shell treats literally, so quoting, expansion,
-// redirection and chaining cannot occur, and what is left is split on spaces and checked word by word.
+// agent did not start as one of these two agent types is never matched. Commands are split on spaces
+// without parsing shell syntax. Only a single rg search pattern may be quoted.
 import { existsSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
@@ -26,6 +25,10 @@ const PLAIN_COMMANDS = new Set(["cat", "ls", "grep", "head", "tail", "wc"]);
 // too: a repository file named like an option (`--output=x`, `-delete`) would be expanded into the arguments.
 // `^` is out because cmd.exe drops it, so `--ou^tput` would reach git as `--output`.
 const LITERAL_COMMAND = /^[\p{L}\p{N} _./:=,+\-~#]+$/u;
+// Only flags that take no value belong here. The optional -e/--regexp must come last.
+const RG_SEARCH_FLAG = /^(?:-[nisSwx]+|--(?:line-number|ignore-case|case-sensitive|smart-case|word-regexp|line-regexp))$/;
+// cmd.exe treats single quotes literally. Even without them, this must stay one non-option word.
+const RG_QUOTED_PATTERN = /^(["'])[\p{L}\p{N}_.][\p{L}\p{N}_.*+-]*\1$/u;
 const FIND_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
 // sed -n with one print command over line numbers.
 const SED_PRINT = /^\d+(?:,\d+)?p$/;
@@ -49,9 +52,16 @@ function writesOrRuns(option: string): boolean {
   return name.length >= 4 && "--output".startsWith(name) || name.length >= 5 && "--ext-diff".startsWith(name);
 }
 
+function quotedRgSearch(args: string[]): boolean {
+  let index = 0;
+  while (index < args.length && RG_SEARCH_FLAG.test(args[index])) index++;
+  if (args[index] === "-e" || args[index] === "--regexp") index++;
+  return RG_QUOTED_PATTERN.test(args[index] ?? "") && args.slice(index + 1).every(path => !path.startsWith("-") && LITERAL_COMMAND.test(path));
+}
+
 function readOnlyCommand(command: string): boolean {
-  if (!LITERAL_COMMAND.test(command)) return false;
-  const [name, ...args] = command.trim().split(/ +/);
+  const [name, ...args] = command.split(/ +/).filter(Boolean);
+  if (!LITERAL_COMMAND.test(command)) return name === "rg" && quotedRgSearch(args);
   if (name === "git") return args[0] === "--no-pager" && GIT_SUBCOMMANDS.has(args[1]) && !args.slice(2).some(writesOrRuns);
   if (name === "sed") return args[0] === "-n" && SED_PRINT.test(args[1] ?? "") && args.slice(2).every((arg) => !arg.startsWith("-"));
   if (name === "find") return !args.some((arg) => FIND_ACTIONS.has(option(arg)));

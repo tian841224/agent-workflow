@@ -58,6 +58,28 @@ test("Codex reviewers may run read-only commands", () => {
   assert.equal(codexBash("cat a", "security-reviewer"), undefined);
 });
 
+test("Codex reviewers may use a quoted rg pattern with literal paths", () => {
+  assert.equal(codexBash('rg -n "func.*CreateTicket" src'), undefined);
+  assert.equal(codexBash("rg 'func.*CreateTicket' src", "security-reviewer"), undefined);
+  assert.equal(codexBash('rg -ni --word-regexp "建立.*票券" src tests/a.ts'), undefined);
+  assert.equal(codexBash("rg --line-number -i 'foo.*bar'"), undefined);
+  assert.equal(codexBash('rg -n -e "foo.*bar" src'), undefined);
+  assert.equal(codexBash("rg --regexp 'foo.*bar' src"), undefined);
+});
+
+test("Codex reviewers cannot use a quoted rg pattern to quote options, glob paths or run shell syntax", () => {
+  assert.equal(codexBash('rg -n "func.*CreateTicket" src'), undefined);
+  for (const command of [
+    'rg -n func.*CreateTicket src', 'rg -n "func.*CreateTicket" src/*.ts', 'rg foo "src/*.ts"', 'rg foo "bar.*"',
+    'rg --files "foo.*"', 'rg -g "foo.*" src', 'rg -e foo "bar.*"', 'rg -e -i "foo.*" src',
+    'rg --pre sh "foo.*"', 'rg "foo.*" --hostname-bin=sh',
+    'rg "--pre" sh foo', 'rg --p"re" sh foo', 'rg "foo.*" --host"name-bin" sh', "rg 'foo.* --pre sh' src",
+    'rg "foo.*$(id)" src', 'rg "foo.*`id`" src', 'rg "foo.*%NAME%" src', 'rg "foo.*" src | sh',
+    'rg "foo.*" src; ls', 'rg "foo.*" src > out', 'rg "foo.*" src\nls', '\trg "foo.*" src',
+    'rg "foo.*"bar src', 'rg "foo.*\' src', 'grep -n "foo.*" src', 'git --no-pager diff "foo.*"'
+  ]) assertDenied(codexBash(command), /白名單/);
+});
+
 test("Codex reviewers are denied commands that write, execute or leave the allow list", () => {
   for (const command of [
     "cat src/*.ts", "find src -name *.ts -type f", "find . -maxdepth 0 -fprint./src/a.ts", "find . -delete.x", "find . -fls./x.y", "cat nosuch -ErrorAction Inquire", "cat nosuch -ea 3", "ls nosuch -ea:Inquire", "cat nosuch -WarningAction Inquire", "git --no-pager diff --ou^tput=x", "rg foo --p^re=sh", "find . -de^lete", "git --no-pager diff *", "rg foo ?", "git status --short", "git ls-files src", "git status", "git --no-pager diff -S\"'\" --out${x}put=$PWD/pwn -S\"'\"", "find d -name \"'\" -o -del${x}ete -o -name \"'\"", "cat \"'\" (Remove-Item y) \"'\"", "cat \u2018x' (Remove-Item y) \u2018z'", "cat \"it's\"", "cat 'a'", "cat\ta", "sed -n '$p' f", "sed -n '1,$p' f", "rg 'foo$' src", "sed -n 1,$p f", "git --no-pager diff --output pwn", "git --no-pager diff --ext a",

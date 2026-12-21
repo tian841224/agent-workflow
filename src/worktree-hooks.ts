@@ -3,25 +3,24 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { collectCommitContext } from "./commit-context.js";
-import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, stableId, writeJson } from "./core.js";
+import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, stableId, withFileLock, writeJson } from "./core.js";
 import { collectLocaleContext } from "./locale-hooks.js";
 import { collectMemoryContext } from "./memory.js";
-import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, evaluate, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, evaluate, peekWorktreeState, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
-// Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
-// limit and keeps stop_hook_active true for the rest of the turn once a stop was blocked, so the cap
-// is counted here and applied the same way on every platform.
-export const MAX_CONSECUTIVE_BLOCKS = 8;
+export const MAX_CONSECUTIVE_BLOCKS = 5;
+const HANDOFF = `連續第 ${MAX_CONSECUTIVE_BLOCKS} 次擋下，轉人工處理。停止自動重試，向使用者回報上述問題、已嘗試的處理、未完成事項及需要的協助，等待使用者決定。不得宣告完成。`;
+const REPORTED = `已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次，轉人工處理。工作未完成，基準未推進。`;
 // How long a hook waits for another process holding the worktree state. Well inside the shortest
 // platform timeout (Codex Stop, 15 s), so the hook answers itself instead of the timeout deciding.
 const HOOK_LOCK_WAIT_MS = 5000;
 const listed = (paths: string[], limit = LIST_LIMIT): string => `${paths.slice(0, limit).map(displayText).join("、")}${paths.length > limit ? ` 等 ${paths.length} 個` : ""}`;
 const baselineWarning = (paths: string[]): string => `基準遺失，無法判斷下列程式變更是否屬於本次工作，請核對修改範圍：${listed(paths)}`;
 
-function missingLines(evaluation: Evaluation): string[] {
+function missingLines(evaluation: Evaluation, includeRemedy = true): string[] {
   const label = { check: "檢查", review: "review", baseline: "基準" } as const;
-  return evaluation.missing.flatMap((item) => [`- ${label[item.item]}：${item.detail}`, `  補救：${item.remedy}`]);
+  return evaluation.missing.map((item) => `- ${label[item.item]}：${item.detail}${includeRemedy ? `\n  補救：${item.remedy}` : ""}`);
 }
 
 // Names only the kinds of item actually missing, e.g. a passed review is not reported as unfinished.
@@ -114,13 +113,15 @@ export function runPromptContext(payload: JsonObject, platformName: string): voi
 
 type Verdict = { allow: true; notices: string[] } | { allow: false; notices: string[]; evaluation: Evaluation; count: number };
 
-// Consecutive blocks are counted only while the same items stay missing in the same turn: progress
-// (a different missing set), a new turn (Codex turn_id) or a first stop of a turn (stop_hook_active
-// false) starts the count again. Fingerprints are left out on purpose, so editing code without ever
-// completing it does not keep the agent held forever.
-function blockSignature(payload: JsonObject, evaluation: Evaluation): string {
-  const turn = typeof payload.turn_id === "string" ? payload.turn_id : "";
-  return sha256(JSON.stringify([turn, evaluation.missing.map((item) => [item.item, item.detail])]));
+// A new turn or edit alone is not progress. Count the same unresolved items across turns of one
+// session. The separate busy counter has no evaluation while the state lock is held.
+function nextBlock(payload: JsonObject, previous: WorktreeState["stop_blocks"] | JsonObject | undefined, evaluation?: Evaluation) {
+  const session = hookSessionId(payload);
+  const scope = session ? ["session", session] : ["turn", payload.turn_id];
+  const signature = sha256(JSON.stringify([scope, evaluation?.missing.map((item) => [item.item, item.detail])]));
+  const continuing = session || payload.stop_hook_active !== false;
+  const count = continuing && previous?.signature === signature && typeof previous.count === "number" ? previous.count + 1 : 1;
+  return { count, signature };
 }
 
 // Output per platform. Claude Code and Codex hold the agent on {"decision":"block","reason"}; Codex
@@ -137,13 +138,12 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
     else if (messages.length) output({ systemMessage: messages.join("\n") });
   };
   if (antigravity && payload.terminationReason !== "NO_TOOL_CALL") {
-    // A cancelled or failed run ends the agent's streak of blocked stops; an existing state is only
-    // touched, never created, so a cancel cannot turn the agent's changes into a new baseline.
+    // A cancellation must not wait on the very state lock that caused a timeout. Mark the
+    // interrupted streak for the next reader without taking a new baseline.
     try {
       const repo = worktreeRoot(hookCwd(payload));
-      if (repo && existsSync(statePath(root, repo))) {
-        withWorktreeState(root, repo, (state) => { state.stop_blocks = null; }, { waitMs: HOOK_LOCK_WAIT_MS });
-        rmSync(busyCounterPath(root, repo), { force: true });
+      if (repo && (existsSync(statePath(root, repo)) || existsSync(busyCounterPath(root, repo)))) {
+        updateBusyCounter(root, repo, "cancel");
       }
     } catch { /* the release itself must not depend on the state */ }
     allow();
@@ -161,6 +161,23 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         if (message) state.notices.push(`上一次結束時：${message}`);
         return { allow: true, notices: [] };
       };
+      const busy = busyCounterPath(root, worktree);
+      let busyAt: string | undefined;
+      if (existsSync(busy)) {
+        // A delayed cleanup must interrupt the previous streak once, not on every retry.
+        const observe = () => {
+          try { busyAt = String(readJson(busy).at ?? "unknown"); } catch { busyAt = "unknown"; }
+          if (state.busy_seen_at !== busyAt) state.stop_blocks = null;
+        };
+        try {
+          withFileLock(`${busy}.lock`, () => {
+            observe();
+            rmSync(busy, { force: true });
+            busyAt = undefined;
+          }, { waitMs: 500 });
+        } catch { if (busyAt === undefined) observe(); }
+      }
+      state.busy_seen_at = busyAt;
       const evaluation = evaluate(root, worktree, state);
       resolveShellProbe(state, evaluation.checkFingerprint);
       if (state.unconfirmed_paths) {
@@ -187,17 +204,15 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         state.stop_blocks = null;
         return release(`agent-workflow stop-check：${waiting.join("、")} review 進行中（${state.prepared!.at} prepare），結果記錄前任務未完成。reviewer 回報後記錄結果，review 全部通過後執行 final-check 再做結束回報；不要宣告完成。`);
       }
-      const signature = blockSignature(payload, evaluation);
-      const previous = state.stop_blocks;
-      const count = previous && previous.signature === signature && payload.stop_hook_active !== false ? previous.count + 1 : 1;
+      const block = nextBlock(payload, state.stop_blocks, evaluation);
+      const { count } = block;
       if (count > MAX_CONSECUTIVE_BLOCKS) {
         state.stop_blocks = null;
-        return release([`agent-workflow stop-check：同一輪已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次且缺少的項目沒有變化，這次放行以免卡住；變更仍未完成（${missingSummary(evaluation)}），基準不推進，下次結束會再檢查。在結束回報中告知使用者下列未完成的項目：`, ...missingLines(evaluation)].join("\n"));
+        return release([`agent-workflow stop-check：${REPORTED}`, ...missingLines(evaluation, false)].join("\n"));
       }
-      state.stop_blocks = { count, signature };
+      state.stop_blocks = block;
       return { allow: false, notices: state.notices.splice(0), evaluation, count };
     }, { waitMs: HOOK_LOCK_WAIT_MS });
-    rmSync(busyCounterPath(root, worktree), { force: true });
   } catch (error) {
     if (error instanceof LockBusyError && repo) { busyBlock(payload, root, repo, antigravity, error, allow); return; }
     // An unreadable worktree must not trap the agent in a stop loop; the failure is surfaced instead.
@@ -209,27 +224,39 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
   output({ decision: antigravity ? "continue" : "block", reason });
 }
 
-// A state held past the wait is blocked, not let through: the hook cannot tell whether the change
-// passed. The streak is counted beside the state file under the same cap and turn rules.
-function busyBlock(payload: JsonObject, root: string, repo: string, antigravity: boolean, error: LockBusyError, allow: (messages?: string[]) => void): void {
+// A timeout interrupts the normal streak. Keep a zero-count marker after cancellation or
+// handoff until the main state can be locked again. Concurrent timeouts share this short lock.
+function updateBusyCounter(root: string, repo: string, action: JsonObject | "cancel"): number {
   const file = busyCounterPath(root, repo);
-  const turn = typeof payload.turn_id === "string" ? payload.turn_id : "";
-  let previous: JsonObject | undefined;
-  try { previous = readJson(file); } catch { previous = undefined; }
-  const count = previous && previous.turn === turn && payload.stop_hook_active !== false ? Number(previous.count) + 1 : 1;
-  if (count > MAX_CONSECUTIVE_BLOCKS) {
-    rmSync(file, { force: true });
-    allow([`agent-workflow stop-check：${lockBusyMessage(error)}，已連續擋下 ${MAX_CONSECUTIVE_BLOCKS} 次，這次放行以免卡住。無法確認變更是否完成檢查與 review，在結束回報中告知使用者。`]);
+  return withFileLock(`${file}.lock`, () => {
+    let previous: JsonObject | undefined;
+    try { previous = readJson(file); } catch { /* No usable counter. */ }
+    try {
+      // A successful read of the worktree state breaks the busy streak even if cleanup failed.
+      if (previous?.at && peekWorktreeState(root, repo)?.busy_seen_at === previous.at) previous = undefined;
+    } catch { /* An unreadable main state does not invalidate the separate counter. */ }
+    const block = action === "cancel" ? { count: 0 } : nextBlock(action, previous);
+    writeJson(file, { ...(block.count > MAX_CONSECUTIVE_BLOCKS ? { count: 0 } : block), at: now() });
+    return block.count;
+  }, { waitMs: 500 });
+}
+
+function busyBlock(payload: JsonObject, root: string, repo: string, antigravity: boolean, error: LockBusyError, allow: (messages?: string[]) => void): void {
+  let count: number;
+  try { count = updateBusyCounter(root, repo, payload); }
+  catch {
+    allow([`agent-workflow stop-check：${lockBusyMessage(error)}，無法記錄連續次數。工作未完成，請回報問題並轉人工處理。`]);
     return;
   }
-  try { writeJson(file, { count, turn, at: now() }); } catch { /* the block itself does not depend on the count */ }
+  const problem = `agent-workflow stop-check：${lockBusyMessage(error)}，無法確認變更是否完成檢查與 review。`;
+  if (count > MAX_CONSECUTIVE_BLOCKS) {
+    allow([`${problem}${REPORTED}`]);
+    return;
+  }
   output({
     decision: antigravity ? "continue" : "block",
-    reason: [
-      `agent-workflow stop-check：${lockBusyMessage(error)}，無法確認變更是否完成檢查與 review，先擋下。`,
-      "等占用的程序（例如另一個 agent-workflow 指令）結束後再結束；確認沒有其他 agent-workflow 程序在執行時，刪除上述鎖定目錄。",
-      `（同一輪第 ${count} 次擋下；連續 ${MAX_CONSECUTIVE_BLOCKS} 次後會放行並要求在結束回報說明。）`
-    ].join("\n")
+    reason: [problem, count === MAX_CONSECUTIVE_BLOCKS ? HANDOFF :
+      `等占用的程序結束後再試。（連續第 ${count} 次擋下，第 ${MAX_CONSECUTIVE_BLOCKS} 次轉人工處理。）`].join("\n")
   });
 }
 
@@ -242,11 +269,13 @@ function blockReason(root: string, repo: string, evaluation: Evaluation, notices
   } else if (evaluation.code.length) {
     lines.push(evaluation.reviewSkipped ? "已記錄略過審查" : evaluation.securityReviewRequired ? "Code Review、Security Review 已通過" : "Code Review 已通過");
   }
+  // The last block must request the report itself: Antigravity cannot show a message on release.
+  if (count === MAX_CONSECUTIVE_BLOCKS) return [...lines, ...missingLines(evaluation, false), ...notices, HANDOFF].join("\n");
   return [
     ...lines,
     ...missingLines(evaluation),
     `需詢問使用者時先執行 ${remedyCommand(root, "pause", '--reason "<理由>"')} 並說明原因。`,
-    `（同一輪第 ${count} 次擋下，缺項連續 ${MAX_CONSECUTIVE_BLOCKS} 次不變後放行並回報。）`,
+    `（連續第 ${count} 次擋下，問題未變則第 ${MAX_CONSECUTIVE_BLOCKS} 次轉人工處理。）`,
     ...notices
   ].join("\n");
 }
