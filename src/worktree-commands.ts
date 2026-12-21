@@ -9,7 +9,7 @@ import { BriefContext, ScopeFile, buildRoleRun, readChecklist } from "./review-b
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_FAIL, USAGE_FINAL, USAGE_PREPARE, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, workflowDirectory, withWorktreeState, worktreeRoot
+  Change, DELETED, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, captureBlobs, classify, codeReviewPassed, displayText, evaluate, relatedDocs, remedyCommand, workflowDirectory, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -395,7 +395,13 @@ export function reviewMark(values: Options): number {
       if (run) rmSync(briefPath(root, repo, run.text), { force: true });
       state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), check_fingerprint: evaluation.checkFingerprint, at: now() });
     } else state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, check_fingerprint: evaluation.checkFingerprint, at: now() });
-    const next = role === "code" && result === "pass" && (boundary === "yes" || evaluation.securityReviewRequired) ? `code reviewer 判斷這次改動涉及資安邊界：結束前還要一次 security review（${remedyCommand(root, "review-mark", "--prepare --role security")}）` : undefined;
+    let next: string | undefined;
+    if (role === "code" && result === "pass" && (boundary === "yes" || evaluation.securityReviewRequired)) {
+      const message = boundary === "yes"
+        ? "本輪審查判定涉及資安邊界，仍須完成 Security Review。"
+        : PRIOR_SECURITY_REVIEW;
+      next = `${message}請執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`;
+    }
     return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, ...(boundary ? { security_boundary: boundary } : {}), ...(next ? { next } : {}) };
   });
   if ("refused" in recorded) return refuse(recorded.refused);

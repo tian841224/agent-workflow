@@ -1271,6 +1271,246 @@ test("a locked busy counter and a busy worktree allow reporting an incomplete ch
   assert.equal(readFileSync(box.stateFile(), "utf8"), before);
 });
 
+function addLinkedTree(box, initial) {
+  const cwd = join(box.repo, ".worktrees", "feature branch");
+  box.write(".gitignore", "ignored/\n/.worktrees/\n");
+  box.git("worktree", "add", "-q", "-b", "feature", cwd);
+  if (initial) writeFileSync(join(cwd, "src/app.js"), initial);
+  box.start();
+  box.start({ cwd });
+  return cwd;
+}
+
+test("a clean main Stop reports the same session's unfinished linked branch without consuming its pause", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { path: "src/app.js" } }, "Codex");
+  writeFileSync(join(cwd, "src/app.js"), "export const value = 7;\n");
+  assert.equal(box.cli(["pause", "--reason", "feature-only"], { cwd }).status, 0);
+  assert.equal(blocked(box.stop({ session_id: "unrelated" }, "Codex")), false);
+  const wrong = box.stop({}, "Codex");
+  assert.equal(wrong.decision, "block");
+  assert.match(wrong.reason, /main/);
+  assert.match(wrong.reason, /分支 feature\b/);
+  assert.match(wrong.reason, /feature branch/);
+  assert.match(box.stop({ cwd }, "Codex").systemMessage, /feature-only/);
+  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile], { cwd }).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--security-boundary", "no", "--summary", "ok"], { cwd }).status, 0);
+  assert.equal(box.cli(["final-check", "--command", "node check.js"], { cwd }).status, 0);
+  assert.equal(blocked(box.stop({}, "Codex")), false);
+});
+
+test("shell probes on another worktree require a change by this session, never a wildcard editor alone", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  box.hook("review-guard", { cwd, tool_name: "apply_patch", agent_id: "worker", tool_input: { path: "src/app.js" } }, "Codex");
+  writeFileSync(join(cwd, "src/app.js"), "other edit\n");
+  assert.equal(blocked(box.stop()), false);
+  const second = sandbox(t);
+  const workdir = addLinkedTree(second);
+  second.hook("review-guard", { cwd: workdir, tool_name: "Bash", tool_input: { command: "node build.js" } });
+  assert.equal(blocked(second.stop()), false);
+  writeFileSync(join(workdir, "src/app.js"), "changed\n");
+  assert.match(second.stop().reason, /分支 feature\b/);
+});
+
+test("a wildcard editor does not hide a later explicit shell edit by the main session", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  box.hook("review-guard", { cwd, agent_id: "worker", tool_name: "apply_patch", tool_input: { path: "src/app.js" } }, "Codex");
+  writeFileSync(join(cwd, "src/app.js"), "worker\n");
+  box.hook("review-guard", { tool_name: "Bash", tool_input: { workdir: cwd, command: "node build.js" } }, "Codex");
+  assert.equal(blocked(box.stop()), false);
+  writeFileSync(join(cwd, "src/app.js"), "worker and parent\n");
+  assert.match(box.stop().reason, /分支 feature\b/);
+});
+
+test("linked branch commits drop clean edits and preserve pending edits without mutating sibling state", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box, "local baseline\n");
+  box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { path: "src/app.js" } }, "Codex");
+  writeFileSync(join(cwd, "src/app.js"), "feature\n");
+  assert.match(box.stop().reason, /分支 feature\b/);
+  box.git("-C", cwd, "commit", "-qam", "feature change");
+  const directory = join(box.state, "worktrees");
+  const file = readdirSync(directory).map(name => join(directory, name)).find(path =>
+    path.endsWith(".json") && JSON.parse(readFileSync(path, "utf8")).worktree === cwd);
+  const before = readFileSync(file, "utf8");
+  assert.equal(blocked(box.stop()), false);
+  writeFileSync(join(cwd, "src/new.js"), "pending\n");
+  assert.match(box.stop().reason, /分支 feature\b/);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("a partial commit cannot revive a previous pass in a linked worktree", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { path: "src/app.js" } }, "Codex");
+  writeFileSync(join(cwd, "src/app.js"), "feature\n");
+  const review = result => {
+    assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile], { cwd }).status, 0);
+    assert.equal(box.cli(["review-mark", "--result", result, "--security-boundary", "no", "--summary", "reviewed"], { cwd }).status, 0);
+  };
+  review("pass");
+  assert.equal(box.cli(["final-check", "--command", "node check.js"], { cwd }).status, 0);
+  writeFileSync(join(cwd, "src/second.js"), "extra\n");
+  review("fail");
+  box.git("-C", cwd, "add", "src/second.js");
+  box.git("-C", cwd, "commit", "-qm", "second only");
+  assert.match(box.stop().reason, /分支 feature\b/);
+  assert.equal(blocked(box.stop({ cwd })), true);
+});
+
+test("a partial commit alone cannot turn a read-only shell probe into a linked edit", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  box.hook("review-guard", { cwd, agent_id: "worker", tool_name: "apply_patch", tool_input: { path: "src/app.js" } }, "Codex");
+  writeFileSync(join(cwd, "src/app.js"), "first\n");
+  writeFileSync(join(cwd, "src/second.js"), "second\n");
+  box.hook("review-guard", { cwd, tool_name: "Bash", tool_input: { command: "ls" } });
+  box.git("-C", cwd, "commit", "-qam", "first only");
+  assert.equal(blocked(box.stop()), false);
+  writeFileSync(join(cwd, "src/second.js"), "changed\n");
+  assert.match(box.stop().reason, /分支 feature\b/);
+});
+
+test("a linked editor survives rebuilding the baseline before the next shell call", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const probe = command => box.hook("review-guard", { cwd, tool_name: "Bash", tool_input: { command } });
+  probe("node build.js");
+  writeFileSync(join(cwd, "src/app.js"), "first\n");
+  writeFileSync(join(cwd, "src/second.js"), "pending\n");
+  box.git("-C", cwd, "commit", "-qam", "first only");
+  probe("ls");
+  assert.match(box.stop().reason, /分支 feature\b/);
+  box.git("-C", cwd, "add", "src/second.js");
+  box.git("-C", cwd, "commit", "-qm", "remaining");
+  probe("ls");
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a linked editor with unconfirmed paths is still reported after a document commit", (t) => {
+  const box = sandbox(t);
+  const cwd = join(box.base, "linked");
+  box.git("worktree", "add", "-q", "-b", "feature", cwd);
+  box.start();
+  const path = join(cwd, "src/app.js");
+  writeFileSync(path, "pending\n");
+  box.hook("lookup-context", { cwd, tool_name: "Edit", tool_input: { file_path: path } });
+  writeFileSync(join(cwd, "README.md"), "# Updated\n");
+  box.git("-C", cwd, "commit", "-qm", "docs", "--", "README.md");
+  assert.match(box.stop().reason, /分支 feature\b/);
+  assert.match(box.stop({ cwd }).reason, /基準遺失/);
+  assert.match(box.stop().reason, /分支 feature\b/);
+});
+
+test("an explicit shell workdir is checked against the actual linked branch and permits read-only probes", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const probe = (workdir) => box.hook("review-guard", { tool_name: "Bash", tool_input: { workdir, command: "node check.js" } }, "Codex");
+  probe(cwd);
+  assert.equal(blocked(box.stop()), false);
+  probe(join(cwd, "src"));
+  writeFileSync(join(cwd, "src/app.js"), "changed\n");
+  assert.match(box.stop().reason, /分支 feature\b/);
+});
+
+test("a linked mismatch cannot consume the launch worktree editor's pause or reveal its contents", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const apply = (cwd, session_id, path) => box.hook("review-guard", { cwd, session_id, tool_name: "apply_patch", tool_input: { path } }, "Codex");
+  apply(box.repo, "A", "private.js");
+  box.write("private.js", "main\n");
+  assert.equal(box.cli(["pause", "--reason", "private-owner-note"]).status, 0);
+  apply(cwd, "B", "src/app.js");
+  writeFileSync(join(cwd, "src/app.js"), "feature\n");
+  const wrong = box.stop({ session_id: "B" }, "Codex");
+  assert.equal(wrong.decision, "block");
+  assert.match(wrong.reason, /分支 feature\b/);
+  assert.doesNotMatch(wrong.reason, /private/);
+  assert.doesNotMatch(wrong.reason, /pause --reason/);
+  assert.match(box.stop({ session_id: "A" }, "Codex").systemMessage, /private-owner-note/);
+});
+
+test("a wildcard alongside a different editor does not authorize a linked pause", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const edit = target => box.hook("review-guard", { tool_name: "apply_patch", tool_input: { path: "src/app.js" }, ...target }, "Codex");
+  edit({ session_id: "A" });
+  edit({ session_id: "child", agent_id: "worker" });
+  box.write("src/app.js", "main\n");
+  assert.equal(box.cli(["pause", "--reason", "private"]).status, 0);
+  edit({ cwd, session_id: "B" });
+  writeFileSync(join(cwd, "src/app.js"), "feature\n");
+  const blockedStop = box.stop({ session_id: "B" }, "Codex");
+  assert.equal(blockedStop.decision, "block");
+  assert.match(blockedStop.reason, /分支 feature\b/);
+  assert.doesNotMatch(blockedStop.reason, /private|pause --reason/);
+  assert.match(box.stop({ session_id: "A" }, "Codex").systemMessage, /private/);
+});
+
+test("a dangling symlink to another worktree cannot be written through but may be deleted locally", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  symlinkSync(join(box.repo, "new-file"), join(cwd, "dangling"), process.platform === "win32" ? "junction" : "file");
+  const decision = action => box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { patch: "*** " + action + " File: dangling" } }, "Codex").hookSpecificOutput?.permissionDecision;
+  assert.equal(decision("Add"), "deny");
+  assert.notEqual(decision("Delete"), "deny");
+});
+
+test("a POSIX link resolves a directory alias before .. and cyclic links terminate", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const check = path => box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { path } }, "Codex").hookSpecificOutput?.permissionDecision;
+  if (process.platform !== "win32") {
+    symlinkSync(join(box.repo, "src"), join(cwd, "alias"), "dir");
+    symlinkSync("alias/../new.js", join(cwd, "indirect"));
+    assert.equal(check("indirect"), "deny");
+    assert.equal(check("alias/../new.js"), "deny");
+  }
+  const kind = process.platform === "win32" ? "junction" : "file";
+  symlinkSync(join(cwd, "cycle-b"), join(cwd, "cycle-a"), kind);
+  symlinkSync(join(cwd, "cycle-a"), join(cwd, "cycle-b"), kind);
+  assert.notEqual(check("cycle-a"), "deny");
+});
+
+test("a symlink entry belongs to its parent on deletion or move and its target matters on write", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const link = join(cwd, "local-link");
+  const windows = process.platform === "win32";
+  symlinkSync(join(box.repo, windows ? "src" : "src/app.js"), link, windows ? "junction" : "file");
+  const check = (cwd, patch) => box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { patch } }, "Codex").hookSpecificOutput?.permissionDecision;
+  assert.equal(check(box.repo, "*** Delete File: " + link), "deny");
+  assert.equal(check(box.repo, "*** Update File: " + link + "\n*** Move to: moved.js"), "deny");
+  assert.notEqual(check(cwd, "*** Delete File: local-link"), "deny");
+  for (const patch of ["*** Delete File: local-link", "*** Update File: local-link\n*** Move to: moved.js"]) {
+    const response = box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { file_path: link, patch } }, "Codex");
+    assert.notEqual(response.hookSpecificOutput?.permissionDecision, "deny");
+  }
+  assert.equal(check(cwd, "*** Update File: local-link"), "deny");
+});
+
+test("explicit edits cannot target a different linked worktree from the hook directory", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  const move = "*** Begin Patch\n*** Update File: src/app.js\n*** Move to: .worktrees/feature branch/new/file.js\n@@\n-x\n+y\n*** End Patch";
+  for (const [platform, fields] of [
+    ["Codex", { tool_name: "apply_patch", tool_input: { input: move } }],
+    ["Codex", { tool_name: "apply_patch", tool_input: { file_path: "src/app.js", patch: move } }],
+    ["Claude", { tool_name: "Write", agent_id: "worker", tool_input: { file_path: join(cwd, "new", "file.js") } }],
+    ["Codex", { cwd, tool_name: "apply_patch", tool_input: { path: join(box.repo, "src", "app.js") } }]
+  ]) {
+    const decision = box.hook("review-guard", { hook_event_name: "PreToolUse", ...fields }, platform).hookSpecificOutput;
+    assert.equal(decision?.permissionDecision, "deny");
+    assert.match(decision.permissionDecisionReason, /main/);
+    assert.match(decision.permissionDecisionReason, /feature/);
+  }
+  const local = box.hook("review-guard", { cwd: join(cwd, "src"), tool_name: "apply_patch", tool_input: { path: "app.js" } }, "Codex");
+  assert.notEqual(local.hookSpecificOutput?.permissionDecision, "deny");
+});
+
 test("switching branches does not count the other branch's files, and the agent's unreviewed file carried over stays tracked", (t) => {
   const box = sandbox(t);
   box.git("checkout", "-q", "-b", "feature");
@@ -1717,7 +1957,12 @@ test("a yes from an earlier round stays when the next round, which only sees the
   assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile]).status, 0);
   assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix F1", "--security-boundary", "yes"]).status, 0);
   box.write("src/app.js", "export const value = 3;\n");
-  assert.equal(box.review("fixed", "pass", "no").status, 0);
+  const delta = box.review("fixed", "pass", "no");
+  assert.equal(delta.status, 0);
+  assert.equal(delta.json.security_boundary, "no");
+  assert.match(delta.json.next, /本輪修正未涉及新的資安變更。先前審查已判定本次任務涉及資安邊界，仍須完成 Security Review。/);
+  assert.match(delta.json.next, /--prepare --role security/);
+  assert.match(box.stop().reason, /先前審查已判定本次任務涉及資安邊界/);
   const refused = box.pass();
   assert.notEqual(refused.status, 0);
   assert.match(refused.json.errors[0], /缺少：security/);

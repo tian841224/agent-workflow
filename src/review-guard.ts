@@ -4,18 +4,18 @@
 // Not a security boundary: Codex commands are judged by their text, and a reviewer that the main
 // agent did not start as one of these two agent types is never matched. Commands are split on spaces
 // without parsing shell syntax. Only a single rg search pattern may be quoted.
-import { existsSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { existsSync, readlinkSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
-import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
+import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
 import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
-import { WorktreeState, classify, codeFingerprint, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 // SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
 // reviewer that cannot call it ends with its report undelivered.
 const CLAUDE_TOOLS = new Set(["Read", "Grep", "Glob", "SubagentHandback"]);
-const READ_ONLY_COMMANDS = "git --no-pager diff／show／log／blame／status／ls-files、cat、ls、rg、grep、head、tail、wc、sed -n、find";
+const READ_ONLY_COMMANDS = "git --no-pager diff／show／log／blame／status／ls-files、Get-Content -LiteralPath、cat、ls、rg、grep、head、tail、wc、sed -n、find";
 // Without --no-pager a terminal pager can open, and a pager lets `!cmd` run a command that no hook sees.
 const GIT_SUBCOMMANDS = new Set(["diff", "show", "log", "blame", "status", "ls-files"]);
 const PLAIN_COMMANDS = new Set(["cat", "ls", "grep", "head", "tail", "wc"]);
@@ -27,8 +27,10 @@ const PLAIN_COMMANDS = new Set(["cat", "ls", "grep", "head", "tail", "wc"]);
 const LITERAL_COMMAND = /^[\p{L}\p{N} _./:=,+\-~#]+$/u;
 // Only flags that take no value belong here. The optional -e/--regexp must come last.
 const RG_SEARCH_FLAG = /^(?:-[nisSwx]+|--(?:line-number|ignore-case|case-sensitive|smart-case|word-regexp|line-regexp))$/;
-// cmd.exe treats single quotes literally. Even without them, this must stay one non-option word.
-const RG_QUOTED_PATTERN = /^(["'])[\p{L}\p{N}_.][\p{L}\p{N}_.*+-]*\1$/u;
+// Only double quotes protect a leading ^ in cmd.exe. "^" alone matches every line for rg -n.
+const RG_QUOTED_PATTERN = /^(?!'\^)(["'])(?:\^|\^?[\p{L}\p{N}_.][\p{L}\p{N}_.*+-]*)\1$/u;
+// Get-Content accepts provider paths and comma-separated arrays even with -LiteralPath.
+const CONTENT_PATH = /^(?:[A-Za-z]:\/)?[\p{L}\p{N}_.][\p{L}\p{N}_./+-]*$/u;
 const FIND_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]);
 // sed -n with one print command over line numbers.
 const SED_PRINT = /^\d+(?:,\d+)?p$/;
@@ -54,7 +56,11 @@ function writesOrRuns(option: string): boolean {
 
 function quotedRgSearch(args: string[]): boolean {
   let index = 0;
-  while (index < args.length && RG_SEARCH_FLAG.test(args[index])) index++;
+  while (index < args.length) {
+    if (RG_SEARCH_FLAG.test(args[index])) index++;
+    else if (/^-[ABC]$/.test(args[index]) && /^\d+$/.test(args[index + 1] ?? "")) index += 2;
+    else break;
+  }
   if (args[index] === "-e" || args[index] === "--regexp") index++;
   return RG_QUOTED_PATTERN.test(args[index] ?? "") && args.slice(index + 1).every(path => !path.startsWith("-") && LITERAL_COMMAND.test(path));
 }
@@ -62,6 +68,10 @@ function quotedRgSearch(args: string[]): boolean {
 function readOnlyCommand(command: string): boolean {
   const [name, ...args] = command.split(/ +/).filter(Boolean);
   if (!LITERAL_COMMAND.test(command)) return name === "rg" && quotedRgSearch(args);
+  if (name === "Get-Content") {
+    if (args[0] !== "-LiteralPath" || !CONTENT_PATH.test(args[1] ?? "")) return false;
+    return args.length === 2 || (args.length === 4 && (args[2] === "-TotalCount" || args[2] === "-Tail") && /^[1-9]\d*$/.test(args[3]));
+  }
   if (name === "git") return args[0] === "--no-pager" && GIT_SUBCOMMANDS.has(args[1]) && !args.slice(2).some(writesOrRuns);
   if (name === "sed") return args[0] === "-n" && SED_PRINT.test(args[1] ?? "") && args.slice(2).every((arg) => !arg.startsWith("-"));
   if (name === "find") return !args.some((arg) => FIND_ACTIONS.has(option(arg)));
@@ -170,23 +180,72 @@ export function runSecurityBoundary(payload: JsonObject, platform = "Claude", ro
   } catch { /* a judgement that cannot be filed is asked for again by --result pass, which accepts --security-boundary */ }
 }
 
+// Preserve the kernel's order for alias/../new-file, including absent intermediate directories.
+// Leave the final component untouched so removing a link checks its entry, not its destination.
+function entryPath(cwd: string, path: string): string {
+  const raw = isAbsolute(path) ? path : cwd + sep + path;
+  return resolve(realPathOf(dirname(raw)), basename(raw));
+}
+
 function editedTargetPaths(payload: JsonObject, platform: string): string[] {
   const tool = payload.tool_name;
   const input = payload.tool_input;
   if (typeof tool !== "string" || !input || typeof input !== "object" || Array.isArray(input)) return [];
   const lower = platform.toLowerCase();
+  const cwd = realPathOf(hookCwd(payload));
+  const paths = new Set<string>();
+  const addTarget = (absolute: string, entryOnly = false) => {
+    // Delete and move remove the directory entry. Writes can also affect the symlink target.
+    paths.add(absolute);
+    if (entryOnly) return;
+    // realpath cannot follow a link whose destination does not exist yet.
+    let target = realPathOf(absolute);
+    for (let hops = 0; hops < 40 && !existsSync(target); hops++) {
+      try { target = realPathOf(entryPath(dirname(target), readlinkSync(target))); }
+      catch { break; }
+    }
+    paths.add(target);
+  };
   if (lower === "claude") {
     if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool)) return [];
     const target = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
-    return target ? [target] : [];
+    if (target) addTarget(entryPath(cwd, target));
   }
   if (lower === "codex" && tool === "apply_patch") {
-    if (typeof input.file_path === "string") return [input.file_path];
-    if (typeof input.path === "string") return [input.path];
-    const patch = typeof input.patch === "string" ? input.patch : typeof input.input === "string" ? input.input : "";
-    return [...patch.matchAll(/^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s+(.+)$/gm)].map((match) => match[1].trim()).filter(Boolean);
+    const listed = new Set<string>();
+    for (const patch of [input.patch, input.input]) {
+      if (typeof patch !== "string") continue;
+      const lines = patch.split(/\r?\n/);
+      for (const [i, line] of lines.entries()) {
+        const match = /^\*\*\*\s+(Add\s+File|Update\s+File|Delete\s+File|Move\s+to):\s+(.+)$/.exec(line);
+        if (!match) continue;
+        const path = entryPath(cwd, match[2].trim());
+        listed.add(normal(path));
+        addTarget(path, match[1].startsWith("Delete") || (match[1].startsWith("Update") && /^\*\*\* Move to: /.test(lines[i + 1] ?? "")));
+      }
+    }
+    for (const field of [input.file_path, input.path]) {
+      if (typeof field !== "string" || !field) continue;
+      const path = entryPath(cwd, field);
+      if (!listed.has(normal(path))) addTarget(path);
+    }
   }
-  return [];
+  return [...paths];
+}
+
+// Match the deepest registered root first: the main worktree also contains .worktrees/<name>/.
+function editWorktreeMismatch(payload: JsonObject, platform: string, repo: string): string | undefined {
+  const paths = editedTargetPaths(payload, platform);
+  if (!paths.length) return;
+  const trees = registeredWorktrees(repo);
+  const source = trees.find(tree => normal(tree.path) === normal(repo));
+  if (!source || trees.length < 2) return;
+  for (const absolute of paths) {
+    const target = trees.find(tree => isWithin(absolute, tree.path));
+    if (target && target !== source) {
+      return `目前 Hook 位於分支 ${displayText(source.branch)}（${displayText(repo)}），編輯目標位於分支 ${displayText(target.branch)}（${displayText(target.path)}）。請在目標工作樹開啟對話，確認基準後再修改。`;
+    }
+  }
 }
 
 function lookupNote(payload: JsonObject, platform: string, root: string, worktree?: string): string | undefined {
@@ -196,8 +255,7 @@ function lookupNote(payload: JsonObject, platform: string, root: string, worktre
   const repo = worktree ?? worktreeRoot(cwd);
   if (!repo) return undefined;
   const paths = new Set<string>();
-  for (const target of targets) {
-    const abs = realPathOf(resolve(cwd, target));
+  for (const abs of targets) {
     if (!isWithin(abs, repo)) continue;
     const rel = relative(repo, abs).replaceAll("\\", "/");
     if (rel && classify(repo, rel) === "code") paths.add(rel);
@@ -251,7 +309,7 @@ const SHELL_PROBE_WAIT_MS = 5000;
 
 function alreadyEditor(state: WorktreeState | undefined, session: string | undefined): boolean {
   if (!session || !Array.isArray(state?.editor_sessions)) return false;
-  return state.editor_sessions.includes(session) || state.editor_sessions.includes(ANY_SESSION);
+  return state.editor_sessions.includes(session);
 }
 
 // Runs before every non-reviewer tool call (Codex: shell calls): settles the previous shell command's probe
@@ -260,18 +318,29 @@ function alreadyEditor(state: WorktreeState | undefined, session: string | undef
 function trackShellEdits(payload: JsonObject, root: string): string | undefined {
   let repo: string | undefined;
   try {
-    repo = worktreeRoot(realPathOf(hookCwd(payload)));
-    if (!repo || !existsSync(statePath(root, repo))) return repo;
+    const cwd = realPathOf(hookCwd(payload));
+    repo = worktreeRoot(cwd);
+    if (!repo) return;
+    const shell = typeof payload.tool_name === "string" && SHELL_TOOLS.has(payload.tool_name);
+    const input = payload.tool_input;
+    if (shell && input && typeof input === "object" && !Array.isArray(input)) {
+      const directory = input.workdir ?? input.cwd;
+      if (typeof directory === "string" && directory) {
+        const actual = realPathOf(isAbsolute(directory) ? directory : cwd + sep + directory);
+        const tree = registeredWorktrees(repo).find(tree => isWithin(actual, tree.path));
+        if (tree) repo = tree.path;
+      }
+    }
+    if (!existsSync(statePath(root, repo))) return repo;
     const worktree = repo;
     const state = peekWorktreeState(root, worktree);
-    const shell = typeof payload.tool_name === "string" && SHELL_TOOLS.has(payload.tool_name);
     const subagent = typeof payload.agent_id === "string" || typeof payload.agent_type === "string";
     const session = subagent ? ANY_SESSION : hookSessionId(payload);
     if (!state?.shell_probe && (!shell || !session || alreadyEditor(state, session))) return repo;
     withWorktreeState(root, worktree, (locked) => {
-      const current = codeFingerprint(worktree, locked);
-      resolveShellProbe(locked, current);
-      if (shell && session && !alreadyEditor(locked, session)) locked.shell_probe = { session, fingerprint: current };
+      const current = shellSnapshot(worktree, locked);
+      resolveShellProbe(locked, current.fingerprint);
+      if (shell && session && !alreadyEditor(locked, session)) locked.shell_probe = { session, ...current };
     }, { waitMs: SHELL_PROBE_WAIT_MS });
   } catch { /* an unreadable state is reported by the session and stop hooks */ }
   return repo;
@@ -282,6 +351,8 @@ export function runReviewGuard(payload: JsonObject, platform = "Claude", root = 
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
   if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return;
   const repo = trackShellEdits(payload, root);
+  const mismatch = repo && editWorktreeMismatch(payload, platform, repo);
+  if (mismatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: mismatch } });
   const dispatch = platform.toLowerCase() === "claude" ? reviewerDispatch(payload, root) : undefined;
   if (dispatch && "deny" in dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: dispatch.deny } });
   if (dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: dispatch.input } });

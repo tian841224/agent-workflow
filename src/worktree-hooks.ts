@@ -3,10 +3,10 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { collectCommitContext } from "./commit-context.js";
-import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, stableId, withFileLock, writeJson } from "./core.js";
+import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, normal, now, output, readJson, sha256, stableId, withFileLock, writeJson } from "./core.js";
 import { collectLocaleContext } from "./locale-hooks.js";
 import { collectMemoryContext } from "./memory.js";
-import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, evaluate, peekWorktreeState, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, evaluate, linkedWorktreePending, peekWorktreeState, rebaseline, registeredWorktrees, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 export const MAX_CONSECUTIVE_BLOCKS = 5;
@@ -19,14 +19,30 @@ const listed = (paths: string[], limit = LIST_LIMIT): string => `${paths.slice(0
 const baselineWarning = (paths: string[]): string => `基準遺失，無法判斷下列程式變更是否屬於本次工作，請核對修改範圍：${listed(paths)}`;
 
 function missingLines(evaluation: Evaluation, includeRemedy = true): string[] {
-  const label = { check: "檢查", review: "review", baseline: "基準" } as const;
+  const label = { check: "檢查", review: "review", baseline: "基準", worktree: "工作樹" } as const;
   return evaluation.missing.map((item) => `- ${label[item.item]}：${item.detail}${includeRemedy ? `\n  補救：${item.remedy}` : ""}`);
 }
 
 // Names only the kinds of item actually missing, e.g. a passed review is not reported as unfinished.
 function missingSummary(evaluation: Evaluation): string {
   const kinds = new Set(evaluation.missing.map((item) => item.item));
-  return [kinds.has("baseline") ? "基準遺失" : "", kinds.has("check") ? "檢查尚未通過" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+  return [kinds.has("worktree") ? "工作樹不一致" : "", kinds.has("baseline") ? "基準遺失" : "", kinds.has("check") ? "檢查尚未通過" : "", kinds.has("review") ? "尚未完成 review" : ""].filter(Boolean).join("、");
+}
+
+// Stop can run in the launch directory even when a tool ran in a linked worktree.
+// Only a matching session id is evidence here. Never consume another worktree's pause or baseline.
+function unfinishedWorktree(root: string, repo: string, payload: JsonObject): string | undefined {
+  const session = hookSessionId(payload);
+  if (!session || session === ANY_SESSION) return;
+  for (const tree of registeredWorktrees(repo)) {
+    if (normal(tree.path) === normal(repo)) continue;
+    try {
+      const other = peekWorktreeState(root, tree.path);
+      if (other && linkedWorktreePending(root, tree.path, other, session)) {
+        return `本對話在分支 ${displayText(tree.branch)}（${displayText(tree.path)}）仍有未完成的變更，目前 Hook 位於 ${displayText(repo)}。`;
+      }
+    } catch { /* A broken sibling state must not suppress this worktree's own checks. */ }
+  }
 }
 
 // A session with an id that is missing from a non-empty, readable editor list did not edit the code that is unfinished.
@@ -188,9 +204,21 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         evaluation.passed = false;
       }
       // Before the pause is read: a session that is not the editor must not use up the editor's pause.
-      if (!evaluation.passed && isForeignSession(state, payload, antigravity)) return release("agent-workflow stop-check：這個 session 未修改程式，工作樹的未完成變更由修改的 session 負責，已放行。");
-      const pause = state.pause;
-      state.pause = null;
+      const mismatch = unfinishedWorktree(root, worktree, payload);
+      const foreign = isForeignSession(state, payload, antigravity);
+      const session = hookSessionId(payload);
+      const privateLaunch = !!mismatch && !(session && Array.isArray(state.editor_sessions) && state.editor_sessions.includes(session));
+      if (mismatch) {
+        if (privateLaunch) {
+          evaluation.missing = [];
+          evaluation.missingReviewRoles = [];
+          evaluation.code = [];
+        }
+        evaluation.missing.unshift({ item: "worktree", detail: mismatch, remedy: "請在該工作樹核對分支，完成審查與最後檢查。不要用其他工作樹的結果結案。" });
+        evaluation.passed = false;
+      } else if (!evaluation.passed && foreign) return release("agent-workflow stop-check：這個 session 未修改程式，工作樹的未完成變更由修改的 session 負責，已放行。");
+      const pause = privateLaunch ? null : state.pause;
+      if (!privateLaunch) state.pause = null;
       if (evaluation.passed) {
         state.stop_blocks = null;
         if (evaluation.code.length) rebaseline(root, worktree, state, "condition-a");
@@ -199,7 +227,7 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
       if (pause) { state.stop_blocks = null; return release(`已依暫停紀錄放行（只對這一次結束有效）：${displayText(pause.reason)}`); }
       // A reviewer still working is not a skipped review: ending the turn to wait for it is let through without counting,
       // since a held stop cannot make the reviewer finish sooner.
-      const waiting = reviewsInProgress(state, evaluation);
+      const waiting = mismatch ? [] : reviewsInProgress(state, evaluation);
       if (waiting.length) {
         state.stop_blocks = null;
         return release(`agent-workflow stop-check：${waiting.join("、")} review 進行中（${state.prepared!.at} prepare），結果記錄前任務未完成。reviewer 回報後記錄結果，review 全部通過後執行 final-check 再做結束回報；不要宣告完成。`);
@@ -208,10 +236,11 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
       const { count } = block;
       if (count > MAX_CONSECUTIVE_BLOCKS) {
         state.stop_blocks = null;
-        return release([`agent-workflow stop-check：${REPORTED}`, ...missingLines(evaluation, false)].join("\n"));
+        const message = [`agent-workflow stop-check：${REPORTED}`, ...missingLines(evaluation, false)].join("\n");
+        return privateLaunch ? { allow: true, notices: [message] } : release(message);
       }
       state.stop_blocks = block;
-      return { allow: false, notices: state.notices.splice(0), evaluation, count };
+      return { allow: false, notices: privateLaunch ? [] : state.notices.splice(0), evaluation, count };
     }, { waitMs: HOOK_LOCK_WAIT_MS });
   } catch (error) {
     if (error instanceof LockBusyError && repo) { busyBlock(payload, root, repo, antigravity, error, allow); return; }
@@ -274,7 +303,7 @@ function blockReason(root: string, repo: string, evaluation: Evaluation, notices
   return [
     ...lines,
     ...missingLines(evaluation),
-    `需詢問使用者時先執行 ${remedyCommand(root, "pause", '--reason "<理由>"')} 並說明原因。`,
+    ...(evaluation.missing.some(item => item.item === "worktree") ? [] : [`需詢問使用者時先執行 ${remedyCommand(root, "pause", '--reason "<理由>"')} 並說明原因。`]),
     `（連續第 ${count} 次擋下，問題未變則第 ${MAX_CONSECUTIVE_BLOCKS} 次轉人工處理。）`,
     ...notices
   ].join("\n");

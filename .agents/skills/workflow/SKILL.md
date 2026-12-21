@@ -14,7 +14,7 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 ## 流程
 
-同一分支與工作樹只由一個主對話及其 subagent 開發。不同修改要並行時，各用獨立分支，工作樹放在主專案內的 `.worktrees/<名稱>/`。建立前從主專案用 `git check-ignore` 確認路徑已忽略，在目標工作樹開啟對話，修改前確認 SessionStart 已建立或沿用該工作樹的基準。核對主對話、subagent（含 reviewer）與收尾指令都指向該分支及工作樹。只在 shell 切換目錄不會改變平台 hook 的工作目錄。
+同一分支與工作樹只由一個主對話及其 subagent 開發。不同修改要並行時，各用獨立分支，工作樹放在主專案內的 `.worktrees/<名稱>/`。建立前從主專案用 `git check-ignore` 確認路徑已忽略，在目標工作樹開啟對話，修改前確認 SessionStart 已建立或沿用該工作樹的基準。核對主對話、subagent（含 reviewer）與收尾指令都指向該分支及工作樹。只在 shell 切換目錄不會改變平台 hook 的工作目錄。 若 Hook 列出不同工作樹，依提示核對目標分支與路徑，在實際修改的工作樹完成審查與檢查。
 
 1. **規格**：小修改依 `AGENTS.md` 直接做。其餘沿用已確認的規格與例子，缺漏或實質變更依 [spec](../spec/SKILL.md) 一併確認。
 2. **實作**：非小修改符合 [architecture](../architecture/SKILL.md) 的觸發條件時先做設計檢查。依 [testing](../testing/SKILL.md) 開發與驗證。

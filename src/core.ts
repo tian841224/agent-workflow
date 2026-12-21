@@ -150,7 +150,8 @@ export function normal(path: string): string {
 // takes the real path of its nearest existing ancestor and keeps the rest as written, so it compares
 // equal to the real paths git reports (macOS reaches /var through /private/var).
 export function realPathOf(path: string): string {
-  const absolute = resolve(path);
+  // Keep alias/.. intact until the filesystem has followed the alias.
+  const absolute = isAbsolute(path) ? path : resolve(path);
   const rest: string[] = [];
   for (let current = absolute; ; current = dirname(current)) {
     try { return join(realpathSync.native(current), ...rest); } catch { /* not there yet: try the parent */ }

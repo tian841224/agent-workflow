@@ -39,7 +39,7 @@ export type WorktreeState = {
   editor_sessions?: string[];
   // The last shell command seen before it ran: the session that ran it and the code fingerprint at that moment. The next
   // hook compares it with the worktree; a change makes that session an editor (see resolveShellProbe).
-  shell_probe?: { session: string; fingerprint: string };
+  shell_probe?: { session: string; fingerprint: string; file_digests?: Digests };
   final_check?: FinalCheckRecord;
   reviews: ReviewRecord[];
   pause: { reason: string; at: string } | null;
@@ -123,6 +123,18 @@ function hasSkillFile(directory: string): boolean {
 export function worktreeRoot(cwd: string): string | undefined {
   const result = git(cwd, ["rev-parse", "--show-toplevel"]);
   return result.status === 0 && result.stdout.trim() ? resolve(result.stdout.trim()) : undefined;
+}
+
+// Git emits NUL-delimited records, so spaces and newlines in a worktree path stay literal.
+export function registeredWorktrees(repo: string): { path: string; branch: string }[] {
+  const listing = git(repo, ["worktree", "list", "--porcelain", "-z"]);
+  if (listing.status !== 0) return [];
+  return listing.stdout.split("\0\0").flatMap(record => {
+    const [entry, ...fields] = record.split("\0");
+    if (!entry.startsWith("worktree ") || fields.includes("bare") || fields.some(field => /^prunable( |$)/.test(field))) return [];
+    const branch = fields.find(field => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
+    return [{ path: resolve(entry.slice("worktree ".length)), branch: branch ?? "detached HEAD" }];
+  }).sort((a, b) => b.path.length - a.path.length);
 }
 
 export function headSha(repo: string): string {
@@ -258,7 +270,7 @@ function fingerprint(changes: Change[]): string {
   return sha256(changes.map((change) => `${change.path}\0${change.digest}`).sort().join("\n"));
 }
 
-export type Missing = { item: "check" | "review" | "baseline"; detail: string; remedy: string };
+export type Missing = { item: "check" | "review" | "baseline" | "worktree"; detail: string; remedy: string };
 export type Evaluation = {
   changes: Change[];
   code: Change[];
@@ -345,9 +357,12 @@ export function resolveShellProbe(state: WorktreeState, current: string): void {
   if (probe && probe.fingerprint !== current) recordEditorSession(state, probe.session);
 }
 
-export function codeFingerprint(repo: string, state: WorktreeState): string {
-  return fingerprint(diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)).filter((change) => change.class === "code"));
+export function shellSnapshot(repo: string, state: WorktreeState) {
+  const code = diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)).filter(change => change.class === "code");
+  return { fingerprint: fingerprint(code), file_digests: Object.fromEntries(code.map(change => [change.path, change.digest])) };
 }
+
+export const PRIOR_SECURITY_REVIEW = "本輪修正未涉及新的資安變更。先前審查已判定本次任務涉及資安邊界，仍須完成 Security Review。";
 
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
@@ -408,10 +423,11 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
     } else if (securityRequired) {
       const securityReview = currentReviews.filter(isReview).filter((record) => record.role === "security").at(-1);
       if (securityReview?.result !== "pass" && !(reviewSkipped && skipCarriesSecurity(state, reviewFingerprint))) {
+        const inherited = currentReviews.filter(isReview).filter(record => (record.role ?? "code") === "code").at(-1)?.security_boundary === "no";
         missingReviewRoles.push("security");
         missing.push({
           item: "review",
-          detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
+          detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : inherited ? PRIOR_SECURITY_REVIEW : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
           remedy: !codeReviewPassed(state, reviewFingerprint)
             ? `目前的變更只有 --skip-reason、沒有 code review 的 pass 紀錄，而 security 的 prepare 要在 code review 通過後才能執行：先做 code review（${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)}，派 code-reviewer 後記錄 --result pass），再執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`
             : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派 security-reviewer，執行 ${remedyCommand(root, "review-mark", '--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後照一般流程重新 review`
@@ -550,10 +566,8 @@ export function digestsAtCommit(repo: string, commit: string, paths: string[]): 
 // recorded with the same content was already there (the user's own edit) and is absorbed. Unpassed changes that left
 // the worktree (committed) are dropped and reported once, at the next stop: an unreviewed agent edit the user
 // committed cannot be told from a pull, which is the price of not mistaking a pull for the agent's work.
-export function syncHead(root: string, repo: string, state: WorktreeState): boolean {
-  const head = headSha(repo);
+function changesAcrossHead(root: string, repo: string, state: WorktreeState) {
   const previous = state.baseline.head_sha;
-  if (head === previous) return false;
   const dirty = scanDirty(repo);
   const reviewed = state.reviews.flatMap((record) => record.kind === "review" ? Object.keys(record.file_digests) : []);
   const candidates = [...new Set([...Object.keys(state.baseline.file_digests), ...dirty.keys(), ...reviewed])].sort();
@@ -570,11 +584,43 @@ export function syncHead(root: string, repo: string, state: WorktreeState): bool
   const unpassed = pending.code.length > 0 && pending.missing.length > 0;
   const tracked = new Set(unpassed ? changes.filter((change) => dirty.has(change.path) && dirty.get(change.path)!.digest !== state.baseline.file_digests[change.path]).map((change) => change.path) : []);
   const dropped = unpassed ? pending.code.filter((change) => !tracked.has(change.path)) : [];
+  // A partial commit changes the whole fingerprint even when none of the remaining files changed.
+  // Keep the same editor evidence whether this is a read-only Stop or an actual baseline rebuild.
+  const remaining = pending.code.filter(change => tracked.has(change.path));
+  const editors = new Set<string>();
+  if (remaining.length || state.unconfirmed_paths?.length) {
+    if (Array.isArray(state.editor_sessions)) for (const id of state.editor_sessions) editors.add(id);
+    const probe = state.shell_probe;
+    const before = probe?.file_digests;
+    if (probe && before && remaining.some(change => before[change.path] !== change.digest)) editors.add(probe.session);
+  }
+  return { tracked, dropped, editors };
+}
+
+// Stop in another worktree may read this state but must never rebuild its baseline or prune its blobs.
+export function linkedWorktreePending(root: string, repo: string, state: WorktreeState, session: string): boolean {
+  const editor = Array.isArray(state.editor_sessions) && state.editor_sessions.includes(session);
+  const probe = state.shell_probe;
+  if (!editor && probe?.session !== session) return false;
+  if (headSha(repo) !== state.baseline.head_sha) {
+    return changesAcrossHead(root, repo, state).editors.has(session);
+  }
+  const pending = evaluate(root, repo, state);
+  if (!editor && probe?.fingerprint === pending.checkFingerprint) return false;
+  return !pending.passed || !!state.unconfirmed_paths?.length;
+}
+
+export function syncHead(root: string, repo: string, state: WorktreeState): boolean {
+  const head = headSha(repo);
+  const previous = state.baseline.head_sha;
+  if (head === previous) return false;
+  const { tracked, dropped, editors } = changesAcrossHead(root, repo, state);
   if (dropped.length) {
     const listed = dropped.slice(0, 20).map((change) => displayText(change.path)).join("、");
     state.notices.push(`HEAD 已從 ${previous.slice(0, 7) || "(無 commit)"} 移動到 ${head.slice(0, 7) || "(無 commit)"}（commit、切換分支或 pull），已以新 HEAD 重建基準。下列未完成檢查或 review 的程式變更已被 commit，不再由結束檢查追蹤，請在結束回報中告知使用者：${listed}${dropped.length > 20 ? ` 等 ${dropped.length} 個檔案` : ""}。工作樹中仍未提交的變更照常追蹤。`);
   }
   rebaseline(root, repo, state, "head-moved", tracked);
+  if (editors.size) state.editor_sessions = [...editors];
   return true;
 }
 

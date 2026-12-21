@@ -67,6 +67,32 @@ test("Codex reviewers may use a quoted rg pattern with literal paths", () => {
   assert.equal(codexBash("rg --regexp 'foo.*bar' src"), undefined);
 });
 
+test("Codex reviewers may read numbered lines and context around a quoted rg anchor", () => {
+  assert.equal(codexBash('rg -n -A 30 -e "^diff" file.patch'), undefined);
+  assert.equal(codexBash('rg -n "^" src/a.ts', "security-reviewer"), undefined);
+  assert.equal(codexBash('rg -B 2 -ni -A 0 "^func.*CreateTicket" src'), undefined);
+  assert.equal(codexBash("rg -n -C 3 'func.*CreateTicket' src"), undefined);
+  for (const command of [
+    'rg -n -A 30 -e ^diff file.patch', "rg -n -e '^diff' file.patch", 'rg -e "diff^" src',
+    'rg -A -1 "^diff" src', 'rg -B 1.5 "^diff" src', 'rg -C "^diff" src', 'rg -A --pre sh "^diff" src',
+    'rg -C 3 "^--pre" src', 'rg -C 3 "^diff" --hostname-bin=sh', 'rg -n "^diff" src/*.ts',
+    'rg -n "^diff" src | more', 'rg -n "^$(id)" src'
+  ]) assertDenied(codexBash(command), /白名單/);
+});
+
+test("Codex reviewers may read one literal file with Get-Content and an optional line count", () => {
+  assert.equal(codexBash("Get-Content -LiteralPath file.patch"), undefined);
+  assert.equal(codexBash("Get-Content -LiteralPath C:/work/審查.patch -TotalCount 30", "security-reviewer"), undefined);
+  assert.equal(codexBash("Get-Content -LiteralPath ./src/a.ts -Tail 20"), undefined);
+  for (const command of [
+    "Get-Content file.patch", "Get-Content -Path file.patch", "Get-Content -LiteralPath", "Get-Content -LiteralPath a b",
+    "Get-Content -LiteralPath a,b", "Get-Content -LiteralPath src/*.ts", "Get-Content -LiteralPath env:PATH",
+    "Get-Content -LiteralPath //host/share", "Get-Content -LiteralPath -ErrorAction Inquire", "Get-Content -LiteralPath a -ea 3",
+    "Get-Content -LiteralPath a -Wait", "Get-Content -LiteralPath a -Tail 0", "Get-Content -LiteralPath a -TotalCount -1",
+    "Get-Content -LiteralPath a -Tail 3 -TotalCount 1", "Get-Content -LiteralPath a | more", "Get-Content -LiteralPath a; ls"
+  ]) assertDenied(codexBash(command), /白名單/);
+});
+
 test("Codex reviewers cannot use a quoted rg pattern to quote options, glob paths or run shell syntax", () => {
   assert.equal(codexBash('rg -n "func.*CreateTicket" src'), undefined);
   for (const command of [
