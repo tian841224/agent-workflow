@@ -15,11 +15,11 @@ description: "新增或修改程式行為、撰寫或執行測試時使用。"
 
 ## 測試流程
 
-開發中與 review 後修正，直接跑受影響套件的單元測試、新寫或精準涵蓋改動行為的整合測試。其他整合測試留到最後。送審前先跑數秒可完成的 typecheck、lint、build 和會改寫檔案的 formatter。
+開發中與 review 後修正時，直接跑受影響的單元測試與涵蓋改動的整合測試。送審前跑會改寫檔案的 formatter、快速的 typecheck、lint、build，以及專案明訂的送審前檢查。其餘整合測試留到最後。
 
 ## 最後的檢查（final-check）
 
-review 全部通過後跑一次，預期超過工具逾時才改背景執行。
+review 全部通過後，由主對話執行一次完整檢查。預期超過工具逾時才改背景執行。收尾時（含 `finish-task`）核對同一工作樹、同一版程式的 `final-check` 通過紀錄。已涵蓋專案要求的全部指令就沿用結果，範圍不足或紀錄失效才重跑完整檢查。
 
 ```bash
 agent-workflow final-check --command "<指令>" [--command "<指令>" ...] [--cwd <目錄>]

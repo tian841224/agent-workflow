@@ -5,7 +5,7 @@
 // A change to a CI configuration file cannot be run locally: the files are listed so the final report can say they were
 // not exercised.
 const CI_PATHS = [/^\.github\/workflows\//, /^\.circleci\//, /^\.buildkite\//, /(?:^|\/)\.gitlab-ci\.ya?ml$/, /(?:^|\/)azure-pipelines\.ya?ml$/, /(?:^|\/)bitbucket-pipelines\.yml$/, /(?:^|\/)\.travis\.yml$/, /(?:^|\/)\.drone\.yml$/, /(?:^|\/)jenkinsfile$/];
-const isCiFile = (path: string): boolean => CI_PATHS.some((pattern) => pattern.test(path.toLowerCase()));
+export const isCiFile = (path: string): boolean => CI_PATHS.some((pattern) => pattern.test(path.toLowerCase()));
 
 export function ciOnlyFiles(paths: string[]): string[] {
   return paths.filter(isCiFile).sort();

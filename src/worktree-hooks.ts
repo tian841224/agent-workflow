@@ -3,10 +3,10 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { collectCommitContext } from "./commit-context.js";
-import { JsonObject, LockBusyError, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, stableId, writeJson } from "./core.js";
+import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, now, output, readJson, sha256, stableId, writeJson } from "./core.js";
 import { collectLocaleContext } from "./locale-hooks.js";
 import { collectMemoryContext } from "./memory.js";
-import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, docLookup, evaluate, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { ANY_SESSION, Evaluation, WorktreeState, busyCounterPath, displayText, evaluate, rebaseline, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 // Claude Code stops re-invoking a blocking Stop hook after 8 consecutive blocks; Codex has no such
@@ -16,7 +16,7 @@ export const MAX_CONSECUTIVE_BLOCKS = 8;
 // How long a hook waits for another process holding the worktree state. Well inside the shortest
 // platform timeout (Codex Stop, 15 s), so the hook answers itself instead of the timeout deciding.
 const HOOK_LOCK_WAIT_MS = 5000;
-const listed = (paths: string[]): string => `${paths.slice(0, LIST_LIMIT).map(displayText).join("、")}${paths.length > LIST_LIMIT ? ` 等 ${paths.length} 個` : ""}`;
+const listed = (paths: string[], limit = LIST_LIMIT): string => `${paths.slice(0, limit).map(displayText).join("、")}${paths.length > limit ? ` 等 ${paths.length} 個` : ""}`;
 const baselineWarning = (paths: string[]): string => `基準遺失，無法判斷下列程式變更是否屬於本次工作，請核對修改範圍：${listed(paths)}`;
 
 function missingLines(evaluation: Evaluation): string[] {
@@ -234,19 +234,19 @@ function busyBlock(payload: JsonObject, root: string, repo: string, antigravity:
 }
 
 function blockReason(root: string, repo: string, evaluation: Evaluation, notices: string[], count: number): string {
-  const changed = [...evaluation.code, ...evaluation.docs].map((change) => change.path);
-  const lookup = evaluation.code.length ? docLookup(repo, evaluation.code.map((change) => change.path)) : { docs: [], uncovered: [] };
-  const lookupParts = [
-    lookup.docs.length ? `相關文件 ${lookup.docs.slice(0, LIST_LIMIT).map((doc) => `${displayText(doc.path)}（${doc.matched_by.map(displayText).join("、")}）`).join("、")}` : "",
-    lookup.uncovered.length ? `沒有文件涵蓋：${listed(lookup.uncovered)}` : ""
-  ].filter(Boolean);
+  const branch = git(repo, ["branch", "--show-current"]).stdout.trim();
+  const lines = [`agent-workflow stop-check：${branch ? `分支 ${displayText(branch)}，` : ""}${missingSummary(evaluation)}`];
+  if (evaluation.missingReviewRoles.length) {
+    const changed = [...evaluation.code, ...evaluation.docs].map((change) => change.path);
+    lines.push(`相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed, 3)}）`);
+  } else if (evaluation.code.length) {
+    lines.push(evaluation.reviewSkipped ? "已記錄略過審查" : evaluation.securityReviewRequired ? "Code Review、Security Review 已通過" : "Code Review 已通過");
+  }
   return [
-    `agent-workflow stop-check：${evaluation.code.length ? `相對基準改了程式（程式 ${evaluation.code.length} 個、文件 ${evaluation.docs.length} 個：${listed(changed)}），` : ""}${missingSummary(evaluation)}，也沒有暫停紀錄。`,
-    "缺少：",
+    ...lines,
     ...missingLines(evaluation),
-    `需要停下來詢問使用者時，先執行 ${remedyCommand(root, "pause", "--reason \"<理由>\"")}，並在回覆中寫明暫停原因。`,
-    ...(lookupParts.length ? [`文件 Lookup（只讀參考，不需回填）：${lookupParts.join("；")}`] : []),
-    `（同一輪第 ${count} 次擋下；缺少的項目連續 ${MAX_CONSECUTIVE_BLOCKS} 次沒有變化時會放行並要求在結束回報說明。）`,
+    `需詢問使用者時先執行 ${remedyCommand(root, "pause", '--reason "<理由>"')} 並說明原因。`,
+    `（同一輪第 ${count} 次擋下，缺項連續 ${MAX_CONSECUTIVE_BLOCKS} 次不變後放行並回報。）`,
     ...notices
   ].join("\n");
 }

@@ -161,6 +161,7 @@ test("Lookup ranks a directory-name hit in a README after a directory-path hit, 
     "README.md": "# Project\n\n  The party module handles events.  \n",
     "pkg/README.md": "# Pkg\n\nSee partygoer for guests.\n",
     "node_modules/dep/README.md": "# Dep\n\nparty\n",
+    ".worktrees/other/README.md": "# Other branch\n\ninternal/party/service.go\n",
     "docs/modules/indexed.md": "---\ndoc_type: module\ncovers:\n  - internal/party/\n---\n\n# Indexed\n\ninternal/party/\n"
   });
   assert.deepEqual(lookup(root, "internal/party/service.go").related_unindexed, [

@@ -13,7 +13,7 @@
 不用互動式 rebase，也不動使用者目前 checkout 的分支與工作樹：
 
 1. 建備份分支指向原 tip。
-2. `git worktree add -b tmp/<名稱> <暫存路徑> <base>`，在這個 worktree 重建。
+2. 在主專案的 `.worktrees/` 下選未使用的暫存路徑，用 `git check-ignore` 確認已忽略。執行 `git worktree add -b tmp/<名稱> <暫存路徑> <base>`，在這個 worktree 重建。
 3. 每組依序 `git -C <暫存路徑> cherry-pick -n <來源 commit…>` 與 `git -C <暫存路徑> commit -F <訊息檔>`；訊息檔以 UTF-8 寫在暫存目錄。
 4. 每個新 commit 單獨跑專案的 build 與測試。失敗時停止，處理相依後從該組重做。
 5. 全部完成後確認 `git rev-parse <新 tip>^{tree}` 與備份分支相同、`git diff <備份分支> <新 tip>` 無輸出，且訊息沒有署名行。

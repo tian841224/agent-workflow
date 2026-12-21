@@ -87,7 +87,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 文件只摘要並指向 authority，不複製 workflow 規則或 contract。
 
-`project-doc Lookup` 依文件卡片（frontmatter 的 `description` 與 `covers`）找出涵蓋本次路徑的文件，`project-doc Index` 由卡片產生本文件下方的索引區塊；brief、編輯時的提示與 `stop-check` 的擋下訊息只附帶少量相關文件作為只讀提醒。不要求回填，結束時也不檢查專案文件的格式；`project-doc --action Check` 供手動確認。輸出欄位與上限見 [workflow runtime](modules/workflow-runtime.md)，文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
+`project-doc Lookup` 依文件卡片（frontmatter 的 `description` 與 `covers`）找出涵蓋本次路徑的文件，`project-doc Index` 由卡片產生本文件下方的索引區塊；review brief 與編輯時的提示附帶相關文件供查閱。查找相關文件時略過 `.worktrees/` 下的其他工作樹。`stop-check` 不查詢文件。不要求回填，結束時也不檢查專案文件的格式；`project-doc --action Check` 供手動確認。輸出欄位與上限見 [workflow runtime](modules/workflow-runtime.md)，文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
 
 修改 agents、skills、hooks 或 workflow contract 前，先讀本文件，再依目標路徑讀取其 owner 文件。
 

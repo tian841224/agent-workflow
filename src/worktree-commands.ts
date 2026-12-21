@@ -91,7 +91,7 @@ export function finalCheck(values: Options): number {
     return { fingerprint, stable: true, changed };
   });
   const listed = `${recorded.changed.slice(0, LIST_LIMIT).map(displayText).join(", ")}${recorded.changed.length > LIST_LIMIT ? ` and ${recorded.changed.length - LIST_LIMIT} more` : ""}`;
-  if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（結果只在執行前後的工作樹相同時記錄）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；改寫只動空白、換行、引號或 import 排序時用 ${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")} 記錄，改到邏輯（例如 lint --fix）時先做 delta review；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
+  if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（結果只在執行前後的工作樹相同時記錄）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；若符合略過審查條件且改寫只動空白、換行、引號或 import 排序，可用 ${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")} 記錄，改到邏輯（例如 lint --fix）時先做 delta review；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
   output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}) });
   if (passed && recorded.stable) return 0;
   return commands.find((entry) => entry.exit_code !== 0)?.exit_code || 1;
@@ -369,6 +369,9 @@ export function reviewMark(values: Options): number {
   if (prepare) return prepareReview(values, root, cwd, repo, role);
   const recorded = withWorktreeState(root, repo, (state): { refused: string } | { fingerprint: string; round: number; file_count: number; warnings: string[]; security_boundary?: SecurityAnswer; next?: string } => {
     const evaluation = evaluate(root, repo, state);
+    if (skipMode && evaluation.requiredReviewPath) {
+      return { refused: `review-mark --skip-reason：${displayText(evaluation.requiredReviewPath)} 不可略過審查，請執行 ${remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>")}` };
+    }
     const reviewed = [...evaluation.code, ...evaluation.docs];
     const warnings: string[] = [];
     let boundary: SecurityAnswer | undefined;

@@ -8,7 +8,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { JsonObject, git, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
-import { isDocExemptPath, lookupDocs, relatedUnindexed } from "./doc-index.js";
+import { lookupDocs, relatedUnindexed } from "./doc-index.js";
+import { isCiFile } from "./test-plan.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
@@ -264,6 +265,8 @@ export type Evaluation = {
   reviewFingerprint: string;
   // True when a code review of this baseline judged that the change touches the security boundary.
   securityReviewRequired: boolean;
+  requiredReviewPath?: string;
+  reviewSkipped: boolean;
   missing: Missing[];
   // Roles whose review is still missing for the current code and documents; empty when nothing is required.
   missingReviewRoles: ReviewRole[];
@@ -346,9 +349,19 @@ export function codeFingerprint(repo: string, state: WorktreeState): string {
 
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
+function requiresReview({ path }: Change): boolean {
+  const name = posix.basename(path).toLowerCase();
+  return isCiFile(path)
+    || /(?:^|\/)(?:migrate|migrations?|configs?|settings)\//i.test(path)
+    || /\.(?:sql|ya?ml|toml|ini|conf|cfg|properties)$/i.test(path)
+    || /^(?:\.env|\.[\w-]+rc|dockerfile|(?:.*[.-])?(?:config|settings|appsettings|tsconfig|jsconfig))(?:\..*)?$/.test(name)
+    || name === "package.json";
+}
+
 function evaluateChanges(root: string, state: WorktreeState, changes: Change[]): Evaluation {
   const code = changes.filter((change) => change.class === "code");
   const docs = changes.filter((change) => change.class === "doc");
+  const requiredReviewPath = code.find(requiresReview)?.path;
   const checkFingerprint = fingerprint(code);
   const reviewFingerprint = fingerprint([...code, ...docs]);
   const missing: Missing[] = [];
@@ -362,7 +375,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
         item: "check",
         detail: failed ? `final-check 失敗（exit ${last?.exit_code ?? 1}）：${displayText(last?.command ?? "")}` : !record ? "目前的程式碼沒有 final-check 紀錄" : "目前的程式碼沒有通過的 final-check 紀錄（程式在上次檢查後又改過）",
         remedy: failed
-          ? `程式沒改（例如失敗來自環境或網路）：直接重跑 ${remedyCommand(root, "final-check", '--command "<同一組指令>"')}；改了程式：先做只審修正的 delta review（${remedyCommand(root, "review-mark", "--prepare")}，派 reviewer 後記錄結果），review 全部通過後再重跑 ${remedyCommand(root, "final-check", '--command "<同一組指令>"')}`
+          ? `程式沒改就直接重跑 ${remedyCommand(root, "final-check", '--command "<同一組指令>"')}，改了程式先做 delta review 再跑 final-check`
           : `review 通過後執行 ${remedyCommand(root, "final-check", '--command "<專案完整檢查的指令>"')}`
       });
     }
@@ -374,36 +387,37 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
   // the same code, every review it needs had passed there, and documents carry no logic. A record at the current fingerprint
   // (a fail recorded after the document edit, say) is the latest one, so it is judged by the ordinary rules instead.
   const last = state.reviews.at(-1);
-  const carried = code.length > 0 && !!last && last.fingerprint !== reviewFingerprint && last.check_fingerprint === checkFingerprint && reviewsSatisfied(state, last.fingerprint, securityRequired);
+  const carried = code.length > 0 && !!last && (!requiredReviewPath || last.kind !== "skip") && last.fingerprint !== reviewFingerprint && last.check_fingerprint === checkFingerprint && reviewsSatisfied(state, last.fingerprint, securityRequired);
   // The latest record at the current fingerprint decides.
   const currentReviews = code.length && !carried ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint) : [];
   const latest = currentReviews.at(-1);
+  const reviewSkipped = !requiredReviewPath && (carried ? last : latest)?.kind === "skip";
   const missingReviewRoles: ReviewRole[] = [];
   if (code.length && !carried) {
-    const codeOk = latest?.kind === "skip" || codeReviewPassed(state, reviewFingerprint);
+    const codeOk = reviewSkipped || codeReviewPassed(state, reviewFingerprint);
     if (!codeOk) {
       const codeReview = currentReviews.filter(isReview).filter((record) => (record.role ?? "code") === "code").at(-1);
       missingReviewRoles.push("code");
       missing.push({
         item: "review",
-        detail: codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-        remedy: `${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)} 取得 brief（寫目標與規格章節，或已確認的規格與例子；同一個基準下第二次起可省略），派 reviewer 後 ${remedyCommand(root, "review-mark", "--result pass --summary \"<review 結果摘要>\" --security-boundary yes|no")}（有要修的 finding 時用 --result fail 記錄；Claude 的 hook 讀到 reviewer 的資安邊界回報時 --security-boundary 可省略；僅限純非邏輯變更或低風險邏輯小修改自查：${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")}）`
+        detail: requiredReviewPath && latest?.kind === "skip" ? `${displayText(requiredReviewPath)} 不可略過 review，舊紀錄無效` : codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
+        remedy: `${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)} 取得 brief，派 reviewer 後用 ${remedyCommand(root, "review-mark", '--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${requiredReviewPath || securityRequired || codeReview ? "" : '。符合自查或純非邏輯條件才可用 --skip-reason "<理由>"'}`
       });
     } else if (securityRequired) {
       const securityReview = currentReviews.filter(isReview).filter((record) => record.role === "security").at(-1);
-      if (securityReview?.result !== "pass" && !skipCarriesSecurity(state, reviewFingerprint)) {
+      if (securityReview?.result !== "pass" && !(reviewSkipped && skipCarriesSecurity(state, reviewFingerprint))) {
         missingReviewRoles.push("security");
         missing.push({
           item: "review",
           detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
           remedy: !codeReviewPassed(state, reviewFingerprint)
             ? `目前的變更只有 --skip-reason、沒有 code review 的 pass 紀錄，而 security 的 prepare 要在 code review 通過後才能執行：先做 code review（${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)}，派 code-reviewer 後記錄 --result pass），再執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`
-            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派出 security-reviewer 獨立審查（brief 由 hook 換入；Codex 與 Antigravity 把任務檔路徑與識別碼或完整 brief 交給 reviewer）；沒有 finding 時執行 ${remedyCommand(root, "review-mark", "--result pass --role security --summary \"<沒有 finding>\"")}；有 finding 時先用 ${remedyCommand(root, "review-mark", "--result fail --role security --summary \"<findings>\"")} 記錄，修正後照一般流程重新 review（code 與 security 各一輪 delta）`
+            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派 security-reviewer，執行 ${remedyCommand(root, "review-mark", '--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後照一般流程重新 review`
         });
       }
     }
   }
-  return { changes, code, docs, checkFingerprint, reviewFingerprint, securityReviewRequired: securityRequired, missing, missingReviewRoles, passed: missing.length === 0 };
+  return { changes, code, docs, checkFingerprint, reviewFingerprint, securityReviewRequired: securityRequired, requiredReviewPath, reviewSkipped, missing, missingReviewRoles, passed: missing.length === 0 };
 }
 
 export function evaluate(root: string, repo: string, state: WorktreeState): Evaluation {
@@ -418,7 +432,9 @@ export function reviewsInProgress(state: WorktreeState, evaluation: Evaluation):
   const prepared = state.prepared;
   const roles = evaluation.missingReviewRoles;
   if (!roles.length || !prepared || prepared.baseline_rebuilt || prepared.fingerprint !== evaluation.reviewFingerprint) return [];
-  const answered = (role: ReviewRole): boolean => state.reviews.some((record) => record.kind === "review" && (record.role ?? "code") === role && record.fingerprint === prepared.fingerprint && record.at >= prepared.at);
+  const answered = (role: ReviewRole): boolean => state.reviews.some((record) =>
+    record.fingerprint === prepared.fingerprint && record.at >= prepared.at &&
+    (record.kind === "skip" ? !!evaluation.requiredReviewPath : (record.role ?? "code") === role));
   return roles.every((role) => prepared.roles?.[role] && !answered(role)) ? roles : [];
 }
 
@@ -634,29 +650,16 @@ export function workflowDirectory(root: string, repo: string): string {
   return join(homedir(), ".agents", "skills", "workflow");
 }
 
-// Read-only Lookup reminder: project documents that cover the changed paths, and changed paths no
-// document covers (tests, generated files and repository metadata excluded). Nothing is recorded.
-// related_unindexed walks the repository for Markdown, so only callers that can afford it ask for it;
-// the stop hook, which runs under a time budget, does not.
-type Lookup = { docs: { path: string; description: string; doc_type?: string; description_missing?: true; matched_by: string[] }[]; uncovered: string[]; related_unindexed?: JsonObject[]; related_unindexed_truncated?: number };
-export function docLookup(repo: string, paths: string[], withUnindexed = false, unindexedLimit?: number): Lookup {
-  const found = lookupDocs(repo, DOC_ROOT, paths) as unknown as Lookup;
-  return {
-    docs: found.docs.map(({ path, description, doc_type, description_missing, matched_by }) => ({ path: relative(repo, path).replaceAll("\\", "/"), description, ...(doc_type ? { doc_type } : {}), ...(description_missing ? { description_missing } : {}), matched_by })),
-    uncovered: found.uncovered.filter((path) => !isDocExemptPath(path)),
-    ...(withUnindexed ? (relatedUnindexed(repo, DOC_ROOT, paths, undefined, unindexedLimit) as unknown as Partial<Lookup>) : {})
-  };
-}
-
 // Every document to read for changed paths, no cap: the ones whose card covers a path first, then documents that only
 // mention it. What the brief lists and what a Claude or Codex edit gets next to its result.
 export function relatedDocs(repo: string, paths: string[], expand?: ReadonlySet<string>): DocRef[] {
-  const found = docLookup(repo, paths, true, Infinity);
+  const docs = lookupDocs(repo, DOC_ROOT, paths).docs as { path: string; description: string; matched_by: string[] }[];
+  const unindexed = relatedUnindexed(repo, DOC_ROOT, paths, undefined, Infinity).related_unindexed as JsonObject[];
   return [
-    ...found.docs.map((doc): DocRef => ({
-      path: doc.path, kind: "covers",
+    ...docs.map((doc): DocRef => ({
+      path: relative(repo, doc.path).replaceAll("\\", "/"), kind: "covers",
       description: !expand || doc.matched_by.some(path => expand.has(path)) ? doc.description : ""
     })),
-    ...(found.related_unindexed ?? []).map((doc): DocRef => ({ path: String(doc.path), description: String(doc.title), kind: "unindexed" }))
+    ...unindexed.map((doc): DocRef => ({ path: String(doc.path), description: String(doc.title), kind: "unindexed" }))
   ];
 }

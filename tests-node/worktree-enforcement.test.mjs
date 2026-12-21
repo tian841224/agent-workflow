@@ -495,6 +495,107 @@ test("final-check is refused until the review has passed, and names the roles th
   assert.equal(blocked(box.stop()), false);
 });
 
+for (const path of ["docs/upgrade/sql/create.SQL", "db/migrations/001.ts", "docs/upgrade/config/GS/config.yaml", "config/app.json", ".github/workflows/deploy.yml", "vite.config.ts", ".env.local", "Jenkinsfile"]) {
+  test("review skip refuses protected path " + path, (t) => {
+    const box = sandbox(t);
+    box.start();
+    box.write("README.md", "# Upgrade guide\n");
+    box.write(path, "change\n");
+    const skip = box.cli(["review-mark", "--skip-reason", "只改升級說明"]);
+    assert.notEqual(skip.status, 0);
+    assert.equal(skip.json.valid, false);
+    assert.ok(skip.json.errors[0].includes(path));
+    assert.match(skip.json.errors[0], /review-mark --prepare/);
+    assert.notEqual(box.pass().status, 0);
+    const held = box.stop();
+    assert.equal(held.decision, "block");
+    assert.doesNotMatch(held.reason, /--skip-reason/);
+    assert.equal(box.review().status, 0);
+    assert.equal(box.pass().status, 0);
+    assert.equal(blocked(box.stop()), false);
+  });
+}
+
+test("review skip refuses common rc files, jsconfig and migrate paths", (t) => {
+  const box = sandbox(t);
+  box.start();
+  const accepted = [];
+  for (const path of [".npmrc", ".prettierrc.json", "jsconfig.json", "db/migrate/202612210001_create_users.rb"]) {
+    box.write(path, "change\n");
+    const skip = box.cli(["review-mark", "--skip-reason", "只改文件"]);
+    if (skip.status === 0 || !skip.json.errors[0].includes(path)) accepted.push(path);
+    rmSync(join(box.repo, path));
+  }
+  assert.deepEqual(accepted, []);
+});
+
+test("review skip from a previous version cannot clear SQL even after a document edit", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("db/change.sql", "ALTER TABLE users ADD name TEXT;\n");
+  assert.equal(box.review().status, 0);
+  assert.equal(box.pass().status, 0);
+  const state = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+  const { fingerprint, check_fingerprint, at } = state.reviews[0];
+  state.reviews = [{ kind: "skip", reason: "舊版略過", fingerprint, check_fingerprint, at }];
+  writeFileSync(box.stateFile(), JSON.stringify(state));
+  assert.notEqual(box.pass().status, 0);
+  assert.match(box.stop().reason, /不可略過 review/);
+  state.prepared = null;
+  writeFileSync(box.stateFile(), JSON.stringify(state));
+  assert.equal(box.stop().decision, "block");
+  assert.equal(box.prepare().status, 0);
+  assert.match(box.stop().systemMessage, /code review 進行中/);
+  box.write("progress.md", "done\n");
+  assert.notEqual(box.pass().status, 0);
+  assert.equal(box.stop().decision, "block");
+});
+
+test("concise Stop reports failed check and completed reviews without the file list or Lookup", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  for (let i = 0; i < 14; i++) box.write("src/other" + i + ".js", "export {};\n");
+  assert.equal(box.review("reviewed", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  assert.equal(box.fail().status, 3);
+  const held = box.stop();
+  assert.equal(held.decision, "block");
+  assert.match(held.reason, /分支 main/);
+  assert.match(held.reason, /exit 3.*node check\.js/);
+  assert.match(held.reason, /Code Review、Security Review 已通過/);
+  assert.doesNotMatch(held.reason, /Lookup|docs\/modules|src\/|--skip-reason/);
+  assert.ok(held.reason.length < 360, held.reason);
+});
+
+test("concise Stop keeps review scope short and never reports a skip as a review pass", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "// comment\n");
+  for (const name of ["b", "c", "d"]) box.write("src/" + name + ".js", "// comment\n");
+  const initial = box.stop().reason;
+  assert.match(initial, /src\/app\.js、src\/b\.js、src\/c\.js 等 4 個/);
+  assert.match(initial, /--skip-reason/);
+  assert.doesNotMatch(initial, /src\/d\.js|Lookup|docs\/modules|已通過/);
+  assert.equal(box.cli(["review-mark", "--skip-reason", "純註解"]).status, 0);
+  assert.equal(box.fail().status, 3);
+  const failed = box.stop().reason;
+  assert.match(failed, /已記錄略過審查/);
+  assert.doesNotMatch(failed, /Review 已通過/);
+});
+
+test("appending progress after final-check preserves full review and check evidence", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("db/change.sql", "ALTER TABLE users ADD name TEXT;\n");
+  assert.notEqual(box.cli(["review-mark", "--skip-reason", "只改文件"]).status, 0);
+  assert.equal(box.review("reviewed", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  assert.equal(box.pass().status, 0);
+  box.write("docs/progress/log.md", "Verified\n");
+  assert.equal(blocked(box.stop()), false);
+});
+
 test("a skip record satisfies the review condition for final-check", (t) => {
   const box = sandbox(t);
   box.start();
@@ -1367,6 +1468,7 @@ test("a code review that judges the change to touch the security boundary requir
   assert.match(held.reason, /--role security/);
   assert.match(held.reason, /code reviewer 判斷這次改動涉及資安邊界/);
   assert.match(held.reason, /修正後照一般流程重新 review/);
+  assert.match(held.reason, /--result pass --role security --summary/);
   const refused = box.pass();
   assert.notEqual(refused.status, 0, "the final check waits for the security review too");
   assert.match(refused.json.errors[0], /缺少：security/);

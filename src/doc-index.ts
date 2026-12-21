@@ -152,24 +152,6 @@ export function lookupDocs(root: string, docRoot: string, requestedPaths: string
   return { docs: mapped, overview_candidates, uncovered: requested.filter((path) => !matched.has(normalizeRepoPath(path))) } as unknown as JsonObject;
 }
 
-// Paths that do not warrant a standalone module document: docs themselves, test suites, generated
-// code/build output, agent/CI configuration, and root repository metadata/lockfiles.
-const DOC_EXEMPT_PATTERNS: RegExp[] = [
-  /^docs\//i,
-  /(?:^|\/)(?:tests?|__tests__|tests-node)\//i,
-  /(?:_test\.go|\.(?:test|spec)\.[a-z0-9]+)$/i,
-  /(?:^|\/)(?:sqlcgen|generated|__generated__|dist|build)\//i,
-  /\.pb\.go$/i,
-  /(?:^|\/)\.(?:claude|codex|gemini|agents|github)\//i,
-  /^(?:AGENTS|CLAUDE|README|CHANGELOG|LICENSE)\.md$/i,
-  /^(?:Makefile|Dockerfile|sqlc\.yaml|go\.mod|go\.sum|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig\.json|eslint\.config\.[a-z]+)$/i
-];
-
-export function isDocExemptPath(path: string): boolean {
-  const normalized = path.replaceAll("\\", "/").replace(/^\.\//, "");
-  return DOC_EXEMPT_PATTERNS.some((pattern) => pattern.test(normalized));
-}
-
 // Project documents that predate the workflow have no card, so `covers` never routes an agent to
 // them. Lookup lists the Markdown under docs/ and every README whose text names a changed path, its
 // directory or the directory's name, and leaves it to the agent whether any of them matters.
@@ -177,7 +159,7 @@ const UNINDEXED_LIMIT = 5;
 const UNINDEXED_FILE_LIMIT_BYTES = 256 * 1024;
 const UNINDEXED_MATCH_LENGTH = 200;
 const UNINDEXED_TITLE_LENGTH = 120;
-const UNINDEXED_SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "vendor", "dist", "build", "target", "coverage", ".venv", "venv", "__pycache__", ".next", ".cache"]);
+const UNINDEXED_SKIPPED_DIRECTORIES = new Set([".git", ".worktrees", "node_modules", "vendor", "dist", "build", "target", "coverage", ".venv", "venv", "__pycache__", ".next", ".cache"]);
 // Directory names too common to say anything about the change; names under 4 characters are skipped as well.
 const GENERIC_NAMES = new Set(["src", "lib", "internal", "cmd", "test", "tests", "docs", "pkg", "app", "apps", "main", "common", "util", "utils", "core", "build", "dist", "scripts", "config", "public", "assets", "packages", "modules", "module", "shared", "types", "services", "service", "components", "models", "model", "server", "client", "handlers", "handler", "controllers", "routes", "pages", "views", "helpers", "plugins", "tools", "examples", "static", "templates", "migrations", "middleware"]);
 // Directory entries visited before the walk gives up. Lookup runs interactively and a monorepo can hold
