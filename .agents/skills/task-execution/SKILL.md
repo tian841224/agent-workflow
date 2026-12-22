@@ -18,7 +18,7 @@ description: "查詢下一個任務、接手、恢復指定 Issue 或持續處�
 ## 執行一件工作
 
 1. 依 [knowledge-management](../knowledge-management/SKILL.md) 沿用認領時已核對的固定版本內容，補讀尚未展開的引用，比對元件本地商業規則、相關實作與任務指定版本的共用規格，核對元件開發規範。從使用者確認過的規格與例子開始，任務文字及 Ready 標籤本身不能替代確認。
-2. 依 [workflow](../workflow/SKILL.md) 在目標 repo 實作。把驗收條件逐項對應到測試，先紅後綠。跨端依固定版 OpenAPI 建立前端 mock、驗證後端回應與錯誤，再對一次性環境做整合與端到端測試。mock 通過只代表單端驗證。
+2. 依 [workflow](../workflow/SKILL.md) 在目標 repo 實作。把驗收條件逐項對應到測試，依 [TDD 流程](../testing/SKILL.md#tdd-流程) 驗證。跨端依固定版 OpenAPI 建立前端 mock、驗證後端回應與錯誤，再對一次性環境做整合與端到端測試。mock 通過只代表單端驗證。
 3. 牽涉畫面時執行 [Playwright 驗收](../design-management/references/verification.md)。交付前比對規格、API 和設計版本，若影響工作，保留成果並依任務狀態表重新規劃。同步受影響的知識與本地文件，每個有改動的 repo 各自完成獨立 review 與最後檢查。
 4. 依實作 repo 的協作方式和 [PR 規範](../git-commit/pull-request.md) 準備 PR／MR，說明變更影響與驗證缺口，在摘要後附上關聯任務與規格版本。提交、推送、建立 PR／MR 與合併分別核對授權和環境限制。未取得 PR／MR 或缺少合併證據時，依[狀態表](../project-management/SKILL.md#狀態與恢復)保留未完成狀態。
 

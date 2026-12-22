@@ -53,7 +53,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 主對話是單一 agent loop：讀取、規劃、實作與驗證預設由它自己完成，只有 [AGENTS.md](../AGENTS.md) 的「Subagent」段落列出的情況才派平台原生 subagent。何時派、怎麼派（模型級別、brief、核對回報）皆由該段落決定，三個平台採用同一套規則；模型由主 agent 依任務需要的判斷量選擇，runtime 不記錄也不檢查是否委派或用了哪個模型。
 
-整合、檢查紀錄與 review 由主 agent 負責；沒有可用原生 subagent 的平台循序執行。
+主 agent 負責整合、記錄檢查與派工。需要獨立審查時，每輪、每個角色都要另派全新的 reviewer。
 
 `code-reviewer` 與 `security-reviewer` 是 Claude Code 與 Codex 的原生 agent 類型，Installer 只安裝這兩個 reviewer 定義檔，由 `review-guard` 的 `PreToolUse` hook 強制唯讀，見 [platform hooks](modules/platform-hooks.md)。Antigravity 沒有定義檔與強制，以 brief 的唯讀要求約束。
 
@@ -68,7 +68,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 三件事本框架明確不保證：
 
 - **規格是否經使用者確認**：規格確認留在對話裡，runtime 不記錄核准。「非小修改未確認前不動手」是 `AGENTS.md` 的規則。`review-mark --prepare --spec` 的檔案或文字由主 agent 提供，系統不驗證它是不是使用者的原文；reviewer 拿到的需求與規格，可信度就是主 agent 抄錄的誠實程度。
-- **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交，runtime 不檢查這一輪是否真的派了獨立 subagent，也不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief）。唯一讀回的是 code reviewer 回報最後一行的資安邊界判斷，它決定結束前是否要多一次 security review；沒有 hook 讀回時改信主 agent 帶的 `--security-boundary`，系統無法驗證。犧牲一處：漏派 security review 取決於 code reviewer 的判斷。判斷來源與 security finding 後的流程見 [workflow runtime](modules/workflow-runtime.md)；沒有 subagent 的平台由主 agent 執行並在結束回報標明。
+- **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交，runtime 不檢查這一輪是否真的派了獨立 subagent，也不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief）。唯一讀回的是 code reviewer 回報最後一行的資安邊界判斷，它決定結束前是否要多一次 security review；沒有 hook 讀回時改信主 agent 帶的 `--security-boundary`，系統無法驗證。犧牲一處：漏派 security review 取決於 code reviewer 的判斷。判斷來源與 security finding 後的流程見 [workflow runtime](modules/workflow-runtime.md)。無法派獨立 reviewer 時，依 [review](../.agents/skills/workflow/review.md) 保留未完成狀態。
 - **暫停理由是否合理**：`pause` 只記錄理由並讓下一次結束放行一次，不過濾內容。哪些不算暫停寫在 workflow skill，理由寫進結束回報由使用者判斷。agent 在開發完畢時宣告暫停是已知的漏洞，百分之百的保證要靠提交時的 CI。
 
 開發中的測試選得夠不夠、TDD 順序是否正確、碰到哪些風險，由 agent 判斷、reviewer 核對；最後的檢查由 runtime 決定範圍並確認通過。

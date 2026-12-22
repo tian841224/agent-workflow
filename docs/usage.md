@@ -64,7 +64,11 @@ Claude 與 Codex 的編輯 hook 依程式檔實際路徑提示相關文件。同
 
 ## 派原生 subagent
 
-何時派 subagent、模型級別、brief 與核對回報依 [AGENTS.md](../AGENTS.md) 的「Subagent」段落；其餘工作由主對話自己完成，避免交接遺失細節。Claude 與 Codex 以 `code-reviewer` agent 類型派 reviewer，Antigravity 沒有這個類型，用一般 subagent 並在 brief 要求只讀；code reviewer 在回報最後一行寫「資安邊界：是／否＋依據」，判斷是「是」時，code review 通過後再以 `security-reviewer` 派一次。這兩種類型由 hook 限制為唯讀；改用其他類型（含 Antigravity 的一般 subagent）時沒有這個限制，只靠 brief 的要求。reviewer 只看 `review-mark --prepare` 產生的 brief（目標與規格、unified diff `.patch` 與修改前副本、相關文件、依改動裁剪後的檢查表、回報格式）：Claude 的 hook 把派工的 prompt 換成 brief 並讀取資安邊界那一行，Codex 與 Antigravity 可交付含識別碼的任務檔路徑或原樣傳遞全文，由主 agent 在記錄結果時用 `--security-boundary yes|no` 照 reviewer 的判斷填寫（系統無法驗證這個值）。security 有 finding 時，先記 `--result fail --role security`，修正後照一般流程再做 code 與 security 各一輪 delta review。沒有原生 subagent 的平台由主 agent 另開一次只讀的 review，並在結束回報標明。
+依 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定何時派工與選用的模型。進入[獨立審查](../.agents/skills/workflow/review.md)後，每輪、每個角色都新開一個不繼承主對話的 reviewer。無法派工時保留未完成狀態，主對話不得代審。Claude 與 Codex 用 `code-reviewer`、`security-reviewer`，由 hook 限制唯讀。Antigravity 用一般 subagent，靠 brief 要求唯讀。
+
+reviewer 只接收 `review-mark --prepare` 產生的 brief。Claude 的 hook 換入 brief 並讀回資安邊界判斷。Codex 與 Antigravity 可交付任務檔識別碼與路徑或原樣傳遞全文，由主 agent 依 reviewer 的判斷填寫 `--security-boundary yes|no`，系統無法驗證這個值。
+
+觸及資安邊界時，code review 通過後再做 security review。資安審查有 finding 時，先記 `--result fail --role security`，修正後依序做 code 與 security 的差異審查，各自從該角色上次審查的版本開始比對。
 
 ## 記憶
 
