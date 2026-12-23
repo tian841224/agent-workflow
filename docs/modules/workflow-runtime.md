@@ -19,7 +19,13 @@ covers:
   - src/project-doc.ts
   - src/doc-index.ts
   - src/contract-lint.ts
-  - tests-node/worktree-enforcement.test.mjs
+  - tests-node/worktree-baseline.test.mjs
+  - tests-node/worktree-lock.test.mjs
+  - tests-node/worktree-review.test.mjs
+  - tests-node/worktree-security-review.test.mjs
+  - tests-node/worktree-sessions.test.mjs
+  - tests-node/worktree-stop.test.mjs
+  - tests-node/helpers/worktree.mjs
   - tests-node/review-brief.test.mjs
   - tests-node/memory.test.mjs
   - tests-node/scratch.test.mjs
