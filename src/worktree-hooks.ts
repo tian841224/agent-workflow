@@ -31,8 +31,8 @@ function missingSummary(evaluation: Evaluation): string {
 
 // Stop can run in the launch directory even when a tool ran in another worktree of the project, and only a matching session id
 // is evidence there. `open` holds the stop; `notes` are read when it is let through: a pause recorded there, a self review that
-// finished the work there, or a review under way there. The other states are read, never written, so their pauses and baselines
-// stay as they are.
+// finished the work there, or a review or a background final check under way there. The other states are read, never written,
+// so their pauses and baselines stay as they are.
 function unfinishedElsewhere(root: string, repo: string, state: WorktreeState, payload: JsonObject): { open: Missing[]; notes: (() => string | undefined)[] } {
   const open: Missing[] = [], notes: (() => string | undefined)[] = [];
   const session = hookSessionId(payload);
@@ -51,6 +51,7 @@ function unfinishedElsewhere(root: string, repo: string, state: WorktreeState, p
       if (selfReview && pending.passed && !other.unconfirmed_paths) { notes.push(() => tellOnce(state, payload, selfReview.at, `${place}${selfReviewNotice(selfReview)}`)); continue; }
       const waiting = reviewsInProgress(other, pending);
       if (waiting.length) { notes.push(() => `${place}的 ${waiting.join("、")} review 進行中，任務未完成；不要宣告完成。`); continue; }
+      if (finalCheckRunning(payload, pending)) { notes.push(() => `${place}的 final-check 執行中，任務未完成；不要宣告完成。`); continue; }
       open.push({
         item: "worktree",
         detail: `本對話在${place}仍有未完成的變更，目前 Hook 位於 ${displayText(repo)}。`,
@@ -70,11 +71,20 @@ function isForeignSession(state: WorktreeState, payload: JsonObject, antigravity
   return !list.includes(sessionId) && !list.includes(ANY_SESSION);
 }
 
-// Claude lists the tasks still in flight in the Stop payload; the other platforms send no such field.
-function backgroundSubagents(payload: JsonObject): number {
+// Claude lists the tasks still in flight in the Stop payload and resumes the turn when one ends; the other platforms send
+// no such field, and nothing would resume them.
+function runningTasks(payload: JsonObject, type: string): JsonObject[] {
   const tasks = payload.background_tasks;
-  if (!Array.isArray(tasks)) return 0;
-  return tasks.filter((task) => task && typeof task === "object" && !Array.isArray(task) && task.type === "subagent" && task.status === "running").length;
+  if (!Array.isArray(tasks)) return [];
+  return tasks.filter((task): task is JsonObject => !!task && typeof task === "object" && !Array.isArray(task) && task.type === type && task.status === "running");
+}
+
+// A final check running in the background over a change whose review has passed: one started before that is refused at
+// once, and a review missing now means the code changed under it, so its result will not count. The payload does not say
+// which worktree it runs for; the turn resumes when it ends, and whatever is still open is held then.
+function finalCheckRunning(payload: JsonObject, evaluation: Evaluation): boolean {
+  return !evaluation.missingReviewRoles.length
+    && runningTasks(payload, "shell").some((task) => /\bagent-workflow\S*\s+final-check\b/.test(String(task.command ?? "")));
 }
 
 const selfReviewNotice = (review: NonNullable<Evaluation["selfReview"]>): string =>
@@ -266,8 +276,12 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         state.stop_blocks = null;
         return release(`agent-workflow stop-check：${waiting.join("、")} review 進行中（${state.prepared!.at} prepare），結果記錄前任務未完成。reviewer 回報後記錄結果，review 全部通過後執行 final-check 再做結束回報；不要宣告完成。`);
       }
+      if (!mismatch && finalCheckRunning(payload, evaluation)) {
+        state.stop_blocks = null;
+        return release("agent-workflow stop-check：final-check 執行中，任務未完成，已先放行。結束後確認結果再做結束回報；不要宣告完成。");
+      }
       // A subagent still working keeps changing the code, so no record made now would hold; Claude resumes the turn when it ends.
-      const running = backgroundSubagents(payload);
+      const running = runningTasks(payload, "subagent").length;
       if (running) {
         state.stop_blocks = null;
         return release(`agent-workflow stop-check：${running} 個背景 subagent 執行中，任務未完成，已先放行。完成後繼續檢查與 review；不要宣告完成。`);

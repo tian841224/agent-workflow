@@ -43,7 +43,7 @@ const managedLines = (entry) => {
 
 // The Codex block is a pointer to the canonical file; it carries no shared rule text.
 function assertCodexEntrypoint(entry, canonicalFile) {
-  const pointer = `開始任何工作前，先完整讀取 \`${canonicalFile}\` 並遵守其中的共用規則。僅當能確認本次對話已載入該檔目前的完整內容（含自訂文字）時才可沿用，版本號相同不足以判定。`;
+  const pointer = `開始任何工作前，先完整讀取 \`${canonicalFile}\` 並遵守其中的共用規則。僅當能確認本次對話已載入該檔目前的完整內容（含自訂文字）時才可沿用，版本號相同不足以判定。code-reviewer 與 security-reviewer 不讀該檔，只依自己的定義與收到的 review brief 審查。`;
   assert.equal(entry, `<!-- agent-workflow v8 managed:start -->\n${pointer}\n<!-- agent-workflow v8 managed:end -->\n`);
   assert.doesNotMatch(entry, SHARED_RULE);
 }

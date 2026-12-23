@@ -846,9 +846,9 @@ export async function install(options: InstallOptions): Promise<number> {
     .map((record) => basename(record.path));
   const presentSkills = [...new Set([...exposures.map((exposure) => exposure.name), ...retainedPlatformSkills])];
   // Claude and Antigravity import the canonical rules. Codex has no import syntax and loads a single global
-  // file, so its block tells the agent to read the canonical file.
+  // file, so its block tells the agent to read the canonical file. A reviewer gets every rule it needs from its definition and brief.
   const entryImports = new Map<string, string>();
-  if (selected.includes("Codex")) entryImports.set(join(targetRoots.Codex, platforms.Codex.entrypoint), `開始任何工作前，先完整讀取 \`${join(canonical, "AGENTS.md")}\` 並遵守其中的共用規則。僅當能確認本次對話已載入該檔目前的完整內容（含自訂文字）時才可沿用，版本號相同不足以判定。`);
+  if (selected.includes("Codex")) entryImports.set(join(targetRoots.Codex, platforms.Codex.entrypoint), `開始任何工作前，先完整讀取 \`${join(canonical, "AGENTS.md")}\` 並遵守其中的共用規則。僅當能確認本次對話已載入該檔目前的完整內容（含自訂文字）時才可沿用，版本號相同不足以判定。code-reviewer 與 security-reviewer 不讀該檔，只依自己的定義與收到的 review brief 審查。`);
   for (const platform of ["Claude", "Antigravity"] as const) {
     if (!selected.includes(platform)) continue;
     const entry = join(targetRoots[platform], platforms[platform].entrypoint);

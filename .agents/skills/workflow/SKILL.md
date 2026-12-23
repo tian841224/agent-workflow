@@ -10,7 +10,7 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 - **開發完畢**：有 `pass` 的 review 紀錄（涉及資安邊界時另有 `--role security` 的 `pass`）或主對話自審的 `--skip-reason` 紀錄，且以目前的程式執行的 `agent-workflow final-check` 通過。
 - **暫停**：已執行 `agent-workflow pause --reason "<理由>"`。程式再修改，或重新執行 review、final-check 後失效，只涵蓋記錄暫停的那個工作樹。
 
-review 已 `--prepare`、尚未記錄結果，或背景 subagent 執行中時，hook 先放行回合，此時不宣告完成。
+review 已 `--prepare`、尚未記錄結果，或 Claude Code 的背景 subagent、背景 `final-check` 執行中時，hook 先放行回合，此時不宣告完成。
 
 ## 流程
 
