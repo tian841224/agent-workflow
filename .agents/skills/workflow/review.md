@@ -14,7 +14,7 @@ UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的內
 
 ## 每一輪
 
-1. 準備 `agent-workflow review-mark --prepare --spec "<目標與規格章節>"`，依下一步選擇輸出方式。已有規格寫一句目標、路徑與章節。口頭確認才寫規格與具體例子，長文可給檔案路徑。相同基準下僅第一次或規格變動時帶 `--spec`。
+1. 準備 `agent-workflow review-mark --prepare --spec "<目標與規格章節>"`，依下一步選擇輸出方式。已有規格寫一句目標、路徑與章節。規格只在對話中時才寫規格與具體例子，長文可給檔案路徑。相同基準下僅第一次或規格變動時帶 `--spec`。
 2. 派 reviewer：
    - **Claude Code**：確認派工 hook 啟用時加 `--brief-output hook`，以 `code-reviewer` 派工。hook 會換入全文，但不會清除 `resume`，派工時省略該欄位。背景執行時可先結束回合等通知，不宣告完成。
    - **Codex、Antigravity**：可讀本機檔案時加 `--brief-output file`。只交付 `briefs` 中的角色、識別碼和路徑，要求唯讀、核對首行並讀完該檔。Codex 用指定 reviewer 類型，Antigravity 用一般 subagent。無法讀取、識別不符或額外往返不划算時，重新準備並改用預設全文。
