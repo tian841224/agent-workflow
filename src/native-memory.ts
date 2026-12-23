@@ -16,7 +16,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { frontmatterBody, git, parseFrontmatter, sha256 } from "./core.js";
 
 export type MemoryPlatform = "claude" | "codex" | "gemini";
-export type MemoryEntry = { id: string; platform: MemoryPlatform; scope: "general" | "project" | "other-project"; title: string; body: string; path: string; updatedAt: string };
+export type MemoryEntry = { id: string; platform: MemoryPlatform; scope: "general" | "project" | "other-project"; title: string; body: string; excerpt?: string; path: string; updatedAt: string };
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_FILES_PER_ROOT = 256;
@@ -153,7 +153,9 @@ function codexEntries(cwd: string): MemoryEntry[] {
       const group = block.heading.replace(/^Task Group:\s*/i, "");
       if (appliesTo(block.body, [main, worktree])) {
         const item = entry("codex", "project", group, block.body, memoryPath, modified(memoryPath));
-        if (item) result.push(item);
+        // The rest of a group (task titles, rollout paths, keywords) serves finding it, so the hook injects these two alone.
+        const useful = sections(block.body, 2).filter((section) => /^(?:user preferences|reusable knowledge)$/i.test(section.heading.trim()));
+        if (item) result.push(useful.length ? { ...item, excerpt: singleLine(useful.map((section) => `${section.heading}：${section.body.trim()}`).join("\n")) } : item);
         continue;
       }
       const preferences = sections(block.body, 2).find((section) => /^user preferences$/i.test(section.heading.trim()));

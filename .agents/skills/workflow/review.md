@@ -2,7 +2,7 @@
 
 是否需要獨立審查依 [workflow](SKILL.md#流程)。進入獨立審查後，每輪、每個角色都新開一個唯讀 subagent，不接續舊 reviewer，也不繼承主對話（Codex 設 `fork_turns: "none"`）。無法獨立派工時，該輪維持未完成，依 [暫停](SKILL.md#暫停) 處理，主對話不得代審放行。
 
-所有必要審查通過後，只改純文件可沿用通過紀錄。其他修正依 [修正後的審查](#修正後的審查) 決定由誰審。
+審查之後的修改依 [修正後的審查](#修正後的審查) 決定由誰審。
 
 文件同步後做一次，時機與檢查的先後依 [testing](../testing/SKILL.md) 的測試流程。範圍只有本次開發產生的變更（含文件），不含使用者原有的修改或其他人的 commit；reviewer 可以讀任何需要的程式判斷影響，沒改到的呼叫端因本次修改而出錯，仍算本次的 finding。順帶看到的既有問題附帶一提，不算 finding。
 
@@ -31,42 +31,29 @@ UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 的內
 4. 記錄這一輪（從第 1 步到記錄之間不可再改程式或文件）：
    - 沒有要修的 finding：`agent-workflow review-mark --result pass --summary "<結論>"`。Claude 的 hook 會從 reviewer 交回的報告讀取最後一行的資安邊界判斷。Codex、Antigravity，或指令回報缺少這項判斷時，另加 `--security-boundary yes|no`，照 reviewer 回報的最後一行填。
    - 有要修的 finding：`--result fail --summary "<要修的 findings>"`（資安邊界同上）。按起因簡列位置、觸發條件與預期行為，保留各項等級。同角色下一輪的 brief 會帶入這份摘要與上輪以來的差異。
-   - 兩個 reviewer 同時審查時，兩份結果都記錄後才開始修正。
-5. 記錄 `fail` 後，依 [diagnosing-bugs](../diagnosing-bugs/SKILL.md#做法) 查同一起因影響的路徑。再次修正前先依 [多次修正收斂](../diagnosing-bugs/convergence.md) 判斷與前次的關係。處理完本輪所有要修的項目，依 [testing](../testing/SKILL.md#測試流程) 驗證，再依 [修正後的審查](#修正後的審查) 決定下一步。累計 3 次未通過時改依 [三次未通過](#三次未通過)。
+   - 輸出有 `next` 時照它做下一步。
+5. 記錄 `fail` 後，依 [diagnosing-bugs](../diagnosing-bugs/SKILL.md#做法) 查同一起因影響的路徑。再次修正前先依 [多次修正收斂](../diagnosing-bugs/convergence.md) 判斷與前次的關係。處理完本輪所有要修的項目，依 [testing](../testing/SKILL.md#測試流程) 驗證，再依 [修正後的審查](#修正後的審查) 送審。
 
 ## 三次未通過
 
-同一份修改（同一個基準）的 review 累計 3 次 `fail` 時停止修補。同一版本的 code 與 security 都沒過算一次。只剩文件或測試要改時仍可自審。
+同一份修改（同一個基準）的 review 累計 3 次 `fail` 時停止修補。同一版本的 code 與 security 都沒過算一次。只剩文件或測試要改時仍可自審。暫停與重新送審的指令見 `next`。
 
 1. 對照歷次 findings 與修正，找出共同原因：需求、設計前提或資訊來源哪裡不對。連續幾輪都在同一塊找到問題就是設計問題，不因細節不同而當成獨立問題重新起算。
-2. 執行 `agent-workflow pause --reason "<共同原因與待決定的方案>"`，向使用者說明共同原因、可選方案（包含縮小範圍或不做）、各自的代價與建議。
-3. 使用者確認新方案後更新規格與例子，實作並移除多餘的修補，再以 `agent-workflow review-mark --prepare --spec <重新確認的規格> --reconfirmed "<使用者確認的內容>"` 送審。次數從這裡重新計算。`--reconfirmed` 只能寫使用者本人的確認，agent 不得代填。
+2. 暫停，向使用者說明共同原因、可選方案（包含縮小範圍或不做）、各自的代價與建議。
+3. 使用者確認新方案後更新規格與例子，實作並移除多餘的修補再送審，次數從這裡重新計算。`--reconfirmed` 只能寫使用者本人的確認，agent 不得代填。
 
 ## 修正後的審查
 
-review 之後的修正，包含 final-check 失敗後的修正，由上往下取第一個符合的：
+review 或 `final-check` 未通過時，輸出的 `next` 依目前的紀錄列出可用的審查方式與指令，修正後取第一個符合的。是否碰到資安邊界依 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 的觸及點判斷。
 
-| 這次修正 | 做法 |
-|---|---|
-| 只改文件、測試、註解、文案或 log 文字，且不在下方的自審限制內 | 主對話確認後記錄 `agent-workflow review-mark --skip-reason "<各 finding 怎麼處理與測試結果>"`，不派 reviewer |
-| 含 SQL、migration、設定檔或 CI，而且這個基準已做過 security review | 兩者同時 |
-| 資安問題，只改漏洞本身 | `agent-workflow review-mark --prepare --role security --carry-code "<為什麼只影響漏洞本身>"`，只派 `security-reviewer` |
-| 資安問題，但動到介面、資料結構或共用函式 | 兩者同時 |
-| 一般問題，但碰到資安邊界 | 兩者同時 |
-| 一般問題，沒碰到資安邊界 | `agent-workflow review-mark --prepare`，只派 `code-reviewer` |
+審查通過後又修改時：
 
-- **自審的限制**：符合下列任一項時，只有純文件與測試的修正能自審，改到產品檔的註解、文案或 log 文字也要派 reviewer：
-  - 整批變更含 SQL、migration、設定檔或 CI。
-  - 涉及資安邊界，而 code review 沒有通過。
-  - security review 沒有通過。
-- **自審不能代替**：還沒做的第一次 security review，以及修正後送審中、尚未記錄結果的 security review 或兩者同時的 review。
-- **兩者同時**：先後執行 `--prepare` 與 `--prepare --role security`，在同一則回應派出兩個 reviewer。還沒做過 security review 時只派 `code-reviewer`，第一次 security review 等 code review 通過再做。
-- **補做**：code reviewer 判斷「資安邊界：是」時補做 security review，security reviewer 判斷「需要一般審查：是」時補做 code review。`--carry-code` 的結果缺少後者時，照回報最後一行加 `--code-review yes|no`。
+- 所有必要審查都通過，只改純文件：沿用通過紀錄。
+- 只改文件、測試、註解、文案或 log 文字：以 `agent-workflow review-mark --skip-reason "<自審結論與測試結果>"` 自審，被拒絕時依訊息改派 reviewer。
+- 其他：執行 `agent-workflow review-mark --prepare` 派 `code-reviewer`，記錄結果時會指出還缺的 security review。
 
 ## 資安 review
 
 code reviewer 判斷「資安邊界：是」時，code review 通過後、結束前要做 security review；判斷「否」不需要。「是」會留到完成 security review 為止，之後只看修正部分的 code review 回報「否」也不會取消。
 
-1. `agent-workflow review-mark --prepare --role security`，依上面第 2 步選擇輸出方式，派 `security-reviewer`。
-2. 沒有 finding：`agent-workflow review-mark --result pass --role security --summary "<結論>"`。
-3. 有 finding：修正前先記 `--result fail --role security --summary "<findings>"`，依上面第 5 步修正與驗證，再依 [修正後的審查](#修正後的審查) 派工。
+步驟同 [每一輪](#每一輪)：`--prepare` 與 `--result` 都加 `--role security`，派 `security-reviewer`，不加 `--security-boundary`。

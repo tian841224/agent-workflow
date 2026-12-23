@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { commitMarkerPath, hookSessionId, isSubagentNotification, JsonObject, output } from "./core.js";
+import { commitMarkerPath, hookSessionId, JsonObject, output, userPrompt } from "./core.js";
 
 // Uppercase abbreviations avoid matching "Mr." and lowercase "pr" in prose.
 const MENTION = /\b(?:commits?|push|rebase|squash|reword|pull request|merge request)\b|提交|推送|推上去|改寫歷史/i;
@@ -51,8 +51,7 @@ function notYetInjected(sessionId: string | undefined, files: string[]): string[
 
 export function collectCommitContext(payload: JsonObject, platform = "Claude"): string | undefined {
   if (platform.toLowerCase() === "antigravity") return undefined;
-  const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-  if (isSubagentNotification(prompt)) return undefined;
+  const prompt = userPrompt(payload);
   if (!MENTION.test(prompt) && !PR_OR_MR.test(prompt) && !REMOTE_PUSH.test(prompt)) return undefined;
   const skill = join(homedir(), ".agents", "skills", "git-commit");
   const files = commitFiles(prompt);

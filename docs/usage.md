@@ -72,7 +72,7 @@ Claude 與 Codex 的編輯 hook 依程式檔實際路徑提示相關文件。同
 
 reviewer 只接收 `review-mark --prepare` 產生的 brief。Claude 的 hook 換入 brief、記錄派工，並讀回報告最後一行的判斷；沒有派工就記錄結果會被拒絕。Codex 與 Antigravity 可交付任務檔識別碼與路徑或原樣傳遞全文，由主 agent 依 reviewer 的判斷填寫 `--security-boundary yes|no`，系統無法驗證這個值。
 
-觸及資安邊界時，code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。分工表見 [review](../.agents/skills/workflow/review.md#修正後的審查)。每個角色只從自己上次審查的版本開始比對。
+觸及資安邊界時，code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。review 或 `final-check` 未通過時，輸出的 `next` 會列出這次可用的做法與指令。每個角色只從自己上次審查的版本開始比對。
 
 ## 記憶
 
