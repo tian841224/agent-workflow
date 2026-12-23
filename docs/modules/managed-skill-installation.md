@@ -40,7 +40,7 @@ Codex 的全域入口 `~/.codex/AGENTS.md` 以絕對路徑指向 `~/.agents/AGEN
 
 - `skills.<name>.platforms` 是可選的非空平台清單，值為 `Claude`、`Codex`、`Antigravity`；省略時適用所有平台。無效清單使安裝失敗，避免錯誤設定被當成全平台安裝。
 - 選取的技能保存於 canonical `~/.agents/skills`；建立平台連結時套用清單，不連結整個 skills 根目錄。
-- 三個平台共用 12 個必裝技能，包含 `prompt-context`（與 `commit-context`）hook 會讀的 `git-commit`。標記 `bundle: "agentic-sdlc"` 的 5 個技能整組選裝，操作方式見[安裝與維護](../installation.md#ai-驅動的專案生命週期管理系統)。
+- 三個平台共用 12 個必裝技能，包含 `prompt-context`（與 `commit-context`）hook 會讀的 `git-commit`。標記 `bundle: "agentic-sdlc"` 的 5 個技能整組選裝，操作方式見[安裝與維護](../installation.md#ai-驅動的專案生命週期管理系統)。`model-upgrade` 是單獨選裝的技能，以 `platforms` 限定 Claude；它的紀錄含個人設定，只寫在 `~/.claude/backups/model-upgrade/`，不放進技能目錄，更新時才不會隨技能搬移或進入 repo。
 - Claude 的 install／repair 會把 `adapters/claude/settings.permissions.json` 的 `permissions.ask` 規則補進設定並記錄在 `managed-runtime.json`，uninstall 只移除記錄的規則；另補一條只涵蓋 review 內容副本目錄的 `permissions.allow` Read 規則，讓 Claude reviewer 讀得到副本；細節見 [platform hooks](platform-hooks.md)。
 - `retired_skills` 列出的技能不進入 catalog 或既有技能匯入流程，明確指定其名稱時依未知技能處理。清單包含早期移除的技能、v8 整併的 8 個技能，以及之後整併進 `AGENTS.md` 與 `diagnosing-bugs` 的 `delegation`、`fix-convergence`；完整名單以 manifest 為準。
 - Repair／Install 只處理選取平台的舊連結與普通副本。舊連結須符合前次納管路徑、目標及雜湊，且 canonical 完整內容未改動才移除。舊普通副本須所有檔案與目錄皆符合紀錄，才搬到 migrations 備份。使用者修改、額外內容、錯誤目標或未知來源保留，不重新匯入，輸出的 `retired_skills` 以 `preserved` 回報。dry-run 只回報 `planned`，未選取平台維持原狀。

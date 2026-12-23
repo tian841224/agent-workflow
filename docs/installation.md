@@ -82,6 +82,20 @@ Install／Repair 會將未改動且已無技能連結引用的受管退役技能
 
 安裝器保留既有 MCP 設定。名稱相同或以 `<名稱>-` 開頭（不分大小寫，例如 `penpot-cloud`）的設定視為已有，不另外新增預設項。若選取平台的 MCP 設定檔無法解析，安裝器會在寫入前停止並指出檔案，修正後即可重跑。`verify` 不測試 MCP 連線，請在平台的 MCP 清單確認工具可用。
 
+## model-upgrade
+
+Claude 推出新模型時用來檢查 Claude Code 設定的選裝技能，只裝在 Claude Code，`npm run setup` 不會詢問。`--skills` 是完整的選取清單，已裝生命週期管理系統時要一併列出，否則會被當成取消選裝：
+
+```powershell
+node dist/agent-workflow.mjs install --skills model-upgrade
+```
+
+```powershell
+node dist/agent-workflow.mjs install --skills model-upgrade,project-planning
+```
+
+第一行適用只裝核心的情況，第二行會連同生命週期管理系統整組保留。之後的 `repair` 沿用選擇。檢查紀錄與備份放在 `~/.claude/backups/model-upgrade/`，安裝與更新都不會動到。
+
 ## 更新與移除
 
 - 重跑 `npm run setup`（或 `agent-workflow repair`）即更新；`retired_skills` 列出的舊技能與舊版 hooks 會一併移除，使用者改過的檔案保留。

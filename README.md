@@ -88,6 +88,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |
 | [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
 | [localization-tw](.agents/skills/localization-tw/SKILL.md) | 處理翻譯或臺灣用語疑義，統一使用自然的臺灣繁體中文。 |
+| [model-upgrade](.agents/skills/model-upgrade/SKILL.md) | Claude 推出新模型時，查官方變更並檢查 Claude Code 設定是否過時。只裝在 Claude Code，需[另外指定](docs/installation.md#model-upgrade)。 |
 
 維護本 repo 時另有未納入安裝清單的 [writing-for-agents](.agents/skills/writing-for-agents/SKILL.md)，用於撰寫 agent 與 skill 指引。
 

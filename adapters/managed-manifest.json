@@ -99,6 +99,11 @@
     "localization-tw": {
       "required": true,
       "description": "進行翻譯、長篇在地化或臺灣用語有疑義時使用；一般中文回覆則依 `AGENTS.md` 的核心規則與 hook 注入的用詞清單撰寫。"
+    },
+    "model-upgrade": {
+      "required": false,
+      "platforms": ["Claude"],
+      "description": "使用者說「新模型」，或要因應 Claude 推出新模型檢查 Claude Code 設定是否過時時使用；查官方變更、檢查自己的設定、備份後修正，並記錄改動與否決。"
     }
   }
 }
