@@ -20,7 +20,7 @@ function delegationFixture(copySource = false, prefix) {
     for (const folder of ["adapters", ".agents"]) cpSync(folder, join(source, folder), { recursive: true });
     copyFileSync("AGENTS.md", join(source, "AGENTS.md"));
   }
-  const run = (action, target = "All", extra = [], bundle = join(source, "dist", "agent-workflow.mjs")) => spawnSync(process.execPath, [bundle, action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
+  const run = (action, target = "All", extra = [], bundle = join(source, "dist", "agent-workflow.mjs"), node = process.execPath) => spawnSync(node, [bundle, action, "--non-interactive", "--target-agent", target, "--state-root", join(root, "state"), "--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini"), ...extra], { cwd: source, encoding: "utf8", env: { ...isolatedHome(root), AGENT_WORKFLOW_STATE_ROOT: join(root, "state"), AGENT_WORKFLOW_CLI_DIR: join(root, "cli") } });
   return { root, source, run, manifestPath: join(source, "adapters", "managed-manifest.json") };
 }
 
@@ -1897,4 +1897,33 @@ test("canonical shared entrypoint never inherits unmanaged content from platform
   const canonicalEntry = join(root, "home", ".agents", "AGENTS.md");
   const installedCanonical = readFileSync(canonicalEntry, "utf8");
   assert.doesNotMatch(installedCanonical, /Antigravity 派工與協同規則/, "canonical ~/.agents/AGENTS.md must never contain Antigravity rules");
+});
+
+test("a reinstall keeps the hooks as they are when Node was only started through another casing of its path", { skip: process.platform !== "win32" && "only Windows paths ignore case" }, () => {
+  const { root, run } = delegationFixture();
+  const files = [join(root, "claude", "settings.json"), join(root, "codex", "hooks.json"), join(root, "gemini", "config", "hooks.json")];
+  assert.equal(run("install").status, 0);
+  const before = files.map((file) => readFileSync(file, "utf8"));
+  for (const node of [process.execPath.toLowerCase(), process.execPath.toUpperCase()]) {
+    const again = run("install", "All", [], undefined, node);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(JSON.parse(again.stdout).notices, [], node);
+    assert.deepEqual(files.map((file) => readFileSync(file, "utf8")), before, node);
+    assert.equal(run("verify").status, 0);
+  }
+});
+
+test("a reinstall from another Node moves the hooks to it", () => {
+  const { root, run } = delegationFixture();
+  assert.equal(run("install").status, 0);
+  const record = join(root, "state", "managed-runtime.json"); const hooks = join(root, "claude", "settings.json");
+  const quoted = (path) => JSON.stringify(path).slice(1, -1);
+  const old = join(root, "old-node", "node.exe");
+  for (const file of [record, hooks]) writeFileSync(file, readFileSync(file, "utf8").replaceAll(quoted(process.execPath), quoted(old)));
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).node, old);
+  assert.ok(readFileSync(hooks, "utf8").includes("old-node"));
+  assert.equal(run("install").status, 0);
+  assert.equal(JSON.parse(readFileSync(record, "utf8")).node, process.execPath);
+  assert.ok(!readFileSync(hooks, "utf8").includes("old-node"));
+  assert.equal(run("verify").status, 0);
 });
