@@ -9,7 +9,7 @@ import { BriefContext, ScopeFile, buildRoleRun, readChecklist } from "./review-b
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_CARRY, USAGE_CARRY_RESULT, USAGE_FAIL, USAGE_FINAL, USAGE_PREPARE, USAGE_RECONFIRMED, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, captureBlobs, changedSinceReview, classify, codeSettlement, displayText, evaluate, programUnchanged, protectedPath, MAX_FAILED_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, workflowDirectory, withWorktreeState, worktreeRoot
+  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, captureBlobs, changedSinceReview, classify, codeSettlement, displayText, evaluate, failedAt, fixSteps, passedOver, programUnchanged, protectedPath, MAX_FAILED_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, withSelfReview, workflowDirectory, withWorktreeState, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -87,13 +87,14 @@ export function finalCheck(values: Options): number {
     const evaluation = evaluate(root, repo, state);
     const fingerprint = evaluation.checkFingerprint;
     const changed = rewritten(before, [...evaluation.code, ...evaluation.docs]);
-    if (changed.length) return { fingerprint, stable: false, changed };
+    const next = !passed && state.reviews.some((record) => record.kind === "review") ? fixSteps(root, state, evaluation.requiredReviewPath) : undefined;
+    if (changed.length) return { fingerprint, stable: false, changed, next };
     state.final_check = { fingerprint, passed, commands, ci_only_files: ciFiles, at: now() };
-    return { fingerprint, stable: true, changed };
+    return { fingerprint, stable: true, changed, next };
   });
   const listed = `${recorded.changed.slice(0, LIST_LIMIT).map(displayText).join(", ")}${recorded.changed.length > LIST_LIMIT ? ` and ${recorded.changed.length - LIST_LIMIT} more` : ""}`;
   if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（結果只在執行前後的工作樹相同時記錄）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；若符合略過審查條件且改寫只動空白、換行、引號或 import 排序，可用 ${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")} 記錄，改到邏輯（例如 lint --fix）時先做 delta review；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
-  output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}) });
+  output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}), ...(recorded.next ? { next: recorded.next } : {}) });
   if (passed && recorded.stable) return 0;
   return commands.find((entry) => entry.exit_code !== 0)?.exit_code || 1;
 }
@@ -262,13 +263,10 @@ function securityPrepareRefusal(root: string, state: WorktreeState, evaluation: 
 }
 
 // A self review that would leave the code review open is refused, instead of being recorded and found wanting by the final check.
-// So is one that would pass over a reviewer still at work: a code review prepared beside a security review, or a security
-// review whose place an older pass would take.
+// So is one that would pass over a reviewer still at work.
 function selfReviewRefusal(root: string, state: WorktreeState, fingerprint: string, unchanged: boolean): string | undefined {
-  const recorded: WorktreeState = { ...state, prepared: null, reviews: [...state.reviews, { kind: "skip", reason: "", fingerprint, program_unchanged: unchanged, at: now() }] };
-  const at = state.prepared?.fingerprint ?? "";
-  const waiting = awaitingReview(state, "code", at) && state.prepared?.roles?.security ? "code"
-    : awaitingReview(state, "security", at) && securitySettled(recorded, fingerprint) ? "security" : undefined;
+  const recorded = withSelfReview(state, fingerprint, unchanged);
+  const waiting = passedOver(state, recorded, fingerprint);
   if (waiting) return `review-mark --skip-reason：${waiting}-reviewer 的結果還沒有記錄，不能以自審代替。等它回報後先記錄再修正；程式或文件已經改過就重新準備並派 reviewer：${remedyCommand(root, "review-mark", "--prepare")} 與 ${remedyCommand(root, "review-mark", "--prepare --role security")}，只改漏洞本身時只用後者並加 --carry-code "<理由>"`;
   if (codeSettlement(recorded, fingerprint)) return undefined;
   return `review-mark --skip-reason：這次不能自審。security-reviewer 判斷需要一般審查，或涉及資安邊界而 code review 或 security review 沒有通過（後者只有純文件與測試的修正能自審）。請執行 ${remedyCommand(root, "review-mark", "--prepare")} 派 code-reviewer；security review 之後只改漏洞本身時，改用 ${remedyCommand(root, "review-mark", '--prepare --role security --carry-code "<理由>"')} 派 security-reviewer`;
@@ -474,7 +472,9 @@ export function reviewMark(values: Options): number {
     }
     state.pause = null;
     let next: string | undefined;
-    if (result === "fail" && redesignDue(state)) next = redesignNotice(root);
+    const other: ReviewRole = role === "code" ? "security" : "code";
+    // A fix made before the other reviewer answers would leave that report pointing at code that is gone.
+    if (result && failedAt(state, evaluation.reviewFingerprint)) next = !redesignDue(state) && awaitingReview(state, other, evaluation.reviewFingerprint) ? `等 ${other}-reviewer 回報並記錄結果後再修正` : fixSteps(root, state, evaluation.requiredReviewPath);
     else if (role === "code" && result !== "fail" && (boundary === "yes" || evaluation.securityReviewRequired) && !securitySettled(state, evaluation.reviewFingerprint)) {
       const message = boundary === "yes"
         ? "本輪審查判定涉及資安邊界，仍須完成 Security Review。"

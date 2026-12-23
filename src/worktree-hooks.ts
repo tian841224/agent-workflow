@@ -3,7 +3,7 @@
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
 import { collectCommitContext } from "./commit-context.js";
-import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, isSubagentNotification, commitMarkerPath, localeMarkerPath, memoryMarkerPath, normal, now, output, readJson, sha256, stableId, withFileLock, writeJson } from "./core.js";
+import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, commitMarkerPath, localeMarkerPath, memoryMarkerPath, normal, now, output, readJson, sha256, stableId, withFileLock, writeJson } from "./core.js";
 import { collectLocaleContext } from "./locale-hooks.js";
 import { collectMemoryContext } from "./memory.js";
 import { ANY_SESSION, Evaluation, Missing, WorktreeState, busyCounterPath, displayText, evaluate, peekWorktreeState, pendingElsewhere, rebaseline, registeredWorktrees, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, tellOnce, withWorktreeState, worktreeRoot } from "./worktree-state.js";
@@ -152,8 +152,6 @@ export function runSessionStart(payload: JsonObject, root: string, platformName:
 
 export function runPromptContext(payload: JsonObject, platformName: string): void {
   if (platformName.toLowerCase() === "antigravity") return;
-  const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-  if (isSubagentNotification(prompt)) return;
   const parts = [
     collectMemoryContext({ platform: platformName, event: "UserPromptSubmit", payload }),
     collectCommitContext(payload, platformName) ?? ""

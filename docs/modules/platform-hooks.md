@@ -47,7 +47,7 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 
 `prompt-context` 合併記憶注入與 `commit-context`。Claude、Codex 依訊息分句比對常見操作與撰寫請求。提交或推送讀取安裝後的 `~/.agents/skills/git-commit/SKILL.md`，建立或撰寫 PR／MR 另讀 `pull-request.md`，改寫歷史另讀 `rewrite-history.md`。只提到關鍵字而未命中請求時（例如「修正表單提交」「只分析 PR 42」），只提醒需要時讀取規範，不記入已注入的檔案。比對結果不代表授權。英文縮寫 PR、MR 限大寫。
 
-同一 session 每份全文只注入一次。壓縮時 `session-start` 清除標記，之後可重新注入。沒有 session ID 或無法寫入標記時，符合條件就注入。未安裝 git-commit 時不附 Git 規範或提示。以 `<task-notification>` 開頭的背景工作完成通知，以及 subagent 交回報告的 `<agent-message>`，略過記憶及 Git 注入。Antigravity 僅在 `session-start` 注入跨平台記憶。
+同一 session 每份全文只注入一次。壓縮時 `session-start` 清除標記，之後可重新注入。沒有 session ID 或無法寫入標記時，符合條件就注入。未安裝 git-commit 時不附 Git 規範或提示。背景工作完成的 `<task-notification>`、subagent 交回報告的 `<agent-message>`，以及 desktop app 的 `<ci-monitor-event>` 與 `<side-sessions-event>`，略過記憶及 Git 注入。訊息開頭由 app 附上的 `<system-reminder>` 不參與比對。Antigravity 僅在 `session-start` 注入跨平台記憶。
 
 ## Flow
 

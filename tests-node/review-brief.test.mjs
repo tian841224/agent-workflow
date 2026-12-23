@@ -823,6 +823,146 @@ test("a code failure needs a judgement and a later delta pass still directs the 
   assert.match(passed.json.next, /--prepare --role security/);
 });
 
+// A failed round answers with the ways its fix can be reviewed. What the records rule out is left out, and the CLI refuses it too.
+const SELF_TEXT = /只改文件、測試、註解、文案或 log 文字：[^；]*--skip-reason/;
+const SELF_TESTS = /只改文件或測試：[^；]*--skip-reason/;
+const CARRY = /只改漏洞本身[^；]*：[^；]*--prepare --role security --carry-code[^；]*派 security-reviewer/;
+const CODE_ONLY = /：執行 agent-workflow review-mark --prepare 派 code-reviewer/;
+const BOTH = /：先後執行 agent-workflow review-mark --prepare 與 agent-workflow review-mark --prepare --role security/;
+const steps = (next) => [["self-text", SELF_TEXT], ["self-tests", SELF_TESTS], ["carry", CARRY], ["code", CODE_ONLY], ["both", BOTH]].filter(([, pattern]) => pattern.test(next ?? "")).map(([name]) => name);
+const roundOf = (box) => {
+  const record = (role, result, ...flags) => { const done = box.cli(["review-mark", "--result", result, "--summary", "結論", ...(role === "security" ? ["--role", "security"] : []), ...flags]); assert.equal(done.status, 0, done.stdout); return done.json.next; };
+  return {
+    prepare: (...args) => { const done = box.prepare(args); assert.equal(done.status, 0, done.stdout); },
+    code: (result, boundary = "no") => record("code", result, "--security-boundary", boundary),
+    security: (result, ...flags) => record("security", result, ...flags),
+    edit: (n) => box.write("src/lib.js", `export function compute(value) {\n  return value * ${n};\n}\n`),
+    carry: () => box.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", "只補驗證"]),
+    held: () => { const stop = box.hook("stop-check", { hook_event_name: "Stop", stop_hook_active: false }); assert.equal(stop.decision, "block"); return stop.reason; }
+  };
+};
+
+test("before any security review, a failed code review sends its fix to a self review or the code reviewer", (t) => {
+  for (const [boundary, path, expected] of [["no", "src/lib.js", ["self-text", "code"]], ["yes", "src/lib.js", ["self-tests", "code"]], ["no", "db/change.sql", ["self-tests", "code"]]]) {
+    const box = fixture(t);
+    const round = roundOf(box);
+    box.write(path, "-- changed\n");
+    round.prepare();
+    const next = round.code("fail", boundary);
+    assert.deepEqual(steps(next), expected, `${boundary} ${path}`);
+    assert.doesNotMatch(next, /security/);
+  }
+});
+
+test("a failed security review sends its fix to the security reviewer alone or to both, never to the code reviewer alone", (t) => {
+  const box = fixture(t);
+  const round = roundOf(box);
+  round.edit(2);
+  round.prepare();
+  round.code("pass", "yes");
+  round.prepare("--role", "security");
+  assert.deepEqual(steps(round.security("fail")), ["self-tests", "carry", "both"]);
+  assert.deepEqual(steps(round.held()), ["self-tests", "carry", "both"], "the stop hook answers the same before the fix");
+  round.edit(3);
+  assert.deepEqual(steps(round.held()), ["self-tests", "carry", "both"], "and after it");
+  assert.equal(round.carry().status, 0);
+  assert.deepEqual(steps(round.security("fail", "--code-review", "yes")), ["both"], "the reviewer asked for a code review, so nothing less will do");
+  assert.deepEqual(steps(round.held()), ["both"]);
+  round.edit(4);
+  assert.notEqual(round.carry().status, 0);
+});
+
+test("after a passed security review, a failed code review does not offer to carry itself over", (t) => {
+  const box = fixture(t);
+  const round = roundOf(box);
+  round.edit(2);
+  round.prepare();
+  round.code("pass", "yes");
+  round.prepare("--role", "security");
+  assert.equal(round.security("pass"), undefined);
+  round.edit(3);
+  round.prepare();
+  assert.deepEqual(steps(round.code("fail")), ["self-tests", "code", "both"]);
+  assert.deepEqual(steps(round.held()), ["self-tests", "code", "both"], "the stop hook answers the same before the fix");
+  round.edit(4);
+  assert.deepEqual(steps(round.held()), ["self-tests", "code", "both"], "and after it");
+  assert.notEqual(round.carry().status, 0);
+});
+
+test("with two reviewers at work, the fix waits for the second result, which then lists the steps even when it passed", (t) => {
+  const box = fixture(t);
+  const round = roundOf(box);
+  round.edit(2);
+  round.prepare();
+  round.code("pass", "yes");
+  round.prepare("--role", "security");
+  round.security("fail");
+  round.edit(3);
+  round.prepare();
+  round.prepare("--role", "security");
+  const waiting = round.code("fail");
+  assert.match(waiting, /security-reviewer.*再修正/);
+  assert.deepEqual(steps(waiting), []);
+  assert.deepEqual(steps(round.security("pass")), ["self-tests", "code", "both"]);
+  assert.deepEqual(steps(round.held()), ["self-tests", "code", "both"]);
+});
+
+test("after a security review, a version that lacks one answer and failed none is asked for that answer alone", (t) => {
+  for (const missing of ["security", "code"]) {
+    const box = fixture(t);
+    const round = roundOf(box);
+    round.edit(2);
+    round.prepare();
+    round.code("pass", "yes");
+    round.prepare("--role", "security");
+    round.security("pass");
+    round.edit(3);
+    if (missing === "security") {
+      round.prepare();
+      round.code("pass", "yes");
+    } else {
+      assert.equal(round.carry().status, 0);
+      round.security("pass", "--code-review", "yes");
+    }
+    const held = round.held();
+    assert.deepEqual(steps(held), [], missing);
+    assert.match(held, missing === "security" ? /--prepare --role security 後派 security-reviewer/ : /--prepare --spec [^；]*派 reviewer/);
+  }
+});
+
+test("a self review is not listed while it would pass over a reviewer that has not answered", (t) => {
+  const box = fixture(t);
+  const round = roundOf(box);
+  round.edit(2);
+  round.prepare();
+  round.code("pass", "yes");
+  round.prepare("--role", "security");
+  round.security("fail");
+  box.write("src/lib.test.js", "// denied\n");
+  assert.equal(round.carry().status, 0);
+  box.write("src/lib.test.js", "// denied twice\n");
+  assert.deepEqual(steps(round.held()), ["carry", "both"]);
+  assert.notEqual(box.cli(["review-mark", "--skip-reason", "只補測試"]).status, 0);
+});
+
+test("a failed final check lists who reviews its fix once an independent review was made", (t) => {
+  const box = fixture(t);
+  const round = roundOf(box);
+  const check = (command) => box.cli(["final-check", "--command", command]).json;
+  round.edit(2);
+  assert.equal(box.cli(["review-mark", "--skip-reason", "小修改"]).status, 0);
+  assert.equal(check("exit 3").next, undefined, "a self-reviewed change goes by the conditions of a first review");
+  round.prepare();
+  round.code("pass");
+  assert.deepEqual(steps(check("exit 3").next), ["self-text", "code"]);
+  const rewriting = check(`node -e "require('fs').appendFileSync('src/lib.js', '// formatted\\n'); process.exit(3)"`);
+  assert.equal(rewriting.recorded, false);
+  assert.deepEqual(steps(rewriting.next), ["self-text", "code"], "a run that also rewrote a file failed all the same");
+  round.prepare();
+  round.code("pass");
+  assert.equal(check("exit 0").next, undefined);
+});
+
 test("a fail uses the judgement captured by the hook without requiring a flag", (t) => {
   const box = fixture(t);
   editForReview(box);

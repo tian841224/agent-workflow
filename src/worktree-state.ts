@@ -462,6 +462,43 @@ export function shellSnapshot(repo: string, state: WorktreeState) {
   return { fingerprint: fingerprint(code), file_digests: Object.fromEntries(code.map(change => [change.path, change.digest])) };
 }
 
+// Whether the last answer of either reviewer on this version is a fail.
+export function failedAt(state: WorktreeState, fingerprint: string): boolean {
+  return (["code", "security"] as const).some((role) => reviewsOf(state, role).filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "fail");
+}
+
+// The state as a self review recorded at this fingerprint would leave it, to ask what it would settle.
+export function withSelfReview(state: WorktreeState, fingerprint: string, unchanged: boolean): WorktreeState {
+  return { ...state, prepared: null, reviews: [...state.reviews, { kind: "skip", reason: "", fingerprint, program_unchanged: unchanged, at: now() }] };
+}
+// The reviewer still at work whom that self review would pass over: a code review prepared beside a security review, or a
+// security review whose place an older pass would take.
+export function passedOver(state: WorktreeState, recorded: WorktreeState, fingerprint: string): ReviewRole | undefined {
+  const at = state.prepared?.fingerprint ?? "";
+  if (awaitingReview(state, "code", at) && state.prepared?.roles?.security) return "code";
+  return awaitingReview(state, "security", at) && securitySettled(recorded, fingerprint) ? "security" : undefined;
+}
+
+// Who reviews the fix that follows a failed review or final check: the first line that fits it. Which line fits is the
+// agent's to judge; a line the records rule out is not listed, by the same settlement rules that would refuse it.
+export function fixSteps(root: string, state: WorktreeState, requiredReviewPath: string | undefined): string {
+  if (redesignDue(state)) return redesignNotice(root);
+  const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
+  const selfReview = (unchanged: boolean): boolean => { const recorded = withSelfReview(state, "", unchanged); return !passedOver(state, recorded, "") && !!codeSettlement(recorded, ""); };
+  const last = state.reviews.filter(isReview).at(-1);
+  const security = reviewsOf(state, "security").at(-1);
+  const prepareCode = `執行 ${mark("--prepare")} 派 code-reviewer`;
+  const steps: string[] = [];
+  if (selfReview(true)) steps.push(`只改${!requiredReviewPath && selfReview(false) ? "文件、測試、註解、文案或 log 文字" : "文件或測試"}：自審後執行 ${mark('--skip-reason "<各 finding 怎麼處理與測試結果>"')}`);
+  if (!security) steps.push(`其他：${prepareCode}`);
+  else {
+    if (codeSettlement(state, last!.fingerprint)) steps.push(`只改漏洞本身，沒動到介面、資料結構、共用函式、SQL、migration、設定檔或 CI：執行 ${mark('--prepare --role security --carry-code "<為什麼只影響漏洞本身>"')} 派 security-reviewer`);
+    if (security.result === "pass") steps.push(`沒碰到資安邊界，也沒改 SQL、migration、設定檔或 CI：${prepareCode}`);
+    steps.push(`${steps.length ? "其他" : "所有修正"}：先後執行 ${mark("--prepare")} 與 ${mark("--prepare --role security")}，在同一則回應派 code-reviewer 與 security-reviewer`);
+  }
+  return `修正並驗證後，依第一個符合的方式審查：${steps.map((step, index) => `（${index + 1}）${step}`).join("；")}`;
+}
+
 export const PRIOR_SECURITY_REVIEW = "本輪修正未涉及新的資安變更。先前審查已判定本次任務涉及資安邊界，仍須完成 Security Review。";
 
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
@@ -525,6 +562,9 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
     if (!settlement) missingReviewRoles.push("code");
     if (securityRequired && !securitySettled(state, reviewFingerprint)) missingReviewRoles.push("security");
     const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
+    // After a security review, a version that failed or a fix nobody reviewed has more than one way to go on.
+    const fix = reviewsOf(state, "security").length && (missingReviewRoles.length === 2 || failedAt(state, reviewFingerprint))
+      ? `${fixSteps(root, state, requiredReviewPath)}。每份結果用 --result pass|fail 記錄` : undefined;
     if (!settlement) {
       const selfReview = state.reviews.some(isReview)
         ? '。只改文件或測試的修正可由主對話自審，用 --skip-reason "<自審結論>" 記錄'
@@ -535,16 +575,15 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
           : codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review"
           : securityReview?.carried_code?.needed === "yes" ? "security-reviewer 判斷這次修正需要一般審查，缺少 code review"
           : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-        remedy: redesignDue(state) ? `${redesignNotice(root)}${selfReview}` : missingReviewRoles.includes("security") && reviewsOf(state, "security").length
-          ? `依修正內容派 reviewer，每份結果用 --result pass|fail 記錄：一般問題執行 ${mark("--prepare")} 派 code-reviewer；只改漏洞本身執行 ${mark('--prepare --role security --carry-code "<理由>"')} 派 security-reviewer；兩類都碰到，或改了 SQL、migration、設定檔、CI，先後執行 --prepare 與 --prepare --role security 再同時派${selfReview}`
-          : `${mark(REVIEW_REMEDY_PREPARE)} 取得 brief，派 reviewer 後用 ${mark('--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${selfReview}`
+        remedy: redesignDue(state) ? `${redesignNotice(root)}${selfReview}`
+          : fix ?? `${mark(REVIEW_REMEDY_PREPARE)} 取得 brief，派 reviewer 後用 ${mark('--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${selfReview}`
       });
     } else if (missingReviewRoles.length) {
       missing.push({
         item: "review",
         detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查"
           : codeReview?.security_boundary === "no" ? PRIOR_SECURITY_REVIEW : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
-        remedy: redesignDue(state) ? redesignNotice(root) : `${mark("--prepare --role security")} 後派 security-reviewer，執行 ${mark('--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後依修正內容派 reviewer`
+        remedy: redesignDue(state) ? redesignNotice(root) : fix ?? `${mark("--prepare --role security")} 後派 security-reviewer，執行 ${mark('--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後依修正內容派 reviewer`
       });
     }
   }

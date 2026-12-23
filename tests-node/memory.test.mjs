@@ -175,6 +175,34 @@ test("project memory needs a title hit or two distinct body terms; general memor
   assert.doesNotMatch(box.prompt("Codex", "fix the error in this test file", "d"), /cache-layer：/, "stop words never count as hits");
 });
 
+test("words that most of a project's memories share, and Git or acknowledgement words, make no memory relevant", () => {
+  const box = world();
+  const project = join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory");
+  const topics = ["redis", "invoice", "penguin", "aurora", "ledger", "beacon"];
+  for (const topic of topics) box.write(join(project, `${topic}.md`), `---\nname: storefront ${topic}\n---\nThe storefront backend keeps ${topic} records.\n`);
+  box.write(join(project, "routine.md"), "---\nname: 提交 13\n---\nOnly this one names a Git step and a number.\n");
+  assert.doesNotMatch(box.prompt("Codex", "storefront backend", "shared"), /storefront \w+：/, "every memory has these words");
+  for (const word of ["提交", "13"]) assert.doesNotMatch(box.prompt("Codex", `檢查出貨流程 ${word}`, `routine-${word}`), /提交 13：/, word);
+  const shown = box.prompt("Codex", "storefront penguin 的 backend 提交", "distinct");
+  assert.match(shown, /storefront penguin：/, "a word few memories have still finds its own");
+  for (const topic of topics.filter((name) => name !== "penguin")) assert.doesNotMatch(shown, new RegExp(`storefront ${topic}：`), topic);
+});
+
+test("a Codex task group comes in as its preferences and reusable knowledge; a query still returns all of it", () => {
+  const box = world();
+  const group = (name, sections) => [`# Task Group: ${name}`, "", "scope: scope-marker", `applies_to: cwd=${box.repo}; reuse_rule=rule-marker`, "", "## Task 1: task-marker", "", "### rollout_summary_files", "", "- rollout_summaries/path-marker.md", "", "### keywords", "", "- keyword-marker", "", ...sections, ""].join("\n");
+  box.write(join(box.home, ".codex", "memories", "MEMORY.md"), [
+    group("invoice export", ["## User preferences", "", "- Round half-even.", "", "## Reusable knowledge", "", "- The exporter streams rows.", "", "## Failures and how to do differently", "", "- failure-marker"]),
+    group("penguin feed", ["## Notes", "", "- The feed is hourly."])
+  ].join("\n"));
+  const invoice = box.prompt("Claude", "invoice exporter", "group");
+  assert.match(invoice, /- \[codex\] invoice export：User preferences：- Round half-even\. Reusable knowledge：- The exporter streams rows\.(?:\n|$)/);
+  assert.doesNotMatch(invoice, /-marker/);
+  assert.match(box.prompt("Claude", "penguin", "bare"), /penguin feed：.*path-marker.*The feed is hourly\./, "a group without either section keeps its text");
+  const [found] = box.query("invoice keyword-marker");
+  assert.match(found.content, /path-marker.*Round half-even.*failure-marker/);
+});
+
 test("a session gets each memory once; compaction lets it be injected again", () => {
   const box = world();
   box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
@@ -201,6 +229,33 @@ test("a subagent's hand-back report injects no memory, while a message that only
   const report = "Another Claude session sent a message:\n<agent-message from=\"a1b2c3\">\n[Subagent hand-back] The text below is the final report of a subagent.\n  redis cluster 的修正已通過\n</agent-message>";
   assert.equal(box.prompt("Claude", report, "handback"), "");
   assert.match(box.prompt("Claude", "為什麼 [Subagent hand-back] 的報告沒有讀到", "handback"), /Keep answers short/, "the report used up nothing");
+});
+
+// The desktop app reports CI results and finished sessions as prompts, with or without its own reminders in front.
+test("a desktop app event injects no memory and no Git rules, and uses up nothing", () => {
+  const box = world();
+  box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
+  box.write(join(box.home, ".agents", "skills", "git-commit", "SKILL.md"), "# Commit rules\n");
+  const reminder = "<system-reminder>\nThe session you started finished a turn.\n</system-reminder>\n";
+  const ci = "<ci-monitor-event>The redis test failed.\ncommit and push the fix</ci-monitor-event>";
+  const sessions = "<side-sessions-event>None of the sessions is working.\ncommit the result</side-sessions-event>";
+  for (const event of [ci, sessions, `${reminder}${ci}`, `${reminder}\n${reminder}${sessions}`]) {
+    const hook = spawnSync(process.execPath, [hookBundle, "prompt-context", "--platform", "Claude", "--state-root", join(box.base, "state")], {
+      encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "events", hook_event_name: "UserPromptSubmit", prompt: event })
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.equal(hook.stdout.trim(), "", event);
+    assert.equal(box.prompt("Claude", event, "events"), "", event);
+  }
+  assert.match(box.prompt("Claude", "為什麼 <ci-monitor-event> 會觸發注入", "events"), /Keep answers short/, "a message that only mentions one is the user's");
+});
+
+test("only the user's own words are matched when the app puts a reminder in front of them", () => {
+  const box = world();
+  box.write(join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory", "cache.md"), "---\nname: cache-layer\n---\nThe redis cluster evicts keys hourly.\n");
+  const reminder = "<system-reminder>\nredis evicts; events arrive as <ci-monitor-event> messages\n</system-reminder>\n";
+  assert.doesNotMatch(box.prompt("Codex", `${reminder}檢查出貨流程`, "reminded"), /cache-layer：/);
+  assert.match(box.prompt("Codex", `${reminder}redis evicts`, "reminded"), /cache-layer：The redis cluster/);
 });
 
 test("a prompt that only asks for a Git step, a number or an acknowledgement injects no memory; one that names the work does", () => {
@@ -291,8 +346,9 @@ test("injection keeps tier 1 to 5 entries and 1,200 characters and tier 2 to 10 
   assert.deepEqual(selectMemory(short, "unrelated words", seen(["id1", "id2"], ["id3"])), { full: [], index: [], fullIds: [], indexIds: [] }, "nor is it indexed twice");
   assert.deepEqual(selectMemory(short, "unrelated words", seen(["id1", "id2"])).indexIds, [], "later prompts no longer fill spare slots with unrelated titles");
   assert.deepEqual(selectMemory(short, "unrelated words").indexIds, ["id3"], "the first prompt still offers discovery");
-  const overflow = Array.from({ length: 7 }, (_, i) => entry(i, "project", "deploy checklist"));
-  assert.deepEqual(selectMemory(overflow, "deploy checklist", seen(["id6"])).indexIds, ["id0"], "relevant overflow remains discoverable");
+  const sharing = (count) => Array.from({ length: 21 }, (_, i) => entry(i, "project", i < count ? "deploy checklist" : "ledger export"));
+  assert.deepEqual(selectMemory(sharing(7), "deploy checklist", seen(["id6"])).indexIds, ["id0"], "relevant overflow remains discoverable");
+  assert.deepEqual(selectMemory(sharing(8), "deploy checklist", seen(["id20"])).fullIds, [], "words that more than a third share make none relevant");
   const longFirst = selectMemory([entry(1, "general", "長".repeat(5000))], "x");
   assert.equal(chars(longFirst.full[0]), TIER1_MAX_CHARS, "a single long entry is cut to the tier 1 budget");
 });

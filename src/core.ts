@@ -64,11 +64,15 @@ export function stdinJson(): JsonObject {
 // Hook payload fields differ by platform: Claude and Codex send `session_id` and `cwd`; Antigravity
 // sends `conversationId`, `workspacePaths` and a per-conversation `invocationNum`.
 // Claude Code delivers a background subagent's completion as a prompt that opens with <task-notification>, or, when the
-// subagent handed its report back, as an <agent-message> that opens with [Subagent hand-back]. Either is the harness
-// reporting, not the user asking, so the per-prompt hooks that react to the user's words skip it.
-const SUBAGENT_REPORT = /^\s*(?:<task-notification>|(?:Another Claude session sent a message:\s*)?<agent-message\b[^>]*>\s*\[Subagent hand-back\])/;
-export function isSubagentNotification(prompt: string): boolean {
-  return SUBAGENT_REPORT.test(prompt);
+// subagent handed its report back, as an <agent-message> that opens with [Subagent hand-back]. The desktop app sends CI
+// results and finished sessions as <ci-monitor-event> and <side-sessions-event>. All of these are reports, not the user asking.
+const NOTIFICATION = /^(?:<(?:task-notification|ci-monitor-event|side-sessions-event)>|(?:Another Claude session sent a message:\s*)?<agent-message\b[^>]*>\s*\[Subagent hand-back\])/;
+// Reminders the app puts in front of a message, the user's own included.
+const LEADING_REMINDERS = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)+/;
+// The user's words in a prompt, for the hooks that react to them; empty when the prompt is a notification.
+export function userPrompt(payload: JsonObject): string {
+  const text = typeof payload.prompt === "string" ? payload.prompt.replace(LEADING_REMINDERS, "").trimStart() : "";
+  return NOTIFICATION.test(text) ? "" : text;
 }
 // Whether this process was started by a Claude Code session, whose hooks record every reviewer dispatch. A Codex session
 // started from a Claude shell inherits the variable but not the hooks, so its own thread id rules it out.
