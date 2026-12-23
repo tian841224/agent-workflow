@@ -30,7 +30,7 @@ test("Claude reviewers may only Read, Grep, Glob and hand back their report", ()
     assertDenied(claude(agent, "Task"));
     assertDenied(claude(agent, "mcp__fs__write"));
     for (const tool of ["Read", "Grep", "Glob"]) assert.equal(claude(agent, tool), undefined, tool);
-    assert.equal(claude(agent, "SubagentHandback", { message: "PASS\n資安邊界：否，只改文案" }), undefined, "a background reviewer delivers its report only through SubagentHandback");
+    assert.equal(claude(agent, "SubagentHandback", { message: "PASS\n資安邊界：否，只改文案" }), undefined, "in auto mode a reviewer delivers its report through SubagentHandback");
   }
 });
 

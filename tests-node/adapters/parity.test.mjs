@@ -8,9 +8,9 @@ const claude = read("adapters/claude/settings.hooks.json").hooks;
 const codex = read("adapters/codex/hooks.json").hooks;
 const antigravity = read("adapters/antigravity/hooks.json");
 
-test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, UserPromptSubmit and PreToolUse, and Claude also PostToolUse", () => {
+test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, UserPromptSubmit and PreToolUse, and Claude also PostToolUse and SubagentStop", () => {
   for (const [platform, hooks] of [["Claude", claude], ["Codex", codex]]) {
-    assert.deepEqual(Object.keys(hooks).sort(), platform === "Claude" ? ["PostToolUse", "PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"] : ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"], platform);
+    assert.deepEqual(Object.keys(hooks).sort(), platform === "Claude" ? ["PostToolUse", "PreToolUse", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit"] : ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"], platform);
     assert.deepEqual(commands(hooks.SessionStart).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["session-start"], platform);
     assert.deepEqual(commands(hooks.Stop).map((command) => command.match(/agent-workflow-hook\.mjs" (\S+)/)?.[1]), ["stop-check"], platform);
     const prompt = commands(hooks.UserPromptSubmit);
@@ -44,6 +44,16 @@ test("PostToolUse registers security-boundary on Agent and Task calls and lookup
   assert.match(commands(claude.PostToolUse)[0], /agent-workflow-hook\.mjs" security-boundary --platform Claude --state-root /);
   assert.match(commands(claude.PostToolUse)[1], /agent-workflow-hook\.mjs" lookup-context --platform Claude --state-root /);
   assert.equal(codex.PostToolUse, undefined);
+});
+
+// A reviewer without SubagentHandback, which Claude Code offers in auto mode only, leaves its report in its last message.
+test("SubagentStop registers security-boundary for the two reviewers only, for Claude alone", () => {
+  assert.equal(claude.SubagentStop.length, 1);
+  assert.equal(claude.SubagentStop[0].matcher, "code-reviewer|security-reviewer");
+  assert.equal(claude.SubagentStop[0].hooks.length, 1);
+  assert.equal(claude.SubagentStop[0].hooks[0].timeout, 15);
+  assert.match(commands(claude.SubagentStop)[0], /agent-workflow-hook\.mjs" security-boundary --platform Claude --state-root /);
+  assert.equal(codex.SubagentStop, undefined);
 });
 
 // Codex gives a hook 600 seconds unless told otherwise; a slow stop check must not hold the turn

@@ -66,10 +66,11 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `review-guard（PreToolUse）> 主 agent 以 Agent／Task 派 code-reviewer／security-reviewer > 在狀態鎖之外讀狀態並算目前的完整指紋，鎖內只比對指紋 > 沒有對應目前指紋的 prepare、沒有該角色的 brief：擋下 | 狀態檔讀不到、鎖等了 5 秒仍被占用或其他例外：擋下並要求重試，不放行主 agent 自己寫的 prompt（只有 cwd 不在工作樹內才原樣放行）| 記下派工時間，把 prompt 換成該角色的 brief，並把 run_in_background 設為 false`
 
-讀回報告分兩處，都只在 Claude，都不輸出：
+讀回報告分三處，都只在 Claude，都不輸出：
 
 - `security-boundary（PostToolUse，Agent／Task，兩種 reviewer）> tool_input.prompt 與目前工作樹最近一次 prepare 的 brief 逐字相同才處理 > 記下 tool_response.agentId > 這個 agent 先前交回的報告在此認領；否則 tool_response 的文字含 PASS 或 finding 行時當成報告`。背景派工（`status: async_launched`）的文字不是報告。
 - `review-guard（PreToolUse，reviewer 自己的 SubagentHandback）> 已知 agent_id 屬於某份 brief 的派工：讀取報告 > 還不知道：最後一行暫存在目前工作樹同角色、已派工而未回報的 brief 下，等上一項認領`。前景派工時交回報告早於 Agent 呼叫返回。舊的一輪 reviewer 晚回來時 agent_id 對不上，不會記到目前這一輪。
+- `security-boundary（SubagentStop，兩種 reviewer）> 這個 agent 已用 SubagentHandback 交回，或 last_assistant_message 不含 PASS 或 finding 行：不處理 > 已知 agent_id：讀取報告 > 還不知道：同上一項暫存`。涵蓋沒有 `SubagentHandback`、直接以文字結束的 reviewer。鎖等了 5 秒仍被占用時不記錄，之後由主 agent 填寫判斷；狀態檔損壞時重建基準，要重新 `--prepare`。兩種情況 reviewer 都照常結束。
 
 報告只取最後一個非空行：code 是「資安邊界：是／否」，沿用 code review 的 security 是「需要一般審查：是／否」（「是／否」原樣照抄、「是否涉及…」的不算），以 `{ answer, basis, at }` 存進該角色的 `prepared.roles`，已存的「是」不被「否」覆寫。
 
@@ -151,7 +152,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - 各平台 hook payload 的實際欄位（Codex 的 `turn_id`、`stop_hook_active`，Antigravity 的 `terminationReason`、`workspacePaths`）以平台文件與原始碼建構測試 payload，未在每個平台的每個版本實機確認。
 - 原生記憶的目錄與檔案格式依目前版本查證；平台改版後可能需要調整讀取規則。
 - Claude 上 runtime 確認有派出 reviewer，不確認它看了什麼。Codex 與 Antigravity 沒有派工紀錄，結果標為「未驗證」。runtime 也無法區分刻意編造的暫停、自審或沿用理由，不驗證 `--spec` 的內容是不是使用者的原文，更不讀 reviewer 回報了哪些 finding：`pass` 只代表主 agent 宣告這一輪沒有要修的 finding。hook 沒讀回判斷時採用主 agent 的 `--security-boundary` 或 `--code-review`，系統無法驗證那是不是 reviewer 的原話。
-- Claude 的 `background_tasks`、`SubagentHandback` 與背景派工的 `tool_response` 欄位依官方 hooks 文件建構測試 payload。
+- Claude 的 `background_tasks` 依官方 hooks 文件建構測試 payload。`SubagentStop`、`SubagentHandback` 與背景派工的 `tool_response` 欄位另以 Claude Code 2.1.356 的 `claude -p` 實際 payload 核對，未在 desktop app 擷取。
 - session 的工作目錄不在 git 工作樹內時沒有強制點：`session-start` 不建立基準，`stop-check` 直接放行。
 - Antigravity 的 payload 只取 `workspacePaths` 的第一個路徑，多個 workspace 時其餘的工作樹不檢查。
 - Antigravity Stop 輸出能否在放行時帶訊息未查證，目前一律不帶，改延到下一次 `session-start` 或擋下時顯示。

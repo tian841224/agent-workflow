@@ -4,7 +4,8 @@
 // from here and the main agent cannot add its own account of the implementation. Of a report only the closing line is
 // read: the code reviewer's "資安邊界", which decides whether a security review follows, and, when the code review is
 // carried over, the security reviewer's "需要一般審查". It comes from the return of the dispatch call (security-boundary
-// hook) or from the reviewer's own SubagentHandback (review-guard). Runs inside the hook bundle too, so it imports no scanning code.
+// hook), from the reviewer's own SubagentHandback (review-guard) or from its last message when it stops (security-boundary
+// hook). Runs inside the hook bundle too, so it imports no scanning code.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -40,8 +41,8 @@ export type BriefContext = {
 // started with it, whether one of them reported, and the judgement on the closing line of the report: the code reviewer's on
 // the security boundary, or, when the code review is carried over, the security reviewer's on whether one is needed after all.
 // carry_code is the main agent's reason for carrying it over; the reviewer is not shown it.
-// unclaimed holds the closing line of a report whose sender is not known yet: a foreground reviewer hands its report back
-// before the dispatch call returns its id.
+// unclaimed holds the closing line of a report whose sender is not known yet: a foreground reviewer hands its report back,
+// or stops, before the dispatch call returns its id. handed_back lists the reviewers that used SubagentHandback.
 export type RoleRun = {
   context: BriefContext;
   text: string;
@@ -49,6 +50,7 @@ export type RoleRun = {
   dispatched_at?: string;
   agents?: string[];
   unclaimed?: Record<string, string>;
+  handed_back?: string[];
   reported?: true;
   carry_code?: string;
   security_boundary?: ReviewerAnswer;
@@ -223,17 +225,31 @@ function fileReport(run: RoleRun, text: string, at: string): void {
   if (match && run[kind]?.answer !== "yes") run[kind] = { answer: match[1] === "是" ? "yes" : "no", basis: match[2], at };
 }
 
-// A report handed back by the reviewer `agent` itself. Only a reviewer known to have been started with this brief counts.
-export function receiveHandback(run: RoleRun, agent: string, message: string, at: string): void {
+// A report from the reviewer `agent` itself. Only a reviewer known to have been started with this brief counts.
+function receiveReport(run: RoleRun, agent: string, message: string, at: string): void {
   if (run.agents?.includes(agent)) fileReport(run, message, at);
   else if (run.dispatched_at) run.unclaimed = { ...run.unclaimed, [agent]: closingLine(message).slice(0, 500) };
 }
 
-// The return of the dispatch call: it names the reviewer, and in the foreground may carry the report as text. After a
-// hand-back that text is only a note about it, so text counts as a report when it has a report's PASS or finding line.
+export function receiveHandback(run: RoleRun, agent: string, message: string, at: string): void {
+  if (!run.handed_back?.includes(agent)) run.handed_back = [...(run.handed_back ?? []), agent];
+  receiveReport(run, agent, message, at);
+}
+
+// Text outside a hand-back may be a note or an unfinished reply, so it counts as a report when it has a report's PASS or
+// finding line.
+const REPORT_LINE = /^\s*(?:PASS\b|- F\d+ \[P[1-3]\])/m;
+
+// The last message of the reviewer `agent` when it stops: the report itself when it had no SubagentHandback, which Claude
+// Code offers in auto mode only. A report handed back is the one that was delivered, so the text after it is not read.
+export function receiveLastMessage(run: RoleRun, agent: string, message: string, at: string): void {
+  if (!run.handed_back?.includes(agent) && REPORT_LINE.test(message)) receiveReport(run, agent, message, at);
+}
+
+// The return of the dispatch call: it names the reviewer, and in the foreground may carry the report as text.
 export function receiveDispatchResult(run: RoleRun, agent: string | undefined, text: string, at: string): void {
   if (agent && !run.agents?.includes(agent)) run.agents = [...(run.agents ?? []), agent];
   const waiting = agent === undefined ? undefined : run.unclaimed?.[agent];
   if (waiting !== undefined) fileReport(run, waiting, at);
-  else if (/^\s*(?:PASS\b|- F\d+ \[P[1-3]\])/m.test(text)) fileReport(run, text, at);
+  else if (REPORT_LINE.test(text)) fileReport(run, text, at);
 }
