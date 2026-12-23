@@ -63,10 +63,17 @@ export function stdinJson(): JsonObject {
 
 // Hook payload fields differ by platform: Claude and Codex send `session_id` and `cwd`; Antigravity
 // sends `conversationId`, `workspacePaths` and a per-conversation `invocationNum`.
-// Claude Code delivers a background subagent's completion as a prompt that opens with <task-notification>. It is the
-// harness reporting, not the user asking, so the per-prompt hooks that react to the user's words skip it.
+// Claude Code delivers a background subagent's completion as a prompt that opens with <task-notification>, or, when the
+// subagent handed its report back, as an <agent-message> that opens with [Subagent hand-back]. Either is the harness
+// reporting, not the user asking, so the per-prompt hooks that react to the user's words skip it.
+const SUBAGENT_REPORT = /^\s*(?:<task-notification>|(?:Another Claude session sent a message:\s*)?<agent-message\b[^>]*>\s*\[Subagent hand-back\])/;
 export function isSubagentNotification(prompt: string): boolean {
-  return prompt.trimStart().startsWith("<task-notification>");
+  return SUBAGENT_REPORT.test(prompt);
+}
+// Whether this process was started by a Claude Code session, whose hooks record every reviewer dispatch. A Codex session
+// started from a Claude shell inherits the variable but not the hooks, so its own thread id rules it out.
+export function inClaudeSession(): boolean {
+  return process.env.CLAUDECODE === "1" && !process.env.CODEX_THREAD_ID;
 }
 export function hookSessionId(payload: JsonObject): string | undefined {
   for (const value of [payload.session_id, payload.conversationId]) if (typeof value === "string" && value) return value;

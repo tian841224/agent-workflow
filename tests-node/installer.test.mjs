@@ -1629,10 +1629,30 @@ test("repair sweeps retired Antigravity lifecycle hooks and keeps the user's own
   assert.match(JSON.stringify(repaired["user-own-hook"]), /user's own stop hook/);
 });
 
-test("only the five Agentic SDLC skills are optional", () => {
+test("only the five Agentic SDLC skills and the Claude-only model-upgrade are optional", () => {
   const skills = JSON.parse(readFileSync("adapters/managed-manifest.json", "utf8")).skills;
-  assert.deepEqual(Object.keys(skills).filter(name => !skills[name].required).sort(), sdlcSkills);
+  assert.deepEqual(Object.keys(skills).filter(name => !skills[name].required).sort(), ["design-management", "knowledge-management", "model-upgrade", "project-management", "project-planning", "task-execution"]);
   assert.equal(skills["git-commit"].required, true);
+});
+
+test("choosing model-upgrade adds it to Claude alone, and a repair keeps it and the user's record", () => {
+  const { root, run } = delegationFixture();
+  const installed = run("install", "All", ["--skills", "model-upgrade"]);
+  assert.equal(installed.status, 0, installed.stderr);
+  const claudeSkill = join(root, "claude", "skills", "model-upgrade");
+  const record = join(root, "claude", "backups", "model-upgrade", "log.md");
+  mkdirSync(join(root, "claude", "backups", "model-upgrade"), { recursive: true });
+  writeFileSync(record, "user record");
+
+  const repaired = run("repair");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  // The repo is public and the record describes one person's settings, so it never ships with the skill.
+  assert.deepEqual(readdirSync(claudeSkill), ["SKILL.md"]);
+  assert.equal(readFileSync(record, "utf8"), "user record");
+  assert.equal(existsSync(join(root, "codex", "skills", "model-upgrade")), false);
+  assert.equal(existsSync(join(root, "gemini", "config", "skills", "model-upgrade")), false);
+  for (const name of sdlcSkills) assert.equal(existsSync(join(root, "claude", "skills", name)), false, name);
+  assert.equal(run("verify").status, 0);
 });
 
 test("a fresh non-interactive install with no --skills selects only required skills; --skills all selects every skill", () => {

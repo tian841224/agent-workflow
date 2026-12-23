@@ -1,9 +1,10 @@
-// The reviewer's brief and the one thing read back from a reply. review-mark --prepare renders one brief per
+// The reviewer's brief and what is read back from a reply. review-mark --prepare renders one brief per
 // role from the stored spec, the changed files, the related documents and the checklist file; the Claude hook
 // puts that brief in place of the main agent's prompt (review-guard), so everything the reviewer sees comes
-// from here and the main agent cannot add its own account of the implementation. The only reading of a reply
-// is the code reviewer's closing "資安邊界" line (security-boundary hook), which decides whether a security
-// review follows. Runs inside the hook bundle too, so it imports no scanning code.
+// from here and the main agent cannot add its own account of the implementation. Of a report only the closing line is
+// read: the code reviewer's "資安邊界", which decides whether a security review follows, and, when the code review is
+// carried over, the security reviewer's "需要一般審查". It comes from the return of the dispatch call (security-boundary
+// hook) or from the reviewer's own SubagentHandback (review-guard). Runs inside the hook bundle too, so it imports no scanning code.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,7 +14,7 @@ import { displayText } from "./worktree-state.js";
 export type ScopeFile = { path: string; class: string; status: string; base: string; since?: string };
 // A related document: `covers` is a document whose card covers a changed path, `unindexed` one that only mentions it.
 export type DocRef = { path: string; description: string; kind: "covers" | "unindexed" };
-export type SecurityBoundary = { answer: "yes" | "no"; basis: string; at: string };
+export type ReviewerAnswer = { answer: "yes" | "no"; basis: string; at: string };
 // Everything a brief is rendered from, kept in the state so a hook can compare a reply with the brief it answers.
 export type BriefContext = {
   role: ReviewRole;
@@ -31,10 +32,28 @@ export type BriefContext = {
   checklist_missing?: string;
   // The summary of this role's last round when that round was a fail.
   previous?: string;
+  // A security review that stands in for the code review of the same fix.
+  carried_code?: true;
 };
-// text is the brief handed to the reviewer; security_boundary is what the code reviewer's reply said, read by the
-// hook under this prepare and so bound to its fingerprint.
-export type RoleRun = { context: BriefContext; text: string; security_boundary?: SecurityBoundary };
+// text is the brief handed to the reviewer. The rest is what the Claude hooks saw happen under this prepare, dropped once a
+// result is recorded, so one dispatch answers for one result: when the brief was handed out, the ids of the reviewers
+// started with it, whether one of them reported, and the judgement on the closing line of the report: the code reviewer's on
+// the security boundary, or, when the code review is carried over, the security reviewer's on whether one is needed after all.
+// carry_code is the main agent's reason for carrying it over; the reviewer is not shown it.
+// unclaimed holds the closing line of a report whose sender is not known yet: a foreground reviewer hands its report back
+// before the dispatch call returns its id.
+export type RoleRun = {
+  context: BriefContext;
+  text: string;
+  prepared_at?: string;
+  dispatched_at?: string;
+  agents?: string[];
+  unclaimed?: Record<string, string>;
+  reported?: true;
+  carry_code?: string;
+  security_boundary?: ReviewerAnswer;
+  code_review?: ReviewerAnswer;
+};
 
 export const BRIEF_FIRST_LINE = /^review-brief: ([0-9a-f]{12})-(code|security)$/;
 
@@ -128,7 +147,11 @@ function patchLine(patchPath: string | undefined, copyDirectory: string | undefi
 
 const BOUNDARY_FORMAT = "最後一行固定寫「資安邊界：是／否＋依據」：依檢查表「資安邊界」列出的觸及點判斷，「是」的依據點名項目與檔案，例如「資安邊界：是，(1) src/auth.ts 改動權限檢查」或「資安邊界：否，只改文件說明」；沒有 finding 時寫 PASS，其後仍要有這一行。";
 
+const CODE_REVIEW_FORMAT = "最後一行固定寫「需要一般審查：是／否＋依據」：修正動到對外介面、資料結構、共用函式或其他功能，或影響無法只從資安角度判斷時寫「是」並點名檔案；沒有 finding 時寫 PASS，其後仍要有這一行。";
+const CARRIED_SCOPE = "這次修正只由你審查：除了漏洞是否補好，也確認修正沒有破壞原本的正常行為（合法輸入、有權限的使用者、既有呼叫端），範圍限修正的部分；破壞時列為 finding。";
+
 export function renderBrief(context: BriefContext): string {
+  const closing = context.role === "code" ? { line: "資安邊界", format: BOUNDARY_FORMAT } : context.carried_code ? { line: "需要一般審查", format: CODE_REVIEW_FORMAT } : undefined;
   const alternative = shellAlternative(context.risk_checklist);
   const copyDirectory = sharedCopyDirectory(context.files);
   const rawChecklist = context.checklist
@@ -155,6 +178,7 @@ export function renderBrief(context: BriefContext): string {
     "",
     "## 審查方式",
     READ_INSTRUCTION,
+    ...(context.carried_code ? [CARRIED_SCOPE] : []),
     ...(context.docs.length ? ["", "## 相關文件", ...context.docs.map(docLine)] : []),
     ...(context.previous === undefined ? [] : ["", "## 上一輪（fail）的 summary", displayText(context.previous), "確認上一輪要修的項目是否已修正，並沿改動從入口走完整條流程，確認歷次修正累積後仍符合原始需求；偏離時列為 finding，指出應回到哪個起因修正。"]),
     "",
@@ -162,12 +186,12 @@ export function renderBrief(context: BriefContext): string {
     rawChecklist,
     "",
     "## 回報格式",
-    `只回報 findings，不必列出檢查過的項目。${context.role === "code" ? "沒有 finding 時寫 PASS，其後仍要有資安邊界那一行" : "沒有 finding 時只寫一行 PASS"}；有 finding 時不寫 PASS，每個 finding 一行，需要換行時下一行以空白縮排接續：`,
+    `只回報 findings，不必列出檢查過的項目。${closing ? `沒有 finding 時寫 PASS，其後仍要有${closing.line}那一行` : "沒有 finding 時只寫一行 PASS"}；有 finding 時不寫 PASS，每個 finding 一行，需要換行時下一行以空白縮排接續：`,
     "```",
     "- F1 [P2] 路徑:行 — 依據；影響；最小修正方向",
     "```",
     "finding 固定包含等級、位置（repo 相對路徑與行號）、依據、影響與最小修正方向。",
-    ...(context.role === "code" ? [BOUNDARY_FORMAT] : [])
+    ...(closing ? [closing.format] : [])
   ];
   return lines.join("\n");
 }
@@ -182,13 +206,34 @@ export function briefIdOf(prompt: unknown): { fp12: string; role: ReviewRole } |
   return found ? { fp12: found[1], role: found[2] as ReviewRole } : undefined;
 }
 
-// The closing line of the code reviewer's reply: 資安邊界：是／否 and the grounds. Only the last non-empty line counts, since
+// The closing line of a report: 「資安邊界」 or 「需要一般審查」, 是／否 and the grounds. Only the last non-empty line counts, since
 // that is where the format puts it. 是 or 否 must be followed by the end, a space or punctuation: 「是否涉及…」 is a question,
 // and a line that still reads 「是／否」 is the template echoed back; neither is an answer.
-const BOUNDARY_LINE = /^\s*(?:[-*]\s*)?\**\s*資安邊界\s*\**\s*[：:]\s*\**\s*(是|否)(?=$|[\s，,、；;：:（(。.*])\**\s*[，,、；;：:（(]?\s*(.*?)\s*$/;
+const answerLine = (label: string): RegExp => new RegExp(`^\\s*(?:[-*]\\s*)?\\**\\s*${label}\\s*\\**\\s*[：:]\\s*\\**\\s*(是|否)(?=$|[\\s，,、；;：:（(。.*])\\**\\s*[，,、；;：:（(]?\\s*(.*?)\\s*$`);
+const ANSWER_LINE = { security_boundary: answerLine("資安邊界"), code_review: answerLine("需要一般審查") } as const;
 
-export function parseSecurityBoundary(text: string): { answer: "yes" | "no"; basis: string } | undefined {
-  const last = text.split(/\r?\n/).filter((line) => line.trim()).at(-1);
-  const match = last === undefined ? null : BOUNDARY_LINE.exec(last);
-  return match ? { answer: match[1] === "是" ? "yes" : "no", basis: match[2] } : undefined;
+const closingLine = (text: string): string => text.split(/\r?\n/).filter((line) => line.trim()).at(-1) ?? "";
+
+// Files a report under the brief it answers. A yes stays: a re-dispatched reviewer that answers no later must not undo the
+// judgement that asks for another review.
+function fileReport(run: RoleRun, text: string, at: string): void {
+  run.reported = true;
+  const kind = run.context.role === "code" ? "security_boundary" : run.context.carried_code ? "code_review" : undefined;
+  const match = kind && ANSWER_LINE[kind].exec(closingLine(text));
+  if (match && run[kind]?.answer !== "yes") run[kind] = { answer: match[1] === "是" ? "yes" : "no", basis: match[2], at };
+}
+
+// A report handed back by the reviewer `agent` itself. Only a reviewer known to have been started with this brief counts.
+export function receiveHandback(run: RoleRun, agent: string, message: string, at: string): void {
+  if (run.agents?.includes(agent)) fileReport(run, message, at);
+  else if (run.dispatched_at) run.unclaimed = { ...run.unclaimed, [agent]: closingLine(message).slice(0, 500) };
+}
+
+// The return of the dispatch call: it names the reviewer, and in the foreground may carry the report as text. After a
+// hand-back that text is only a note about it, so text counts as a report when it has a report's PASS or finding line.
+export function receiveDispatchResult(run: RoleRun, agent: string | undefined, text: string, at: string): void {
+  if (agent && !run.agents?.includes(agent)) run.agents = [...(run.agents ?? []), agent];
+  const waiting = agent === undefined ? undefined : run.unclaimed?.[agent];
+  if (waiting !== undefined) fileReport(run, waiting, at);
+  else if (/^\s*(?:PASS\b|- F\d+ \[P[1-3]\])/m.test(text)) fileReport(run, text, at);
 }

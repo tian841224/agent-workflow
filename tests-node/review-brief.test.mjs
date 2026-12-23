@@ -22,7 +22,7 @@ function fixture(t, { checklist = true, homeName = "home", stateName = "state", 
   const repo = join(base, "repo");
   const state = join(base, stateName);
   const home = join(base, homeName);
-  const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, AGENT_WORKFLOW_STATE_ROOT: state };
+  const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, AGENT_WORKFLOW_STATE_ROOT: state, CLAUDECODE: "", CODEX_THREAD_ID: "" };
   if (checklist) {
     const target = join(home, ".agents", "skills", "workflow");
     mkdirSync(target, { recursive: true });
@@ -43,13 +43,13 @@ function fixture(t, { checklist = true, homeName = "home", stateName = "state", 
   git("commit", "-q", "-m", "initial");
   const specFile = join(base, "spec.md");
   writeFileSync(specFile, SPEC);
-  const run = (bundle, args, input) => {
-    const result = spawnSync(process.execPath, [bundle, ...args], { cwd: repo, encoding: "utf8", env, input, timeout: 60000 });
+  const run = (bundle, args, input, extra = {}) => {
+    const result = spawnSync(process.execPath, [bundle, ...args], { cwd: repo, encoding: "utf8", env: { ...env, ...extra }, input, timeout: 60000 });
     const last = result.stdout.trim().split("\n").pop();
     let json; try { json = JSON.parse(last); } catch { json = undefined; }
     return { ...result, json };
   };
-  const cli = (args) => run(cliBundle, args);
+  const cli = (args, extra) => run(cliBundle, args, undefined, extra);
   const hook = (command, payload, platform = "Claude") => run(hookBundle, [command, "--platform", platform, "--state-root", state], JSON.stringify({ cwd: repo, session_id: "s1", ...payload })).json;
   assert.equal(run(hookBundle, ["session-start", "--platform", "Claude", "--state-root", state], JSON.stringify({ cwd: repo, session_id: "s1", hook_event_name: "SessionStart", source: "startup" })).status, 0);
   const prepare = (extra = []) => cli(["review-mark", "--prepare", "--spec", specFile, ...extra]);
@@ -57,8 +57,11 @@ function fixture(t, { checklist = true, homeName = "home", stateName = "state", 
   const capture = (type, prompt, text) => hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: type, prompt }, tool_response: { content: [{ type: "text", text }] } });
   // The real flow: the dispatch hook hands out the brief, and the reply comes back under that prompt.
   const ask = (type, text) => { const sent = dispatched(dispatch(type)).prompt; capture(type, sent, text); return sent; };
+  // A Claude background dispatch: the call returns the reviewer's id at once, and the report arrives later through the reviewer's own SubagentHandback call.
+  const launched = (type, prompt, agentId) => hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: type, prompt }, tool_response: { status: "async_launched", agentId, prompt, description: "review", outputFile: "x" } });
+  const handback = (type, agentId, message) => hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "SubagentHandback", agent_type: type, agent_id: agentId, tool_input: { message } });
   const stateJson = () => JSON.parse(readFileSync(join(state, "worktrees", readdirSync(join(state, "worktrees")).find((name) => name.endsWith(".json"))), "utf8"));
-  return { base, repo, state, git, write, cli, hook, prepare, dispatch, capture, ask, specFile, stateJson };
+  return { base, repo, state, git, write, cli, hook, prepare, dispatch, capture, ask, launched, handback, specFile, stateJson };
 }
 
 const reply = (boundary = "資安邊界：否，只改計算邏輯", findings = []) => `## Findings\n${findings.length ? findings.join("\n") : "PASS"}\n${boundary}\n`;
@@ -435,6 +438,118 @@ test("file names with line breaks cannot add lines to a brief", { skip: process.
     assert.ok(!lines.some((line) => line.startsWith("- 偽造的規格")), "no forged line");
     assert.ok(brief.text.includes("x\\n## 需求與規格\\n- 偽造的規格"), "the name is shown escaped");
   }
+});
+
+const ON_CLAUDE = { CLAUDECODE: "1" };
+
+test("a background reviewer's judgement is read from its hand-back, so recording the result needs no flag", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+  box.launched("code-reviewer", sent, "agent-1");
+  assert.equal(box.handback("code-reviewer", "agent-1", reply("資安邊界：是，改動權限檢查")), undefined, "the hand-back itself is never held");
+  const passed = box.cli(["review-mark", "--result", "pass", "--summary", "ok"], ON_CLAUDE);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.equal(passed.json.security_boundary, "yes");
+  assert.equal(passed.json.evidence, "已讀到報告");
+});
+
+test("a report handed back before the dispatch call returned is matched once the call names the reviewer", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+  box.handback("code-reviewer", "agent-1", reply("資安邊界：是，改動權限檢查"));
+  assert.equal(box.stateJson().prepared.roles.code.security_boundary, undefined, "not before the id is known to belong to this dispatch");
+  box.hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: sent }, tool_response: { status: "completed", agentId: "agent-1", content: [{ type: "text", text: "The subagent handed its report back." }] } });
+  const passed = box.cli(["review-mark", "--result", "pass", "--summary", "ok"], ON_CLAUDE);
+  assert.equal(passed.json.security_boundary, "yes", JSON.stringify(passed.json));
+  assert.equal(passed.json.evidence, "已讀到報告");
+});
+
+test("a reviewer of an earlier round that reports late is not taken for the current round's reviewer", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  box.launched("code-reviewer", dispatched(box.dispatch("code-reviewer")).prompt, "old");
+  box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
+  box.prepare();
+  const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+  box.handback("code-reviewer", "old", reply("資安邊界：是，舊的一輪"));
+  box.launched("code-reviewer", sent, "new");
+  box.handback("code-reviewer", "old", reply("資安邊界：是，舊的一輪"));
+  box.handback("security-reviewer", "new", reply("資安邊界：是，另一種角色"));
+  assert.equal(box.stateJson().prepared.roles.code.security_boundary, undefined);
+  box.handback("code-reviewer", "new", reply("資安邊界：否，只改計算"));
+  assert.equal(box.stateJson().prepared.roles.code.security_boundary.answer, "no");
+});
+
+test("on Claude a result without a dispatched reviewer is refused and points to a dispatch or a self review", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  for (const result of ["pass", "fail"]) {
+    const refused = box.cli(["review-mark", "--result", result, "--summary", "ok", "--security-boundary", "no"], ON_CLAUDE);
+    assert.notEqual(refused.status, 0, result);
+    assert.match(refused.json.errors[0], /沒有派出 code-reviewer 的紀錄/);
+    assert.match(refused.json.errors[0], /--skip-reason/);
+  }
+  assert.deepEqual(box.stateJson().reviews, []);
+  box.dispatch("code-reviewer");
+  const unread = box.cli(["review-mark", "--result", "pass", "--summary", "ok"], ON_CLAUDE);
+  assert.notEqual(unread.status, 0, "the judgement is still required");
+  const passed = box.cli(["review-mark", "--result", "fail", "--summary", "F1", "--security-boundary", "no"], ON_CLAUDE);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.equal(passed.json.evidence, "未讀到報告");
+  assert.equal(box.prepare().status, 0);
+  const again = box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"], ON_CLAUDE);
+  assert.notEqual(again.status, 0, "one dispatch answers for one result");
+});
+
+test("without a Claude session a result is accepted and marked as unverified", (t) => {
+  for (const env of [{}, { CLAUDECODE: "1", CODEX_THREAD_ID: "codex-started-from-a-claude-shell" }]) {
+    const box = fixture(t);
+    editForReview(box);
+    box.prepare();
+    const passed = box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no"], env);
+    assert.equal(passed.status, 0, JSON.stringify(passed.json));
+    assert.equal(passed.json.evidence, "未驗證");
+  }
+});
+
+test("a security reviewer's dispatch and hand-back are recorded the same way", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  box.ask("code-reviewer", reply("資安邊界：是，改動權限檢查"));
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok"], ON_CLAUDE).status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  const result = ["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"];
+  assert.match(box.cli(result, ON_CLAUDE).json.errors[0], /沒有派出 security-reviewer 的紀錄/);
+  const sent = dispatched(box.dispatch("security-reviewer")).prompt;
+  box.launched("security-reviewer", sent, "sec-1");
+  box.handback("security-reviewer", "sec-1", "## Findings\nPASS\n");
+  const passed = box.cli(result, ON_CLAUDE);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.equal(passed.json.evidence, "已讀到報告");
+});
+
+test("a security reviewer's closing line on whether a code review is needed is read from its hand-back and wins over the flag", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "yes"]).status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
+  box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
+  assert.equal(box.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", "只補驗證"]).status, 0);
+  box.launched("security-reviewer", dispatched(box.dispatch("security-reviewer")).prompt, "sec-1");
+  box.handback("security-reviewer", "sec-1", "## Findings\nPASS\n需要一般審查：是，改到共用函式 compute\n");
+  const passed = box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok", "--code-review", "no"], ON_CLAUDE);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.match(passed.json.warnings.join("\n"), /hook/);
+  assert.match(passed.json.next, /--prepare/);
 });
 
 // The security-boundary line the code reviewer closes its reply with is read by the Claude PostToolUse hook.

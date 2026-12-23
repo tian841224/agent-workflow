@@ -18,7 +18,8 @@
  +-- 文件同步 ---- 更新涵蓋改動路徑的 docs/
  |
  +-- review ------ review-mark --prepare --spec <需求與規格> -> 系統產生 brief -> 獨立 reviewer 回報 findings
- |                 有要修的 finding：--result fail --summary "<待修問題>" --security-boundary yes|no，修正（只跑改到的部分）-> 下一輪只審 delta
+ |                 小修改或非程式修改：主對話自審，用 --skip-reason 留下紀錄
+ |                 有要修的 finding：--result fail --summary "<待修問題>" --security-boundary yes|no，修正（只跑改到的部分）-> 依修正內容決定誰審，只審 delta
  |                 沒有：review-mark --result pass --summary "<結論>" --security-boundary yes|no（兩種結果在 Claude hook 已讀到判斷時皆可省略）
  |                 code reviewer 判斷涉及資安邊界：結束前再一次 security review
  |
@@ -31,7 +32,7 @@
  +-- 結束 -------- stop-check：核對審查、檢查與暫停狀態
 ```
 
-「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與動手前的文件評估；低風險邏輯小修改（單一實作檔的局部修改，測試檔不計，不碰資安／權限／金流／資料結構／對外契約且已有紅轉綠測試）可由主 agent 依檢查表自查後用 `review-mark --skip-reason` 略過獨立 subagent，純非邏輯變更亦同。程式變更含 SQL、migration、設定檔、CI 或其他不符合上述條件的邏輯修改時，仍須獨立 review。
+「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與動手前的文件評估，並可由主對話依檢查表自審，用 `review-mark --skip-reason` 留下紀錄；文件、測試、註解、文案這類不改產品行為的修改亦同。結束時會顯示「自審，未經獨立 reviewer」與理由。其他修改，以及含 SQL、migration、設定檔、CI 或觸及資安邊界的修改，仍須獨立 review。
 
 ## 最後的檢查怎麼決定
 
@@ -41,10 +42,12 @@
 
 agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改了文件或沒有改東西時直接放行；改過程式（含 `AGENTS.md`、`SKILL.md` 這類 agent 指令文件）時，要符合下列其一：
 
-- **開發完畢**：有 `pass` 的 review 紀錄（或純非邏輯變更、低風險邏輯小修改自查的略過理由），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
-- **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。暫停只對下一次結束有效，理由會寫在結束回報裡。
+- **開發完畢**：有 `pass` 的 review 紀錄（或主對話自審的紀錄），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
+- **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。程式沒有再改就持續有效，理由只顯示一次；程式再修改，或重新執行 review、最後檢查後失效。
 
-缺少的 review 都已經 `review-mark --prepare`、還沒記錄結果時，hook 判為 review 進行中而放行，讓 agent 結束回合等 reviewer 回報；這不算完成。
+review 已經 `review-mark --prepare`、還沒記錄結果，或 Claude 的背景 subagent 還在執行時，hook 先放行，讓 agent 結束回合等通知；這不算完成。
+
+同一份修改的 review 累計 3 次未通過時，agent 停止修補，向你說明共同原因、可選方案與建議。你確認新方案後，agent 附上重新確認的規格才能再送審。
 
 其他都不符合的情況，hook 擋下 agent，顯示分支、缺少的項目與補救指令。審查已完成但檢查失敗時，顯示審查狀態、失敗指令與退出碼。同一對話、同一工作樹的相同問題跨回合累計。第 5 次擋下時停止自動重試，向使用者回報問題、已嘗試的處理、未完成事項與需要的協助，等待人工處理。交接後仍須完成原有檢查。並行開發時，每個主對話和它的 subagent 使用各自的分支與工作樹，新增的工作樹放在主專案已忽略的 `.worktrees/<名稱>/`。若仍有多個 session 共用同一個工作樹，只有編輯過程式檔的 session 會被擋，沒有編輯過的 session 結束時會放行並提示未修改。
 
@@ -67,9 +70,9 @@ Claude 與 Codex 的編輯 hook 依程式檔實際路徑提示相關文件。同
 
 依 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定何時派工與選用的模型。進入[獨立審查](../.agents/skills/workflow/review.md)後，每輪、每個角色都新開一個不繼承主對話的 reviewer。無法派工時保留未完成狀態，主對話不得代審。Claude 與 Codex 用 `code-reviewer`、`security-reviewer`，由 hook 限制唯讀。Antigravity 用一般 subagent，靠 brief 要求唯讀。
 
-reviewer 只接收 `review-mark --prepare` 產生的 brief。Claude 的 hook 換入 brief 並讀回資安邊界判斷。Codex 與 Antigravity 可交付任務檔識別碼與路徑或原樣傳遞全文，由主 agent 依 reviewer 的判斷填寫 `--security-boundary yes|no`，系統無法驗證這個值。
+reviewer 只接收 `review-mark --prepare` 產生的 brief。Claude 的 hook 換入 brief、記錄派工，並讀回報告最後一行的判斷；沒有派工就記錄結果會被拒絕。Codex 與 Antigravity 可交付任務檔識別碼與路徑或原樣傳遞全文，由主 agent 依 reviewer 的判斷填寫 `--security-boundary yes|no`，系統無法驗證這個值。
 
-觸及資安邊界時，code review 通過後再做 security review。資安審查有 finding 時，先記 `--result fail --role security`，修正後依序做 code 與 security 的差異審查，各自從該角色上次審查的版本開始比對。
+觸及資安邊界時，code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。分工表見 [review](../.agents/skills/workflow/review.md#修正後的審查)。每個角色只從自己上次審查的版本開始比對。
 
 ## 記憶
 

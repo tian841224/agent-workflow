@@ -37,7 +37,7 @@ test("the v8 catalog includes the project lifecycle, retires merged skills and m
   assert.equal(manifest.schema_version, 8);
   assert.deepEqual(Object.keys(manifest.skills).sort(), [
     "architecture", "clean-comments", "design-management", "diagnosing-bugs",
-    "git-commit", "knowledge-management", "learn", "localization-tw", "project-bootstrap", "project-docs",
+    "git-commit", "knowledge-management", "learn", "localization-tw", "model-upgrade", "project-bootstrap", "project-docs",
     "project-management", "project-planning", "refactor-sweep", "spec", "task-execution", "testing", "workflow"
   ]);
   for (const retired of ["planning", "implementation-spec", "codebase-design", "architecture-review", "tdd", "root-cause", "operational-verification", "task-retrospective", "delegation", "fix-convergence"]) {

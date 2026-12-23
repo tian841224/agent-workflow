@@ -1,6 +1,6 @@
 # agent-workflow
 
-Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「可機械判定的交給程式、需要理解的交給 agent、需要決策的交給使用者」為分界線：規格由使用者確認，實作與判斷交給 agent，檢查與 review 是否完成由結束 hook 把關。
+Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「可機械判定的交給程式、需要理解的交給 agent、需要決策的交給使用者」為分界線：高影響修改的規格由使用者確認，實作與判斷交給 agent，檢查與 review 是否完成由結束 hook 把關。
 
 安裝後，照常用自然語言提出需求，agent 會依情境載入指引並執行工作。
 
@@ -10,7 +10,7 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 - **結束前把關**：改過程式時，要有 review 紀錄與通過的最後檢查（`final-check`），或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
 - **規格先行**：非小修改先寫規格與具體例子。涉及對外契約、資料結構、資安、權限、金流、不可逆操作，或需求有歧義時，使用者確認後才動手。
-- **獨立 review**：邏輯修改由唯讀 subagent 依系統產生的 `.patch` diff 與 brief review（低風險邏輯小修改可自查放行），由 code reviewer 判斷是否碰到資安邊界，碰到時結束前再加一次 security review，第二輪起只審 delta 並沿改動走完整流程。
+- **獨立 review**：邏輯修改由唯讀 subagent 依系統產生的 `.patch` diff 與 brief review，小修改與非程式修改可由主對話自審並留下紀錄。由 code reviewer 判斷是否碰到資安邊界，碰到時結束前再加一次 security review。第二輪起只審 delta，並依修正內容只派需要的 reviewer。累計 3 次未通過就停止修補，和使用者重新討論方案。
 - **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
 - **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
 
@@ -20,14 +20,17 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 flowchart TD
     A["提出需求"] --> B{"小修改？"}
     B -- 否 --> C["寫規格與具體例子"]
-    C --> R{"須先確認？"}
-    R -- 否 --> E
-    R -- 是 --> D{"使用者確認？"}
+    C --> N{"須先確認？"}
+    N -- 否 --> E
+    N -- 是 --> D{"使用者確認？"}
     D -- 否 --> C
     D -- 是 --> E
     B -- 是 --> E["實作與測試：先紅後綠"]
     E --> F["文件同步"]
-    F --> G["獨立 review：code reviewer"]
+    F --> R{"小修改或非程式修改？"}
+    R -- 是 --> T["自審並留下紀錄"]
+    T --> K
+    R -- 否 --> G["獨立 review：code reviewer"]
     G --> H{"碰到資安邊界？"}
     H -- 是 --> I["再加 security review"]
     H -- 否 --> J
@@ -90,6 +93,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | [git-commit](.agents/skills/git-commit/SKILL.md) | 整理提交訊息與 commit 拆分，或撰寫 PR／MR 說明。 |
 | [clean-comments](.agents/skills/clean-comments/SKILL.md) | 精簡或補充註解，確保契約、假設、邊界及高風險判斷都有準確說明。 |
 | [localization-tw](.agents/skills/localization-tw/SKILL.md) | 處理翻譯或臺灣用語疑義，統一使用自然的臺灣繁體中文。 |
+| [model-upgrade](.agents/skills/model-upgrade/SKILL.md) | Claude 推出新模型時，查官方變更並檢查 Claude Code 設定是否過時。只裝在 Claude Code，需[另外指定](docs/installation.md#model-upgrade)。 |
 
 維護本 repo 時另有未納入安裝清單的 [writing-for-agents](.agents/skills/writing-for-agents/SKILL.md)，用於撰寫 agent 與 skill 指引。
 

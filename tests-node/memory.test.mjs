@@ -111,7 +111,7 @@ test("each platform's memory is read from its own store, and instruction files a
   assert.deepEqual(found("diffs"), ["claude:general:agent-memory/reviewer"]);
   assert.deepEqual(found("pnpm"), ["codex:general:User preferences"]);
   assert.deepEqual(found("half-even"), ["codex:project:my.app billing"]);
-  assert.deepEqual(found("traditional chinese"), ["codex:general:other repo：User preferences"]);
+  assert.deepEqual(found("traditional chinese"), ["codex:other-project:other repo：User preferences"]);
   assert.deepEqual(found("aurora"), ["gemini:general:The staging cluster is called aurora."]);
   assert.deepEqual(found("gateway"), ["gemini:general:Payment gateway"]);
   for (const marker of ["claude-instruction-marker", "claude-rule-marker", "claude-legacy-marker", "codex-index-marker", "codex-raw-marker", "codex-diff-marker", "codex-rollout-marker", "codex-skill-marker", "codex-legacy-marker", "other-task-marker", "gemini-instruction-marker", "managed-block-marker", "gemini-brain-marker", "index line"]) {
@@ -195,6 +195,32 @@ test("a subagent completion notification injects no memory and does not use up t
   assert.match(box.prompt("Claude", "hello there", "notify"), /Keep answers short/);
 });
 
+test("a subagent's hand-back report injects no memory, while a message that only mentions one is still the user's", () => {
+  const box = world();
+  box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
+  const report = "Another Claude session sent a message:\n<agent-message from=\"a1b2c3\">\n[Subagent hand-back] The text below is the final report of a subagent.\n  redis cluster 的修正已通過\n</agent-message>";
+  assert.equal(box.prompt("Claude", report, "handback"), "");
+  assert.match(box.prompt("Claude", "為什麼 [Subagent hand-back] 的報告沒有讀到", "handback"), /Keep answers short/, "the report used up nothing");
+});
+
+test("a prompt that only asks for a Git step, a number or an acknowledgement injects no memory; one that names the work does", () => {
+  const box = world();
+  box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
+  for (const short of ["commit 並 push", "更新 MR 說明", "請幫我提交並推送到 main 分支", "繼續", "好", "", "1", "merge the PR"]) assert.equal(box.prompt("Codex", short, "short"), "", short);
+  assert.match(box.prompt("Codex", "修正交班整合測試的 13 項失敗", "short"), /Keep answers short/, "the short prompts used up nothing");
+});
+
+test("another project's preferences are never injected, in full or in the index, but an explicit query still finds them", () => {
+  const box = world();
+  seedCodex(box);
+  for (const [index, prompt] of ["traditional chinese answer", "other repo preferences", "invoice rounding"].entries()) {
+    const shown = box.prompt("Claude", prompt, `foreign-${index}`);
+    assert.doesNotMatch(shown, /other repo|Traditional Chinese/, prompt);
+    assert.match(shown, /Prefers pnpm over npm/, "the global preferences still come in");
+  }
+  assert.deepEqual(box.query("traditional chinese").map((entry) => entry.content), ["- Always answer in Traditional Chinese."]);
+});
+
 test("a memory only listed in the index is not listed again, but still comes in full once it becomes relevant", () => {
   const box = world();
   box.write(join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory", "cache.md"), "---\nname: cache-layer\n---\nThe redis cluster evicts keys hourly.\n");
@@ -210,13 +236,13 @@ test("later replies never page through unrelated titles but can still surface a 
   const box = world();
   const project = join(box.home, ".claude", "projects", claudeProjectSlug(box.repo), "memory");
   for (let i = 0; i < 20; i++) box.write(join(project, `note-${i}.md`), `---\nname: ABC${i}\n---\nRelease policy ${i}.\n`);
-  const first = box.prompt("Codex", "好", "overflow");
+  const first = box.prompt("Codex", "檢查出貨流程", "overflow");
   assert.match(first, /索引：/);
   for (const reply of ["好", "繼續", ""]) assert.equal(box.prompt("Codex", reply, "overflow"), "");
   assert.match(box.prompt("Codex", "ABC5", "overflow"), /ABC5：Release policy 5/);
   box.write(join(box.home, ".gemini", "GEMINI.md"), "## Gemini Added Memories\n- Keep answers short.\n");
-  assert.match(box.prompt("Codex", "好", "overflow"), /Keep answers short/);
-  const noSession = () => box.memory(["--platform", "Codex", "--event", "UserPromptSubmit"], { prompt: "好" }).hookSpecificOutput.additionalContext;
+  assert.match(box.prompt("Codex", "檢查出貨流程", "overflow"), /Keep answers short/);
+  const noSession = () => box.memory(["--platform", "Codex", "--event", "UserPromptSubmit"], { prompt: "檢查出貨流程" }).hookSpecificOutput.additionalContext;
   assert.match(noSession(), /索引：/);
   assert.match(noSession(), /索引：/);
 });
@@ -284,13 +310,21 @@ test("prompt-context combines memory-context and commit-context in one hook invo
   seedGemini(box);
   box.write(join(box.home, ".agents", "skills", "git-commit", "SKILL.md"), "---\nname: git-commit\n---\n# Commit rules\n");
   const res = spawnSync(process.execPath, [hookBundle, "prompt-context", "--platform", "Claude", "--state-root", join(box.base, "state")], {
-    encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "pc1", hook_event_name: "UserPromptSubmit", prompt: "請幫我 commit 這段修改" })
+    encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "pc1", hook_event_name: "UserPromptSubmit", prompt: "修正交班對帳，並 commit 這段修改" })
   });
   assert.equal(res.status, 0, res.stderr);
   const out = JSON.parse(res.stdout).hookSpecificOutput;
   assert.equal(out.hookEventName, "UserPromptSubmit");
   assert.match(out.additionalContext, /The staging cluster is called aurora/);
   assert.match(out.additionalContext, /git-commit skill/);
+
+  const short = spawnSync(process.execPath, [hookBundle, "prompt-context", "--platform", "Claude", "--state-root", join(box.base, "state")], {
+    encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "pc-short", hook_event_name: "UserPromptSubmit", prompt: "commit 並 push" })
+  });
+  assert.equal(short.status, 0, short.stderr);
+  const shortContext = JSON.parse(short.stdout).hookSpecificOutput.additionalContext;
+  assert.match(shortContext, /git-commit skill/, "a Git step still gets the Git rules");
+  assert.doesNotMatch(shortContext, /aurora/, "but no memory");
 
   const notify = spawnSync(process.execPath, [hookBundle, "prompt-context", "--platform", "Claude", "--state-root", join(box.base, "state")], {
     encoding: "utf8", env: box.env, input: JSON.stringify({ cwd: box.repo, session_id: "pc2", hook_event_name: "UserPromptSubmit", prompt: "<task-notification><result>commit</result></task-notification>" })

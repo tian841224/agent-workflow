@@ -6,10 +6,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { JsonObject, git, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { JsonObject, git, hookSessionId, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
 import { lookupDocs, relatedUnindexed } from "./doc-index.js";
-import { isCiFile } from "./test-plan.js";
+import { isCiFile, isTestFile } from "./test-plan.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
@@ -21,14 +21,21 @@ export type FinalCheckRecord = { fingerprint: string; passed: boolean; commands:
 export type ReviewResult = "pass" | "fail";
 export type ReviewRole = "code" | "security";
 export type SecurityAnswer = "yes" | "no";
+// report: a hook read the reviewer's report. dispatched: a reviewer was dispatched but its report was not read. unverified:
+// the platform has no hook that sees a dispatch, so the result rests on the main agent's word.
+export type ReviewEvidence = "report" | "dispatched" | "unverified";
 export type ReviewRecord =
   // security_boundary: the code reviewer's judgement of whether the change hits one of the touch points review-checklists.md
   // lists (authorization, secrets or personal data, money, unguarded external input, a loosened check); "yes" makes a
   // security review necessary once the code review has passed.
   // check_fingerprint: the code alone (no documents) when the record was made, so a later change that touched only
   // documents can be matched to it; records from before this field never match.
-  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; check_fingerprint?: string; at: string }
-  | { kind: "skip"; reason: string; fingerprint: string; check_fingerprint?: string; at: string };
+  // evidence: what the hooks saw of the reviewer behind this result (see ReviewEvidence).
+  // carried_code: on a security review of a fix the main agent judged to be security alone, its reason for carrying the
+  // passed code review over, and whether the security reviewer asked for a code review after all.
+  | { kind: "review"; result: ReviewResult; role?: ReviewRole; summary: string; fingerprint: string; file_digests: Digests; security_boundary?: SecurityAnswer; check_fingerprint?: string; evidence?: ReviewEvidence; carried_code?: { reason: string; needed: SecurityAnswer }; at: string }
+  // A self review by the main agent. program_unchanged: since the last review only documents and tests had changed.
+  | { kind: "skip"; reason: string; fingerprint: string; check_fingerprint?: string; program_unchanged?: boolean; at: string };
 export type ReviewEntry = Extract<ReviewRecord, { kind: "review" }>;
 export type WorktreeState = {
   version: 1;
@@ -42,7 +49,10 @@ export type WorktreeState = {
   shell_probe?: { session: string; fingerprint: string; file_digests?: Digests };
   final_check?: FinalCheckRecord;
   reviews: ReviewRecord[];
-  pause: { reason: string; at: string } | null;
+  // fingerprint: the code when the pause was recorded. It holds for every stop until that code changes or the review or
+  // the final check is taken up again. reasons_told: what tellOnce has already told a session.
+  pause: { reason: string; at: string; fingerprint: string } | null;
+  reasons_told?: { key: string; session: string }[];
   // The full fingerprint the last review-mark --prepare handed to the reviewer; a review result is
   // accepted only while the worktree still matches it. baseline_rebuilt marks a --prepare taken
   // against a baseline that has since been rebuilt, which no result can use any more.
@@ -51,6 +61,8 @@ export type WorktreeState = {
   // The user's original request and confirmed spec, copied verbatim into every reviewer brief; kept for the
   // lifetime of the baseline, so only the first --prepare against a baseline has to supply it.
   review_spec?: { text: string; at: string };
+  // The user confirmed a new plan after MAX_FAILED_ROUNDS failed rounds; the count starts over from here.
+  reconfirmed?: { text: string; at: string };
   // One-shot messages for the next stop-check, e.g. that a HEAD move absorbed unpassed changes.
   notices: string[];
   // Consecutive stop-check blocks over the same missing items; cleared whenever a stop is let through.
@@ -279,8 +291,12 @@ export type Evaluation = {
   reviewFingerprint: string;
   // True when a code review of this baseline judged that the change touches the security boundary.
   securityReviewRequired: boolean;
+  // The first changed file no self review can cover (SQL, migrations, configuration, CI).
   requiredReviewPath?: string;
-  reviewSkipped: boolean;
+  // The code review is settled for the current code and documents, by a reviewer, a carried pass or a self review.
+  codeSettled: boolean;
+  // The self review that settled it; corrected when it followed a review instead of replacing the first one.
+  selfReview?: { reason: string; corrected: boolean; at: string };
   missing: Missing[];
   // Roles whose review is still missing for the current code and documents; empty when nothing is required.
   missingReviewRoles: ReviewRole[];
@@ -291,29 +307,113 @@ export type Evaluation = {
 const isReview = (record: ReviewRecord): record is ReviewEntry => record.kind === "review";
 export const reviewsOf = (state: WorktreeState, role: ReviewRole): ReviewEntry[] => state.reviews.filter(isReview).filter((record) => (record.role ?? "code") === role);
 
-// The code role has passed for a fingerprint: its last record there is a pass.
-export function codeReviewPassed(state: WorktreeState, fingerprint: string): boolean {
-  return reviewsOf(state, "code").filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "pass";
+const roleOf = (record: ReviewEntry): ReviewRole => record.role ?? "code";
+
+export const MAX_FAILED_ROUNDS = 3;
+// Whether patching has to stop: the review of this change failed that many times since the user last confirmed a plan for it.
+// Two reviewers that fail the same version are one round.
+export function redesignDue(state: WorktreeState): boolean {
+  const since = state.reconfirmed?.at ?? "";
+  return new Set(state.reviews.filter(isReview).filter((record) => record.result === "fail" && record.at > since).map((record) => record.fingerprint)).size >= MAX_FAILED_ROUNDS;
+}
+export function redesignNotice(root: string): string {
+  return `review 已累計 ${MAX_FAILED_ROUNDS} 次未通過，停止修補。先執行 ${remedyCommand(root, "pause", '--reason "<共同原因與待決定的方案>"')}，向使用者說明共同原因、可選方案與建議。使用者確認新方案後才能再送審：${remedyCommand(root, "review-mark", '--prepare --spec <重新確認的規格> --reconfirmed "<使用者確認的內容>"')}`;
 }
 
-const securityPassedAt = (state: WorktreeState, fingerprint: string): boolean =>
-  reviewsOf(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "pass";
-
-// A --skip-reason (a non-logic fix, such as a comment, by the agent's own word) keeps the security pass only when it follows
-// one directly: the last review recorded before the skip sits where both the code and the security review passed. A code
-// pass or a security fail in between means logic changed after the security review, so the skip carries nothing.
-function skipCarriesSecurity(state: WorktreeState, fingerprint: string): boolean {
-  const at = state.reviews.findLastIndex((record) => record.fingerprint === fingerprint);
-  if (at < 0 || state.reviews[at].kind !== "skip") return false;
-  const before = state.reviews.slice(0, at).filter(isReview).at(-1);
-  return !!before && codeReviewPassed(state, before.fingerprint) && securityPassedAt(state, before.fingerprint);
+// The role was prepared at this fingerprint and nothing recorded since answers it.
+export function awaitingReview(state: WorktreeState, role: ReviewRole, fingerprint: string): boolean {
+  const prepared = state.prepared;
+  const run = prepared && !prepared.baseline_rebuilt && prepared.fingerprint === fingerprint ? prepared.roles?.[role] : undefined;
+  if (!run) return false;
+  const since = run.prepared_at ?? prepared!.at;
+  return !state.reviews.some((record) => record.fingerprint === fingerprint && record.at >= since && (record.kind === "skip" || roleOf(record) === role));
 }
 
-// Every review the change needs has passed at this fingerprint: the code review (or a skip) and, when required, the security review.
-function reviewsSatisfied(state: WorktreeState, fingerprint: string, securityRequired: boolean): boolean {
-  const latest = state.reviews.filter((record) => record.fingerprint === fingerprint).at(-1);
-  if (latest?.kind !== "skip" && !codeReviewPassed(state, fingerprint)) return false;
-  return !securityRequired || securityPassedAt(state, fingerprint) || skipCarriesSecurity(state, fingerprint);
+// One "yes" in this baseline's code reviews keeps the security review required, since a later round that only sees a delta
+// may not repeat it. A security review once recorded counts the same, so its findings cannot be left behind.
+const needsSecurity = (state: WorktreeState): boolean => reviewsOf(state, "security").length > 0 || reviewsOf(state, "code").some((record) => record.security_boundary === "yes");
+
+// The record that settles the code review at a fingerprint, or undefined while it is open. The latest one that speaks for
+// the code decides: a code review by its result, a security review that carried the code review over by what its reviewer
+// said, a self review by the main agent's word. A self review answers for the change it followed, not for a code review the
+// security reviewer asked for, nor, in a change that needs a security review, for a code review that was still open unless
+// it had answered and only documents and tests changed since, nor for a product change after a failed security review. A
+// carried pass outruns neither a code review under way nor one that failed. Where none of them was made, the version before
+// decides if only documents changed since.
+export function codeSettlement(state: WorktreeState, fingerprint: string): ReviewRecord | undefined {
+  const speaksForCode = (record: ReviewEntry): boolean => roleOf(record) === "code" || !!record.carried_code;
+  const index = state.reviews.findLastIndex((record) => record.fingerprint === fingerprint && (record.kind === "skip" || speaksForCode(record)));
+  const record = state.reviews[index];
+  if (!record) {
+    const first = state.reviews.findIndex((item) => item.fingerprint === fingerprint);
+    const before = state.reviews[first - 1];
+    if (!before?.check_fingerprint || before.check_fingerprint !== state.reviews[first].check_fingerprint || awaitingReview(state, "code", fingerprint)) return undefined;
+    return codeSettlement({ ...state, reviews: state.reviews.slice(0, first) }, before.fingerprint);
+  }
+  if (record.kind === "skip") {
+    const earlier = { ...state, reviews: state.reviews.slice(0, index) };
+    const reviews = earlier.reviews.filter(isReview);
+    if (reviews.filter(speaksForCode).at(-1)?.carried_code?.needed === "yes") return undefined;
+    if (!reviews.length || !needsSecurity(earlier)) return record;
+    if (reviewsOf(earlier, "security").at(-1)?.result === "fail" && !record.program_unchanged) return undefined;
+    const at = reviews.at(-1)!.fingerprint;
+    const answered = record.program_unchanged && reviews.some((item) => item.fingerprint === at && speaksForCode(item));
+    return answered || codeSettlement(earlier, at) ? record : undefined;
+  }
+  if (record.carried_code) {
+    const failed = reviewsOf(state, "code").filter((item) => item.fingerprint === fingerprint).at(-1)?.result === "fail";
+    return record.carried_code.needed === "no" && !failed && !awaitingReview(state, "code", fingerprint) ? record : undefined;
+  }
+  return record.result === "pass" ? record : undefined;
+}
+
+// The security review holds at a fingerprint: it passed there, or an earlier outcome still stands.
+// - After a self review: the last review before it already held, or it was the security review itself and only documents
+//   and tests changed since, so what that review found was corrected without touching the product.
+// - After code reviews: the last security review passed, every code review since judged the change to miss the security
+//   boundary, and no file that always needs a reviewer's eyes changed in between.
+// A security review prepared beside the code review has to be answered first, whatever the code reviewer said.
+export function securitySettled(state: WorktreeState, fingerprint: string): boolean {
+  const here = reviewsOf(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1);
+  if (here) return here.result === "pass";
+  if (awaitingReview(state, "security", fingerprint)) return false;
+  const index = state.reviews.findLastIndex((record) => record.fingerprint === fingerprint);
+  const record = state.reviews[index];
+  const earlier = state.reviews.slice(0, Math.max(index, 0));
+  const at = earlier.findLastIndex((item) => isReview(item) && roleOf(item) === "security");
+  const security = earlier[at] as ReviewEntry | undefined;
+  if (!record || !security) return false;
+  if (record.kind === "skip") {
+    const before = earlier.filter(isReview).at(-1)!;
+    return (!!record.program_unchanged && before.fingerprint === security.fingerprint) || securitySettled({ ...state, reviews: earlier }, before.fingerprint);
+  }
+  const since = [...earlier.slice(at + 1), record].filter(isReview).filter((item) => item.fingerprint !== security.fingerprint);
+  return security.result === "pass" && since.every((item) => item.security_boundary === "no") && !protectedPath(state, changedPaths(security.file_digests, record.file_digests));
+}
+
+function changedPaths(before: Digests, after: Digests): string[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((path) => before[path] !== after[path]);
+}
+
+// The first of these paths that always needs a reviewer. A document never does, whatever its name or directory.
+export function protectedPath(state: WorktreeState, paths: string[]): string | undefined {
+  const skills = skillDirectories(paths);
+  return paths.find((path) => requiresReview(path) && classify(state.worktree, path, skills) === "code");
+}
+
+// The paths whose content differs from what the last recorded review saw; undefined when this baseline has no review yet.
+export function changedSinceReview(state: WorktreeState, evaluation: Evaluation): string[] | undefined {
+  const last = state.reviews.filter(isReview).at(-1);
+  return last && changedPaths(last.file_digests, Object.fromEntries([...evaluation.code, ...evaluation.docs].map((change) => [change.path, change.digest])));
+}
+
+// Only documents and tests changed since the last review. A test file that always needs a reviewer (a configuration file
+// among the tests, say) counts as product.
+export function programUnchanged(repo: string, state: WorktreeState, evaluation: Evaluation): boolean {
+  const changed = changedSinceReview(state, evaluation);
+  if (!changed?.length) return false;
+  const skills = skillDirectories([...changed, ...evaluation.changes.map((change) => change.path)]);
+  return changed.every((path) => classify(repo, path, skills) !== "code" || (isTestFile(path) && !requiresReview(path)));
 }
 
 // File names come from the repository, so control characters and line breaks are escaped before a
@@ -366,19 +466,20 @@ export const PRIOR_SECURITY_REVIEW = "本輪修正未涉及新的資安變更。
 
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
-function requiresReview({ path }: Change): boolean {
+function requiresReview(path: string): boolean {
   const name = posix.basename(path).toLowerCase();
   return isCiFile(path)
     || /(?:^|\/)(?:migrate|migrations?|configs?|settings)\//i.test(path)
-    || /\.(?:sql|ya?ml|toml|ini|conf|cfg|properties)$/i.test(path)
+    || /\.(?:sql|ya?ml|toml|ini|conf|cfg|properties|tf|tfvars)$/i.test(path)
+    || /\.(?:tf|tfvars)\.json$/i.test(path)
     || /^(?:\.env|\.[\w-]+rc|dockerfile|(?:.*[.-])?(?:config|settings|appsettings|tsconfig|jsconfig))(?:\..*)?$/.test(name)
-    || name === "package.json";
+    || ["package.json", "vercel.json", "app.json", "firebase.json"].includes(name);
 }
 
 function evaluateChanges(root: string, state: WorktreeState, changes: Change[]): Evaluation {
   const code = changes.filter((change) => change.class === "code");
   const docs = changes.filter((change) => change.class === "doc");
-  const requiredReviewPath = code.find(requiresReview)?.path;
+  const requiredReviewPath = code.find((change) => requiresReview(change.path))?.path;
   const checkFingerprint = fingerprint(code);
   const reviewFingerprint = fingerprint([...code, ...docs]);
   const missing: Missing[] = [];
@@ -397,63 +498,64 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
       });
     }
   }
-  // Whether a security review follows is the code reviewer's judgement, recorded with its result; one "yes" in this
-  // baseline's rounds keeps it required, since a later round that only sees a delta may not repeat it.
-  const securityRequired = code.length > 0 && reviewsOf(state, "code").some((record) => record.security_boundary === "yes");
+  const securityRequired = code.length > 0 && needsSecurity(state);
   // A change that touched only documents after every required review passed keeps those passes: the last record was made on
   // the same code, every review it needs had passed there, and documents carry no logic. A record at the current fingerprint
   // (a fail recorded after the document edit, say) is the latest one, so it is judged by the ordinary rules instead.
   const last = state.reviews.at(-1);
-  const carried = code.length > 0 && !!last && (!requiredReviewPath || last.kind !== "skip") && last.fingerprint !== reviewFingerprint && last.check_fingerprint === checkFingerprint && reviewsSatisfied(state, last.fingerprint, securityRequired);
-  // The latest record at the current fingerprint decides.
-  const currentReviews = code.length && !carried ? state.reviews.filter((record) => record.fingerprint === reviewFingerprint) : [];
-  const latest = currentReviews.at(-1);
-  const reviewSkipped = !requiredReviewPath && (carried ? last : latest)?.kind === "skip";
+  // A self review covers a protected file only when the CLI checked that the product stayed as the last review saw it.
+  const settlementAt = (at: string): ReviewRecord | undefined => {
+    const record = codeSettlement(state, at);
+    return record?.kind === "skip" && requiredReviewPath && !record.program_unchanged ? undefined : record;
+  };
+  const carried = code.length > 0 && !!last && last.fingerprint !== reviewFingerprint && last.check_fingerprint === checkFingerprint
+    && !!settlementAt(last.fingerprint) && (!securityRequired || securitySettled(state, last.fingerprint));
+  const settlement = code.length ? settlementAt(carried ? last.fingerprint : reviewFingerprint) : undefined;
   const missingReviewRoles: ReviewRole[] = [];
   if (code.length && !carried) {
-    const codeOk = reviewSkipped || codeReviewPassed(state, reviewFingerprint);
-    if (!codeOk) {
-      const codeReview = currentReviews.filter(isReview).filter((record) => (record.role ?? "code") === "code").at(-1);
-      missingReviewRoles.push("code");
+    const current = state.reviews.filter((record) => record.fingerprint === reviewFingerprint);
+    const latestOf = (role: ReviewRole): ReviewEntry | undefined => current.filter(isReview).filter((record) => roleOf(record) === role).at(-1);
+    const codeReview = latestOf("code"), securityReview = latestOf("security");
+    if (!settlement) missingReviewRoles.push("code");
+    if (securityRequired && !securitySettled(state, reviewFingerprint)) missingReviewRoles.push("security");
+    const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
+    if (!settlement) {
+      const selfReview = state.reviews.some(isReview)
+        ? '。只改文件或測試的修正可由主對話自審，用 --skip-reason "<自審結論>" 記錄'
+        : requiredReviewPath ? "" : '。小修改或非程式修改可以自審，用 --skip-reason "<自審結論>" 記錄';
       missing.push({
         item: "review",
-        detail: requiredReviewPath && latest?.kind === "skip" ? `${displayText(requiredReviewPath)} 不可略過 review，舊紀錄無效` : codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review" : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-        remedy: `${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)} 取得 brief，派 reviewer 後用 ${remedyCommand(root, "review-mark", '--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${requiredReviewPath || securityRequired || codeReview ? "" : '。符合自查或純非邏輯條件才可用 --skip-reason "<理由>"'}`
+        detail: requiredReviewPath && current.at(-1)?.kind === "skip" ? `${displayText(requiredReviewPath)} 不可略過 review，舊紀錄無效`
+          : codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review"
+          : securityReview?.carried_code?.needed === "yes" ? "security-reviewer 判斷這次修正需要一般審查，缺少 code review"
+          : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
+        remedy: redesignDue(state) ? `${redesignNotice(root)}${selfReview}` : missingReviewRoles.includes("security") && reviewsOf(state, "security").length
+          ? `依修正內容派 reviewer，每份結果用 --result pass|fail 記錄：一般問題執行 ${mark("--prepare")} 派 code-reviewer；只改漏洞本身執行 ${mark('--prepare --role security --carry-code "<理由>"')} 派 security-reviewer；兩類都碰到，或改了 SQL、migration、設定檔、CI，先後執行 --prepare 與 --prepare --role security 再同時派${selfReview}`
+          : `${mark(REVIEW_REMEDY_PREPARE)} 取得 brief，派 reviewer 後用 ${mark('--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${selfReview}`
       });
-    } else if (securityRequired) {
-      const securityReview = currentReviews.filter(isReview).filter((record) => record.role === "security").at(-1);
-      if (securityReview?.result !== "pass" && !(reviewSkipped && skipCarriesSecurity(state, reviewFingerprint))) {
-        const inherited = currentReviews.filter(isReview).filter(record => (record.role ?? "code") === "code").at(-1)?.security_boundary === "no";
-        missingReviewRoles.push("security");
-        missing.push({
-          item: "review",
-          detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查" : inherited ? PRIOR_SECURITY_REVIEW : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
-          remedy: !codeReviewPassed(state, reviewFingerprint)
-            ? `目前的變更只有 --skip-reason、沒有 code review 的 pass 紀錄，而 security 的 prepare 要在 code review 通過後才能執行：先做 code review（${remedyCommand(root, "review-mark", REVIEW_REMEDY_PREPARE)}，派 code-reviewer 後記錄 --result pass），再執行 ${remedyCommand(root, "review-mark", "--prepare --role security")}`
-            : `${remedyCommand(root, "review-mark", "--prepare --role security")} 後派 security-reviewer，執行 ${remedyCommand(root, "review-mark", '--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後照一般流程重新 review`
-        });
-      }
+    } else if (missingReviewRoles.length) {
+      missing.push({
+        item: "review",
+        detail: securityReview ? "目前的變更最近一次 security review 結果是 fail，修正後要再審查"
+          : codeReview?.security_boundary === "no" ? PRIOR_SECURITY_REVIEW : "code reviewer 判斷這次改動涉及資安邊界，缺少 security-reviewer（--role security）的審查紀錄",
+        remedy: redesignDue(state) ? redesignNotice(root) : `${mark("--prepare --role security")} 後派 security-reviewer，執行 ${mark('--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後依修正內容派 reviewer`
+      });
     }
   }
-  return { changes, code, docs, checkFingerprint, reviewFingerprint, securityReviewRequired: securityRequired, requiredReviewPath, reviewSkipped, missing, missingReviewRoles, passed: missing.length === 0 };
+  const selfReview = settlement?.kind === "skip" ? { reason: settlement.reason, at: settlement.at, corrected: state.reviews.slice(0, state.reviews.indexOf(settlement)).some(isReview) } : undefined;
+  return { changes, code, docs, checkFingerprint, reviewFingerprint, securityReviewRequired: securityRequired, requiredReviewPath, codeSettled: !!settlement, selfReview, missing, missingReviewRoles, passed: missing.length === 0 };
 }
 
 export function evaluate(root: string, repo: string, state: WorktreeState): Evaluation {
   return evaluateChanges(root, state, diffAgainst(repo, state.baseline.file_digests, scanDirty(repo)));
 }
 
-// The review roles the stop is waiting on: every role still missing was prepared at the current change and has no result
-// since. The only other item that can be missing is the final check, which needs those results first. Read from the CLI
-// records alone, so it holds on every platform; it cannot tell whether a reviewer was actually dispatched, which leaves the
-// agent no more than the pause it can always take. Empty when the stop is not waiting on a review.
+// The review roles the stop is waiting on: missing, prepared at the current change and without a result since. With two
+// reviewers at work one may already have failed; the stop still waits for the other, because a fix made before both are
+// recorded would leave its report without the code it read. Read from the CLI records alone, so it holds on every platform;
+// it cannot tell whether a reviewer was actually dispatched, which leaves the agent no more than the pause it can always take.
 export function reviewsInProgress(state: WorktreeState, evaluation: Evaluation): ReviewRole[] {
-  const prepared = state.prepared;
-  const roles = evaluation.missingReviewRoles;
-  if (!roles.length || !prepared || prepared.baseline_rebuilt || prepared.fingerprint !== evaluation.reviewFingerprint) return [];
-  const answered = (role: ReviewRole): boolean => state.reviews.some((record) =>
-    record.fingerprint === prepared.fingerprint && record.at >= prepared.at &&
-    (record.kind === "skip" ? !!evaluation.requiredReviewPath : (record.role ?? "code") === role));
-  return roles.every((role) => prepared.roles?.[role] && !answered(role)) ? roles : [];
+  return evaluation.missingReviewRoles.filter((role) => awaitingReview(state, role, evaluation.reviewFingerprint));
 }
 
 function freshState(root: string, repo: string, origin: string): WorktreeState {
@@ -471,6 +573,7 @@ export function rebaseline(root: string, repo: string, state: WorktreeState, ori
   state.editor_sessions = undefined;
   state.shell_probe = undefined;
   state.review_spec = undefined;
+  state.reconfirmed = undefined;
   state.final_check = undefined;
   state.reviews = [];
   state.prepared = state.prepared && { ...state.prepared, baseline_rebuilt: true };
@@ -594,20 +697,37 @@ function changesAcrossHead(root: string, repo: string, state: WorktreeState) {
     const before = probe?.file_digests;
     if (probe && before && remaining.some(change => before[change.path] !== change.digest)) editors.add(probe.session);
   }
-  return { tracked, dropped, editors };
+  return { tracked, dropped, editors, remaining };
 }
 
-// Stop in another worktree may read this state but must never rebuild its baseline or prune its blobs.
-export function linkedWorktreePending(root: string, repo: string, state: WorktreeState, session: string): boolean {
+// What the session left in another worktree of the project: unfinished work, or work a self review finished, with the state it
+// was judged by. Undefined when there is neither or the change is not this session's. Reads only: a Stop elsewhere must never
+// rebuild that baseline or prune its blobs.
+export function pendingElsewhere(root: string, repo: string, state: WorktreeState, session: string): { state: WorktreeState; evaluation: Evaluation } | undefined {
   const editor = Array.isArray(state.editor_sessions) && state.editor_sessions.includes(session);
   const probe = state.shell_probe;
-  if (!editor && probe?.session !== session) return false;
+  if (!editor && probe?.session !== session) return undefined;
   if (headSha(repo) !== state.baseline.head_sha) {
-    return changesAcrossHead(root, repo, state).editors.has(session);
+    const { editors, remaining } = changesAcrossHead(root, repo, state);
+    if (!editors.has(session)) return undefined;
+    // The next command run there rebuilds the baseline, which drops these records and keeps the pause.
+    const rebuilt = { ...state, reviews: [], prepared: null, final_check: undefined };
+    return { state: rebuilt, evaluation: evaluateChanges(root, rebuilt, remaining) };
   }
   const pending = evaluate(root, repo, state);
-  if (!editor && probe?.fingerprint === pending.checkFingerprint) return false;
-  return !pending.passed || !!state.unconfirmed_paths?.length;
+  if (!editor && probe?.fingerprint === pending.checkFingerprint) return undefined;
+  return !pending.passed || pending.selfReview || state.unconfirmed_paths?.length ? { state, evaluation: pending } : undefined;
+}
+
+const REASONS_KEPT = 20;
+// Told once per session under a `key`: the reason of a standing pause or of a self review in another worktree, by the time of
+// that record. Called only for what will be shown, since a held stop shows no reason.
+export function tellOnce(state: WorktreeState, payload: JsonObject, key: string, message: string): string | undefined {
+  const session = hookSessionId(payload) ?? "";
+  const told = state.reasons_told ?? [];
+  if (told.some((item) => item.key === key && item.session === session)) return undefined;
+  state.reasons_told = [...told, { key, session }].slice(-REASONS_KEPT);
+  return message;
 }
 
 export function syncHead(root: string, repo: string, state: WorktreeState): boolean {

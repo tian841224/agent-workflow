@@ -65,11 +65,13 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 ## 判斷與確認的 trust boundary
 
-三件事本框架明確不保證：
+下列事項本框架明確不保證：
 
 - **規格是否經使用者確認**：規格確認留在對話裡，runtime 不記錄核准。哪些修改須先確認是 `AGENTS.md` 的規則。`review-mark --prepare --spec` 的檔案或文字由主 agent 提供，系統不驗證它是不是使用者的原文；reviewer 拿到的需求與規格，可信度就是主 agent 抄錄的誠實程度。
-- **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交，runtime 不檢查這一輪是否真的派了獨立 subagent，也不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief）。唯一讀回的是 code reviewer 回報最後一行的資安邊界判斷，它決定結束前是否要多一次 security review；沒有 hook 讀回時改信主 agent 帶的 `--security-boundary`，系統無法驗證。犧牲一處：漏派 security review 取決於 code reviewer 的判斷。判斷來源與 security finding 後的流程見 [workflow runtime](modules/workflow-runtime.md)。無法派獨立 reviewer 時，依 [review](../.agents/skills/workflow/review.md) 保留未完成狀態。
-- **暫停理由是否合理**：`pause` 只記錄理由並讓下一次結束放行一次，不過濾內容。哪些不算暫停寫在 workflow skill，理由寫進結束回報由使用者判斷。agent 在開發完畢時宣告暫停是已知的漏洞，百分之百的保證要靠提交時的 CI。
+- **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交。Claude 上沒有派工紀錄時拒絕記錄結果，Codex 與 Antigravity 沒有派工紀錄，結果標為未驗證。runtime 不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief）。只讀回報告最後一行的判斷：code reviewer 判斷是否要做 security review，只審資安修正的 security reviewer 判斷是否要補 code review。沒有讀回時改信主 agent 帶的選項，系統無法驗證。犧牲一處：漏派 security review 取決於 code reviewer 的判斷。判斷來源與 security finding 後的流程見 [workflow runtime](modules/workflow-runtime.md)。無法派獨立 reviewer 時，依 [review](../.agents/skills/workflow/review.md) 保留未完成狀態。
+- **自審與沿用的理由是否合理**：小修改與非程式修改由主 agent 自審並留下理由，結束時顯示給使用者。SQL、migration、設定檔與 CI 由程式依路徑判定，不能自審。review 之後只改文件或測試，由程式比對檔案摘要確認。是否真的是小修改、是否只改漏洞本身，由主 agent 判斷。
+- **使用者是否確認新方案**：同一份修改的 review 累計 3 次未通過後，runtime 要求附上不同的規格與 `--reconfirmed` 才能再送審，不驗證使用者是否真的確認。
+- **暫停理由是否合理**：`pause` 只記錄理由，在程式改變前持續放行，不過濾內容。哪些不算暫停寫在 workflow skill，理由寫進結束回報由使用者判斷。agent 在開發完畢時宣告暫停是已知的漏洞，百分之百的保證要靠提交時的 CI。
 
 開發中的測試選得夠不夠、TDD 順序是否正確、碰到哪些風險，由 agent 判斷、reviewer 核對；最後的檢查由 runtime 決定範圍並確認通過。
 
@@ -77,9 +79,9 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 `final-check` 執行 agent 以 `--command` 給的指令，以使用者的權限執行；要跑哪些指令需要讀懂專案（CI 設定、README、`Makefile`），所以交給 agent 判斷，不由 runtime 依建置工具偵測，也不讀框架專屬的設定檔。runtime 負責實際執行、判定結果並綁定程式碼指紋；犧牲的是指令由 agent 決定，系統不檢查它是否涵蓋全部的整合測試，漏掉時要靠結束回報列出的指令與 PR 的 CI 發現。執行前先印出完整計畫，這讓計畫看得見，不是沙箱。
 
-`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊：相對基準改過程式時，檢查是否已完成審查與驗證、已暫停或正在等待審查。缺項時列出補救指令。同一對話在同一工作樹因同一問題連續被擋 5 次，改請 agent 回報問題並轉人工處理。允許結束回合交接，工作仍未完成。hook 自身出錯時放行，Claude Code 與 Codex 顯示原因，Antigravity 的放行回覆無法附帶訊息。放行條件與各平台差異見 [workflow runtime](modules/workflow-runtime.md)。
+`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊：相對基準改過程式時，檢查是否已完成審查與驗證、已暫停或正在等待審查與背景 subagent。缺項時列出補救指令。同一對話在同一工作樹因同一問題連續被擋 5 次，改請 agent 回報問題並轉人工處理。允許結束回合交接，工作仍未完成。hook 自身出錯時放行，Claude Code 與 Codex 顯示原因，Antigravity 的放行回覆無法附帶訊息。放行條件與各平台差異見 [workflow runtime](modules/workflow-runtime.md)。
 
-`review-guard` 在 Claude 與 Codex 擋下 reviewer subagent 的非唯讀工具呼叫，以及編輯目標明確指向同一儲存庫其他工作樹的操作，讓 reviewer 唯讀，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief；`security-boundary` 讀回 code reviewer 的資安邊界判斷；`lookup-context`（Codex 由 `review-guard` 兼任）依實際編輯的程式路徑提示同一對話尚未顯示的相關文件，不擋編輯。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另併入其他平台的原生記憶）；`prompt-context`（Claude 與 Codex 的 `UserPromptSubmit`）在單一行程中依訊息注入相關原生記憶，區分 Git 提及與操作需求。用詞清單與記憶均於壓縮後重新注入，不重複帶出已注入的項目；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
+`review-guard` 在 Claude 與 Codex 擋下 reviewer subagent 的非唯讀工具呼叫，以及編輯目標明確指向同一儲存庫其他工作樹的操作，讓 reviewer 唯讀，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief；`security-boundary` 與 `review-guard` 讀回 reviewer 報告最後一行的判斷；`lookup-context`（Codex 由 `review-guard` 兼任）依實際編輯的程式路徑提示同一對話尚未顯示的相關文件，不擋編輯。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另併入其他平台的原生記憶）；`prompt-context`（Claude 與 Codex 的 `UserPromptSubmit`）在單一行程中依訊息注入相關原生記憶，區分 Git 提及與操作需求。用詞清單與記憶均於壓縮後重新注入，不重複帶出已注入的項目；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
 
 平台模板的 `PreToolUse` 只註冊 `review-guard`，不註冊 Git guard；`PostToolUse` 只有 Claude 註冊 `security-boundary` 與 `lookup-context`。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
 
