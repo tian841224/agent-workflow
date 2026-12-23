@@ -79,7 +79,7 @@ Codex 的全域入口 `~/.codex/AGENTS.md` 以絕對路徑指向 `~/.agents/AGEN
 
 | 平台 | 來源 | 安裝位置 |
 |---|---|---|
-| Claude Code | `adapters/claude/agents/*.md`（`tools: Read, Grep, Glob`、`model: inherit`；Claude Code v2.1.251 起定義檔的 `model` 優先於 `CLAUDE_CODE_SUBAGENT_MODEL`，複審不會被預設 subagent 模型降級，較舊版本由環境變數覆蓋全部，見 [Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model)） | `<claude target>/agents/` |
+| Claude Code | `adapters/claude/agents/*.md`（`tools: Read, Grep, Glob`、`model: inherit`；Claude Code v2.1.251 起定義檔的 `model` 優先於 `CLAUDE_CODE_SUBAGENT_MODEL`，複審不會被預設 subagent 模型降級，較舊版本由環境變數覆蓋全部，見 [Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model)；v2.1.257 起設定 `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` 會忽略定義檔的 `model`，複審也改用強制指定的模型，見 [Run every subagent on one model](https://code.claude.com/docs/en/sub-agents#run-every-subagent-on-one-model)） | `<claude target>/agents/` |
 | Codex | `adapters/codex/agents/*.toml`（`developer_instructions`，不關閉 shell 工具） | `<codex target>/agents/` |
 | Antigravity | 不安裝 | 沒有辨識 subagent 的 hook |
 
