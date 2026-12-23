@@ -865,7 +865,9 @@ export async function install(options: InstallOptions): Promise<number> {
       if (undo && skillCatalog[name]?.bundle === sdlcBundle) skillRollbacks.push({ destination, undo });
     }
     if (existsSync(entrySource)) managedEntrypoint(entrySource, join(canonical, "AGENTS.md"), records, options.dryRun, presentSkills, entryImports);
-    const node = process.execPath;
+    // On Windows execPath has the casing of whichever PATH entry started Node. Keeping the recorded one leaves the hooks
+    // unchanged, so Codex does not ask to approve them again.
+    const node = typeof previous.node === "string" && pathKey(previous.node) === pathKey(process.execPath) ? previous.node : process.execPath;
     const recordedRules = (list: string): string[] => Array.isArray(((previous.claude_permissions || {}) as JsonObject)[list]) ? ((previous.claude_permissions as JsonObject)[list] as string[]).map(String) : [];
     let claudeAskRecorded = recordedRules("ask"); let claudeAllowRecorded = recordedRules("allow");
     for (const platform of selected) {
