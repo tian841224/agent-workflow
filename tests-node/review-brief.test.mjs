@@ -60,8 +60,11 @@ function fixture(t, { checklist = true, homeName = "home", stateName = "state", 
   // A Claude background dispatch: the call returns the reviewer's id at once, and the report arrives later through the reviewer's own SubagentHandback call.
   const launched = (type, prompt, agentId) => hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: type, prompt }, tool_response: { status: "async_launched", agentId, prompt, description: "review", outputFile: "x" } });
   const handback = (type, agentId, message) => hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "SubagentHandback", agent_type: type, agent_id: agentId, tool_input: { message } });
+  // Claude Code 2.1.356 sends this when a reviewer ends, in the background before the main agent hears of it and in the foreground before the Agent call returns.
+  const stopPayload = (type, agentId, last_assistant_message) => ({ hook_event_name: "SubagentStop", permission_mode: "bypassPermissions", agent_type: type, agent_id: agentId, stop_hook_active: false, agent_transcript_path: "x", last_assistant_message, background_tasks: [{ id: agentId, type: "subagent", status: "running", description: "review", agent_type: type }], session_crons: [] });
+  const stopped = (type, agentId, message) => hook("security-boundary", stopPayload(type, agentId, message));
   const stateJson = () => JSON.parse(readFileSync(join(state, "worktrees", readdirSync(join(state, "worktrees")).find((name) => name.endsWith(".json"))), "utf8"));
-  return { base, repo, state, git, write, cli, hook, prepare, dispatch, capture, ask, launched, handback, specFile, stateJson };
+  return { base, repo, state, git, write, cli, hook, prepare, dispatch, capture, ask, launched, handback, stopPayload, stopped, specFile, stateJson };
 }
 
 const reply = (boundary = "資安邊界：否，只改計算邏輯", findings = []) => `## Findings\n${findings.length ? findings.join("\n") : "PASS"}\n${boundary}\n`;
@@ -483,6 +486,149 @@ test("a reviewer of an earlier round that reports late is not taken for the curr
   assert.equal(box.stateJson().prepared.roles.code.security_boundary, undefined);
   box.handback("code-reviewer", "new", reply("資安邊界：否，只改計算"));
   assert.equal(box.stateJson().prepared.roles.code.security_boundary.answer, "no");
+});
+
+const RECORD_PASS = ["review-mark", "--result", "pass", "--summary", "ok"];
+const startReviewer = (box, agentId) => box.launched("code-reviewer", dispatched(box.dispatch("code-reviewer")).prompt, agentId);
+
+test("a background reviewer that ends with its report as text is read when it stops, so recording the result needs no flag", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  startReviewer(box, "agent-1");
+  assert.equal(box.stopped("code-reviewer", "agent-1", "PASS\n資安邊界：否，只改文件"), undefined, "the reviewer's end is never held");
+  const passed = box.cli(RECORD_PASS, ON_CLAUDE);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.equal(passed.json.security_boundary, "no");
+  assert.equal(passed.json.evidence, "已讀到報告");
+});
+
+test("a report handed back before the reviewer stops keeps its judgement, whatever the closing text says", (t) => {
+  const YES = "資安邊界：是，改動權限檢查";
+  for (const [line, note, namedFirst, expected] of [[YES, "PASS，已交回", true, "yes"], [YES, "PASS，已交回", false, "yes"], ["資安邊界：否，只改計算", `PASS\n${YES}`, true, "no"], ["資安邊界：否，只改計算", `PASS\n${YES}`, false, "no"]]) {
+    const box = fixture(t);
+    editForReview(box);
+    box.prepare();
+    const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+    if (namedFirst) box.launched("code-reviewer", sent, "agent-1");
+    box.handback("code-reviewer", "agent-1", reply(line));
+    box.stopped("code-reviewer", "agent-1", note);
+    if (!namedFirst) box.launched("code-reviewer", sent, "agent-1");
+    const passed = box.cli(RECORD_PASS, ON_CLAUDE);
+    assert.equal(passed.status, 0, `${note} ${namedFirst} ${JSON.stringify(passed.json)}`);
+    assert.equal(passed.json.security_boundary, expected, `${line} ${note} ${namedFirst}`);
+    assert.equal(passed.json.evidence, "已讀到報告");
+  }
+});
+
+test("a reviewer that stops before the dispatch call returned is matched once the call names it", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+  box.stopped("code-reviewer", "agent-1", reply("資安邊界：是，改動權限檢查"));
+  assert.notEqual(box.cli(RECORD_PASS, ON_CLAUDE).status, 0, "not before the id is known to belong to this dispatch");
+  box.launched("code-reviewer", sent, "agent-1");
+  const passed = box.cli(RECORD_PASS, ON_CLAUDE);
+  assert.equal(passed.json.security_boundary, "yes", JSON.stringify(passed.json));
+  assert.equal(passed.json.evidence, "已讀到報告");
+});
+
+test("a reviewer asked again after a report without a judgement is read when it stops the second time", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+  box.stopped("code-reviewer", "agent-1", "PASS");
+  box.launched("code-reviewer", sent, "agent-1");
+  assert.notEqual(box.cli(RECORD_PASS, ON_CLAUDE).status, 0, "a report without the closing line still needs the judgement");
+  box.stopped("code-reviewer", "agent-1", "PASS\n資安邊界：否，只改計算");
+  const passed = box.cli(RECORD_PASS, ON_CLAUDE);
+  assert.equal(passed.json.security_boundary, "no", JSON.stringify(passed.json));
+});
+
+test("a reviewer of an earlier round that stops late is not taken for the current round's reviewer", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  startReviewer(box, "old");
+  box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
+  box.prepare();
+  const sent = dispatched(box.dispatch("code-reviewer")).prompt;
+  box.stopped("code-reviewer", "old", reply("資安邊界：是，舊的一輪"));
+  box.launched("code-reviewer", sent, "new");
+  box.stopped("code-reviewer", "old", reply("資安邊界：是，舊的一輪"));
+  box.stopped("security-reviewer", "new", reply("資安邊界：是，另一種角色"));
+  assert.notEqual(box.cli(RECORD_PASS, ON_CLAUDE).status, 0, "no report of the current round was read yet");
+  box.stopped("code-reviewer", "new", reply("資安邊界：否，只改計算"));
+  const passed = box.cli(RECORD_PASS, ON_CLAUDE);
+  assert.equal(passed.json.security_boundary, "no", JSON.stringify(passed.json));
+});
+
+test("a last message that is no report leaves the review unread, and a report without the closing line still needs the flag", (t) => {
+  for (const [messages, evidence] of [[[undefined, "", "還在讀 src/lib.js", "資安邊界：否，審查中斷"], "未讀到報告"], [["- F1 [P2] src/lib.js:2 — 依據；影響；修正"], "已讀到報告"]]) {
+    const box = fixture(t);
+    editForReview(box);
+    box.prepare();
+    startReviewer(box, "agent-1");
+    for (const message of messages) box.stopped("code-reviewer", "agent-1", message);
+    const refused = box.cli(RECORD_PASS, ON_CLAUDE);
+    assert.notEqual(refused.status, 0, evidence);
+    assert.match(refused.json.errors[0], /--security-boundary yes\|no/);
+    assert.equal(box.cli([...RECORD_PASS, "--security-boundary", "no"], ON_CLAUDE).json.evidence, evidence);
+  }
+});
+
+test("a security reviewer's judgement on whether a code review is needed is read when it stops", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  assert.equal(box.cli([...RECORD_PASS, "--security-boundary", "yes"]).status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
+  box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
+  assert.equal(box.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", "只補驗證"]).status, 0);
+  box.launched("security-reviewer", dispatched(box.dispatch("security-reviewer")).prompt, "sec-1");
+  box.stopped("security-reviewer", "sec-1", "PASS\n需要一般審查：否，只補驗證");
+  const passed = box.cli([...RECORD_PASS, "--role", "security"], ON_CLAUDE);
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.equal(passed.json.evidence, "已讀到報告");
+});
+
+test("other subagents and other platforms leave the review unread when they stop", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  startReviewer(box, "agent-1");
+  const report = "PASS\n資安邊界：否，只改文件";
+  assert.equal(box.stopped("general-purpose", "agent-1", report), undefined);
+  assert.equal(box.stopped(undefined, "agent-1", report), undefined);
+  assert.equal(box.stopped("code-reviewer", undefined, report), undefined);
+  assert.equal(box.hook("security-boundary", box.stopPayload("code-reviewer", "agent-1", report), "Codex"), undefined);
+  assert.notEqual(box.cli(RECORD_PASS, ON_CLAUDE).status, 0);
+});
+
+test("a reviewer may stop when the state stays locked or cannot be read, and its report stays unread", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  startReviewer(box, "agent-1");
+  const { file, lock } = lockedBy(box);
+  const stop = () => spawnSync(process.execPath, [hookBundle, "security-boundary", "--platform", "Claude", "--state-root", box.state], { cwd: box.repo, encoding: "utf8", input: JSON.stringify({ cwd: box.repo, session_id: "s1", ...box.stopPayload("code-reviewer", "agent-1", "PASS\n資安邊界：否，只改文件") }), timeout: 15000 });
+  mkdirSync(lock);
+  writeFileSync(join(lock, "owner"), JSON.stringify({ token: "live", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
+  const busy = stop();
+  assert.deepEqual([busy.status, busy.stdout], [0, ""], busy.stderr);
+  rmSync(lock, { recursive: true });
+  const unread = box.cli(RECORD_PASS, ON_CLAUDE);
+  assert.notEqual(unread.status, 0);
+  assert.match(unread.json.errors[0], /--security-boundary yes\|no/);
+  writeFileSync(file, "{broken");
+  const unreadable = stop();
+  assert.deepEqual([unreadable.status, unreadable.stdout], [0, ""], unreadable.stderr);
+  const lost = box.cli([...RECORD_PASS, "--security-boundary", "no"], ON_CLAUDE);
+  assert.notEqual(lost.status, 0, "the prepare went with the unreadable state");
+  assert.match(lost.json.errors[0], /run review-mark --prepare first/);
 });
 
 test("on Claude a result without a dispatched reviewer is refused and points to a dispatch or a self review", (t) => {

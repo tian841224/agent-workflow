@@ -1398,6 +1398,7 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
   assert.doesNotMatch(JSON.stringify(hooks.PreToolUse || []), /git-guard/);
   assert.equal((JSON.stringify(hooks.PreToolUse || []).match(/review-guard --platform Claude/g) || []).length, 1, "review-guard PreToolUse hook must not duplicate across repairs");
   assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/security-boundary --platform Claude/g) || []).length, 1, "security-boundary PostToolUse hook must not duplicate across repairs");
+  assert.equal((JSON.stringify(hooks.SubagentStop || []).match(/security-boundary --platform Claude/g) || []).length, 1, "security-boundary SubagentStop hook must not duplicate across repairs");
   assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/lookup-context --platform Claude/g) || []).length, 1, "lookup-context PostToolUse hook must not duplicate across repairs");
   assert.doesNotMatch(JSON.stringify(hooks), /review-capture/);
   assert.ok(existsSync(join(isolatedHome(root).HOME, ".agents", "skills", "workflow", "review-checklists.md")), "the checklist file review-mark --prepare reads is installed");
@@ -1493,6 +1494,7 @@ test("repair removes the review-capture registration of the coverage era and reg
   assert.equal(hooks.PostToolUse[0].hooks[0].command, "user-post-hook");
   assert.equal(run("repair").status, 0);
   assert.equal(JSON.parse(readFileSync(join(claudeTarget, "settings.json"), "utf8")).hooks.PostToolUse.length, 3, "a second repair adds nothing");
+  assert.deepEqual(hooks.SubagentStop.map((group) => group.matcher), ["code-reviewer|security-reviewer"], "the reviewers' end is read too");
   // Codex gets its Lookup note from the PreToolUse guard it already registers for apply_patch, and no PostToolUse hook.
   const codex = JSON.parse(readFileSync(join(codexTarget, "hooks.json"), "utf8")).hooks;
   assert.equal(codex.PostToolUse, undefined);

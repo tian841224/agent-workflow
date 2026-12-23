@@ -8,12 +8,12 @@ import { existsSync, readlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
 import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
-import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback } from "./review-brief.js";
+import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback, receiveLastMessage } from "./review-brief.js";
 import { ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
-// SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
-// reviewer that cannot call it ends with its report undelivered.
+// SubagentHandback only carries the report back. Claude Code offers it in auto mode, and a reviewer that has it but cannot
+// call it ends with its report undelivered.
 const CLAUDE_TOOLS = new Set(["Read", "Grep", "Glob", "SubagentHandback"]);
 const READ_ONLY_COMMANDS = "git --no-pager diff／show／log／blame／status／ls-files、Get-Content -LiteralPath、cat、ls、rg、grep、head、tail、wc、sed -n、find";
 // Without --no-pager a terminal pager can open, and a pager lets `!cmd` run a command that no hook sees.
@@ -167,11 +167,22 @@ function updateRun(payload: JsonObject, root: string, role: ReviewRole, matches:
   } catch { /* see above */ }
 }
 
+// Files a report that comes from the reviewer itself, named by the agent id of the payload.
+function recordReport(payload: JsonObject, root: string, message: unknown, receive: typeof receiveHandback): void {
+  const agent = payload.agent_id;
+  if (typeof message !== "string" || typeof agent !== "string" || !agent || !isReviewerType(payload.agent_type)) return;
+  // A report whose sender no dispatch has named yet is kept until the dispatch call names it.
+  updateRun(payload, root, ROLE_OF_TYPE[payload.agent_type], (run) => !!run.agents?.includes(agent) || (!!run.dispatched_at && !run.reported), (run) => receive(run, agent, message, now()));
+}
+
 // PostToolUse for Agent and Task (Claude): names the reviewer started with the current brief and, in the foreground, reads
 // its report. Only a prompt identical to the stored brief counts; a prompt the main agent wrote or edited, or another
-// subagent type, stores nothing. Never answers. The report is the reviewer's own word and the hook only carries it.
+// subagent type, stores nothing. SubagentStop for a reviewer (Claude): reads its last message. Never answers, so a reviewer
+// is never kept from stopping. The report is the reviewer's own word and the hook only carries it.
 export function runSecurityBoundary(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
-  if (platform.toLowerCase() !== "claude" || (payload.tool_name !== "Agent" && payload.tool_name !== "Task")) return;
+  if (platform.toLowerCase() !== "claude") return;
+  if (payload.hook_event_name === "SubagentStop") return recordReport(payload, root, payload.last_assistant_message, receiveLastMessage);
+  if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") return;
   const input = payload.tool_input;
   if (!input || typeof input !== "object" || Array.isArray(input) || !isReviewerType(input.subagent_type)) return;
   const role = ROLE_OF_TYPE[input.subagent_type];
@@ -184,17 +195,11 @@ export function runSecurityBoundary(payload: JsonObject, platform = "Claude", ro
   updateRun(payload, root, role, (run) => run.text === input.prompt, (run) => receiveDispatchResult(run, agent, text, now()));
 }
 
-// PreToolUse for a reviewer's own SubagentHandback (Claude): in the background, and in auto mode also in the foreground,
-// the report only exists in this call.
+// PreToolUse for a reviewer's own SubagentHandback (Claude): the reviewer's last message may no longer hold the report.
 function recordHandback(payload: JsonObject, root: string): void {
+  if (payload.tool_name !== "SubagentHandback") return;
   const input = payload.tool_input;
-  const message = input && typeof input === "object" && !Array.isArray(input) ? input.message : undefined;
-  const agent = payload.agent_id;
-  if (payload.tool_name !== "SubagentHandback" || typeof message !== "string" || typeof agent !== "string" || !agent || !isReviewerType(payload.agent_type)) return;
-  const role = ROLE_OF_TYPE[payload.agent_type];
-  const receive = (run: RoleRun): void => receiveHandback(run, agent, message, now());
-  // receiveHandback keeps a report whose sender no dispatch has named yet until the dispatch call names it.
-  updateRun(payload, root, role, (run) => !!run.agents?.includes(agent) || (!!run.dispatched_at && !run.reported), receive);
+  recordReport(payload, root, input && typeof input === "object" && !Array.isArray(input) ? input.message : undefined, receiveHandback);
 }
 
 // Preserve the kernel's order for alias/../new-file, including absent intermediate directories.
