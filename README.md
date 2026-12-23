@@ -9,7 +9,7 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 ## 主要功能
 
 - **結束前把關**：改過程式時，要有 review 紀錄與通過的最後檢查（`final-check`），或明確宣告暫停，agent 才能結束；三個平台都由結束 hook 檢查。
-- **規格先確認**：非小修改先寫規格與具體例子，使用者確認後才動手。
+- **規格先行**：非小修改先寫規格與具體例子。涉及對外契約、資料結構、資安、權限、金流、不可逆操作，或需求有歧義時，使用者確認後才動手。
 - **獨立 review**：邏輯修改由唯讀 subagent 依系統產生的 `.patch` diff 與 brief review（低風險邏輯小修改可自查放行），由 code reviewer 判斷是否碰到資安邊界，碰到時結束前再加一次 security review，第二輪起只審 delta 並沿改動走完整流程。
 - **跨平台記憶**：記憶寫進各平台自己的原生記憶，在任一平台工作時自動帶出其他平台的相關記憶。
 - **按需載入 Skills**：依情境讀取規格、架構、測試、除錯等指引，入口規則保持精簡。
@@ -20,7 +20,9 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 flowchart TD
     A["提出需求"] --> B{"小修改？"}
     B -- 否 --> C["寫規格與具體例子"]
-    C --> D{"使用者確認？"}
+    C --> R{"須先確認？"}
+    R -- 否 --> E
+    R -- 是 --> D{"使用者確認？"}
     D -- 否 --> C
     D -- 是 --> E
     B -- 是 --> E["實作與測試：先紅後綠"]
@@ -72,7 +74,7 @@ Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准�
 | Skill | 用途 |
 | --- | --- |
 | [workflow](.agents/skills/workflow/SKILL.md) | 修改程式、測試、設定或 agent 指令文件時的流程：規格確認、最後的檢查、文件同步、review、結束回報與暫停。 |
-| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：Goal、具體例子、假設與非目標，經使用者確認後才動手。 |
+| [spec](.agents/skills/spec/SKILL.md) | 非小修改動手前撰寫規格：Goal、具體例子、假設與非目標，須確認的修改經使用者確認後才動手。 |
 | [architecture](.agents/skills/architecture/SKILL.md) | 實作前的設計檢查與 reviewer 的架構診斷：檔案放置、依賴方向、分層與避免多餘的包裝層。 |
 | [testing](.agents/skills/testing/SKILL.md) | 測試分層、各階段跑哪些測試與最後的檢查、一次性測試環境、mock 範圍與預期值來源，並依 TDD 先紅後綠。 |
 | [diagnosing-bugs](.agents/skills/diagnosing-bugs/SKILL.md) | 實際行為與預期不符、原因尚未確認，或第二次修正同一任務時，建立可重現證據、收斂根本原因並補上測試。 |

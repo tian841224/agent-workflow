@@ -14,14 +14,14 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 ## 流程
 
-同一分支與工作樹只由一個主對話及其 subagent 開發。不同修改要並行時，各用獨立分支，工作樹放在主專案內的 `.worktrees/<名稱>/`。建立前從主專案用 `git check-ignore` 確認路徑已忽略，在目標工作樹開啟對話，修改前確認 SessionStart 已建立或沿用該工作樹的基準。核對主對話、subagent（含 reviewer）與收尾指令都指向該分支及工作樹。只在 shell 切換目錄不會改變平台 hook 的工作目錄。 若 Hook 列出不同工作樹，依提示核對目標分支與路徑，在實際修改的工作樹完成審查與檢查。
+同一分支與工作樹只由一個主對話及其 subagent 開發。不同修改要並行時，各用獨立分支，工作樹放在主專案內的 `.worktrees/<名稱>/`。建立前從主專案用 `git check-ignore` 確認路徑已忽略，在目標工作樹開啟對話，修改前確認 SessionStart 已建立或沿用該工作樹的基準。核對主對話、subagent（含 reviewer）與收尾指令都指向該分支及工作樹。不用 shell 切換目錄代替在目標工作樹開啟對話：Claude Code 主對話 `cd` 到專案內的目錄後，hook 的工作目錄會跟著改變，subagent 的 `cd` 則不延續，其他平台未必相同。若 Hook 列出不同工作樹，依提示核對目標分支與路徑，在實際修改的工作樹完成審查與檢查。
 
-1. **規格**：小修改依 `AGENTS.md` 直接做。其餘沿用已確認的規格與例子，缺漏或實質變更依 [spec](../spec/SKILL.md) 一併確認。
+1. **規格**：小修改依 `AGENTS.md` 直接做。其餘依 [spec](../spec/SKILL.md) 列出規格與例子，已確認的沿用。`AGENTS.md` 規定須確認的修改，缺漏或實質變更一併確認後才動手。
 2. **實作**：非小修改符合 [architecture](../architecture/SKILL.md) 的觸發條件時先做設計檢查。依 [testing](../testing/SKILL.md) 開發與驗證。
 3. **文件**：等所有實作人員與 subagent 完成修改，依 [project-docs](../project-docs/SKILL.md) 同步受影響的規格與文件。送審到記錄結果、執行最後檢查期間，工作樹保持不變。
 4. **審查**：專案要求獨立 review，或程式變更含 SQL、migration、設定檔或 CI 時，即使放在 `docs/` 下也不可略過，直接依 [review.md](review.md)。其餘依下列條件擇一：
    - 純非邏輯微調（文案、註解、log 文字、格式、不改行為的型別或 lint 修正）記錄 `agent-workflow review-mark --skip-reason "<理由>"`。
-   - 符合入口的低風險邏輯小修改，只讀 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 自查，通過後用同一指令記錄結論與紅轉綠結果。一個實作檔加一個測試檔算多檔。
+   - 符合入口的低風險邏輯小修改，只讀 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 自查，通過後用同一指令記錄結論與紅轉綠結果。
    - 其他變更、自查有疑慮或觸及資安邊界，依 [review.md](review.md)。
 5. **最後的檢查**：review 全部通過後由主對話依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check`。通過後再追加純進度紀錄，程式未變可沿用審查與檢查結果。
 6. **結束回報**：說明變更、檢查指令與結果、review 結果。列出驗證缺口、未完成事項與影響。略過檢查或 review 時說明理由，非獨立 review 或自查放行須標明。簡單任務可合併敘述。

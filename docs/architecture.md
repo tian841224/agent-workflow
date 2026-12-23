@@ -39,7 +39,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 - **程式**只做能機械判定的事：決定最後檢查的時機（review 通過後才執行），親自執行 agent 給的檢查指令並記錄結果與程式碼指紋、review 與暫停紀錄，並在結束時以這些紀錄決定放行。結束 hook（`stop-check`）是唯一的程式強制點。
 - **agent** 判斷規格要寫多深、開發中與最後要跑哪些測試、改哪些文件、碰到哪些風險；判斷類規則寫成原則，由獨立 reviewer 檢查結果。
-- **使用者**確認規格與具體例子、授權 Git 操作、在結束回報中看到驗證缺口與暫停理由。
+- **使用者**確認高影響修改的規格與具體例子（範圍見 [AGENTS.md](../AGENTS.md) 的「硬護欄」）、授權 Git 操作、在結束回報中看到驗證缺口與暫停理由。
 
 在不降低輸出品質、正確性、必要安全邊界與可驗證性的前提下，選擇 token 與執行時間最少的完整路徑；沒有改變決策或增加證據的步驟不執行。
 
@@ -67,7 +67,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 三件事本框架明確不保證：
 
-- **規格是否經使用者確認**：規格確認留在對話裡，runtime 不記錄核准。「非小修改未確認前不動手」是 `AGENTS.md` 的規則。`review-mark --prepare --spec` 的檔案或文字由主 agent 提供，系統不驗證它是不是使用者的原文；reviewer 拿到的需求與規格，可信度就是主 agent 抄錄的誠實程度。
+- **規格是否經使用者確認**：規格確認留在對話裡，runtime 不記錄核准。哪些修改須先確認是 `AGENTS.md` 的規則。`review-mark --prepare --spec` 的檔案或文字由主 agent 提供，系統不驗證它是不是使用者的原文；reviewer 拿到的需求與規格，可信度就是主 agent 抄錄的誠實程度。
 - **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交，runtime 不檢查這一輪是否真的派了獨立 subagent，也不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief）。唯一讀回的是 code reviewer 回報最後一行的資安邊界判斷，它決定結束前是否要多一次 security review；沒有 hook 讀回時改信主 agent 帶的 `--security-boundary`，系統無法驗證。犧牲一處：漏派 security review 取決於 code reviewer 的判斷。判斷來源與 security finding 後的流程見 [workflow runtime](modules/workflow-runtime.md)。無法派獨立 reviewer 時，依 [review](../.agents/skills/workflow/review.md) 保留未完成狀態。
 - **暫停理由是否合理**：`pause` 只記錄理由並讓下一次結束放行一次，不過濾內容。哪些不算暫停寫在 workflow skill，理由寫進結束回報由使用者判斷。agent 在開發完畢時宣告暫停是已知的漏洞，百分之百的保證要靠提交時的 CI。
 
