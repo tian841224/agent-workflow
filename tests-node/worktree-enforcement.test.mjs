@@ -1333,8 +1333,9 @@ test("linked branch commits drop clean edits and preserve pending edits without 
   assert.match(box.stop().reason, /分支 feature\b/);
   box.git("-C", cwd, "commit", "-qam", "feature change");
   const directory = join(box.state, "worktrees");
+  const worktree = fs.realpathSync.native(cwd);
   const file = readdirSync(directory).map(name => join(directory, name)).find(path =>
-    path.endsWith(".json") && JSON.parse(readFileSync(path, "utf8")).worktree === cwd);
+    path.endsWith(".json") && JSON.parse(readFileSync(path, "utf8")).worktree === worktree);
   const before = readFileSync(file, "utf8");
   assert.equal(blocked(box.stop()), false);
   writeFileSync(join(cwd, "src/new.js"), "pending\n");
@@ -1420,17 +1421,18 @@ test("a linked mismatch cannot consume the launch worktree editor's pause or rev
   const box = sandbox(t);
   const cwd = addLinkedTree(box);
   const apply = (cwd, session_id, path) => box.hook("review-guard", { cwd, session_id, tool_name: "apply_patch", tool_input: { path } }, "Codex");
-  apply(box.repo, "A", "private.js");
-  box.write("private.js", "main\n");
-  assert.equal(box.cli(["pause", "--reason", "private-owner-note"]).status, 0);
+  // The marker must not be a word that a temporary path can hold: on macOS the real one starts with /private.
+  apply(box.repo, "A", "confidential.js");
+  box.write("confidential.js", "main\n");
+  assert.equal(box.cli(["pause", "--reason", "confidential-owner-note"]).status, 0);
   apply(cwd, "B", "src/app.js");
   writeFileSync(join(cwd, "src/app.js"), "feature\n");
   const wrong = box.stop({ session_id: "B" }, "Codex");
   assert.equal(wrong.decision, "block");
   assert.match(wrong.reason, /分支 feature\b/);
-  assert.doesNotMatch(wrong.reason, /private/);
+  assert.doesNotMatch(wrong.reason, /confidential/);
   assert.doesNotMatch(wrong.reason, /pause --reason/);
-  assert.match(box.stop({ session_id: "A" }, "Codex").systemMessage, /private-owner-note/);
+  assert.match(box.stop({ session_id: "A" }, "Codex").systemMessage, /confidential-owner-note/);
 });
 
 test("a wildcard alongside a different editor does not authorize a linked pause", (t) => {
@@ -1440,14 +1442,14 @@ test("a wildcard alongside a different editor does not authorize a linked pause"
   edit({ session_id: "A" });
   edit({ session_id: "child", agent_id: "worker" });
   box.write("src/app.js", "main\n");
-  assert.equal(box.cli(["pause", "--reason", "private"]).status, 0);
+  assert.equal(box.cli(["pause", "--reason", "confidential"]).status, 0);
   edit({ cwd, session_id: "B" });
   writeFileSync(join(cwd, "src/app.js"), "feature\n");
   const blockedStop = box.stop({ session_id: "B" }, "Codex");
   assert.equal(blockedStop.decision, "block");
   assert.match(blockedStop.reason, /分支 feature\b/);
-  assert.doesNotMatch(blockedStop.reason, /private|pause --reason/);
-  assert.match(box.stop({ session_id: "A" }, "Codex").systemMessage, /private/);
+  assert.doesNotMatch(blockedStop.reason, /confidential|pause --reason/);
+  assert.match(box.stop({ session_id: "A" }, "Codex").systemMessage, /confidential/);
 });
 
 test("a dangling symlink to another worktree cannot be written through but may be deleted locally", (t) => {
