@@ -18,6 +18,11 @@ const STOP_WORDS = new Set(("please help fix fixed update change changes impleme
   + "make add use run check should could would will what when where which how why the and for you are not but can into about also then than they there these those was were been does did our your "
   + "請 幫我 修改 修正 處理 實作 任務 這個 那個 可以 需要 想要 進行 開始 內容 問題 功能 檔案 測試 錯誤 程式 一下 怎麼 什麼 現在 目前 我們 你們 他們").split(" "));
 
+// Words of a Git step or an acknowledgement. A prompt made only of these, stop words and numbers names no work a memory
+// could be relevant to. They stay out of STOP_WORDS because an explicit --query may still ask for them.
+const ROUTINE_WORDS = new Set(("git github gitlab glab gh commit push pull merge rebase branch main master pr mr request message description title create open continue ok yes no go ahead proceed "
+  + "提交 推送 合併 分支 訊息 說明 描述 標題 更新 新增 建立 執行 繼續 確認 同意 好的 沒問題 按照 依照 建議 這段 這次 這些 全部").split(" "));
+
 const length = (value: string): number => Array.from(value).length;
 const truncate = (value: string, max: number): string => { const chars = Array.from(value); return chars.length <= max ? value : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`; };
 
@@ -27,6 +32,8 @@ export function terms(text: string): string[] {
     .filter((part) => part.isWordLike).map((part) => part.segment.trim())
     .filter((term) => length(term) >= 2 && !STOP_WORDS.has(term)))];
 }
+
+const namesWork = (prompt: string): boolean => terms(prompt).some((term) => !ROUTINE_WORDS.has(term) && !/^[\d.,]+$/.test(term));
 
 // Relevant: a term in the title, or at least two distinct terms in the body.
 type Scored = { entry: MemoryEntry; score: number; relevant: boolean };
@@ -47,13 +54,14 @@ export type Selection = { full: string[]; index: string[]; fullIds: string[]; in
 // full later; one seen in full is not shown again in either tier.
 export type SeenMemory = { full: Set<string>; index: Set<string> };
 
+// Another project's preferences are left to an explicit query: injected here they crowd out this project's own memory.
 // Tier 1 (full text): general memory always qualifies; project memory qualifies when relevant to the
 // prompt, or at session start where there is no prompt yet. Relevance first, then the most recent.
 // Tier 2 offers discovery once. Later prompts only index relevant overflow, so acknowledgements
 // cannot page through an unrelated project history.
 export function selectMemory(entries: MemoryEntry[], prompt: string | undefined, seen: SeenMemory = { full: new Set(), index: new Set() }): Selection {
   const words = prompt === undefined ? [] : terms(prompt);
-  const scored = entries.filter((entry) => !seen.full.has(entry.id)).map((entry) => score(entry, words));
+  const scored = entries.filter((entry) => entry.scope !== "other-project" && !seen.full.has(entry.id)).map((entry) => score(entry, words));
   const eligible = scored.filter((item) => item.entry.scope === "general" || item.relevant || prompt === undefined).sort(byRelevance);
   const full: string[] = []; const fullIds: string[] = []; const deferred = new Set<string>();
   let used = 0;
@@ -122,7 +130,7 @@ export function collectMemoryContext(options: MemoryOptions): string {
   // Antigravity's SessionStart omits invocationNum; legacy PreInvocation payloads skip after invocation 0.
   if (antigravity && invocationNum !== undefined && invocationNum !== 0) return "";
   const prompt = options.event === "UserPromptSubmit" ? (typeof payload.prompt === "string" ? payload.prompt : "") : undefined;
-  if (prompt !== undefined && isSubagentNotification(prompt)) return "";
+  if (prompt !== undefined && (isSubagentNotification(prompt) || !namesWork(prompt))) return "";
   try {
     const marker = sessionMarker(hookSessionId(payload));
     const selection = selectMemory(nativeMemoryEntries(cwd, exclude), prompt, marker.seen);

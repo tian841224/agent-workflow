@@ -52,7 +52,7 @@ function sandbox(t) {
   const repo = join(base, "repo");
   const state = join(base, "state");
   const home = join(base, "home");
-  const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), CLAUDE_CONFIG_DIR: join(home, ".claude"), AGENT_WORKFLOW_STATE_ROOT: state };
+  const env = { ...process.env, ...GIT_ENV, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), CLAUDE_CONFIG_DIR: join(home, ".claude"), AGENT_WORKFLOW_STATE_ROOT: state, CLAUDECODE: "", CODEX_THREAD_ID: "" };
   const git = (...args) => {
     const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env });
     assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
@@ -115,7 +115,7 @@ function sandbox(t) {
 
 const blocked = (result) => result.decision === "block";
 
-test("missing SessionStart blocks dirty code until a new session, with one-stop pause and no ownership guess", (t) => {
+test("missing SessionStart blocks dirty code until a new session, with a pause and no ownership guess", (t) => {
   const box = sandbox(t);
   box.write("src/unknown.js", "unknown\n");
   box.write("notes.md", "docs\n");
@@ -128,6 +128,9 @@ test("missing SessionStart blocks dirty code until a new session, with one-stop 
   assert.equal(box.stop({ terminationReason: "NO_TOOL_CALL" }, "Antigravity").decision, "continue");
   assert.equal(box.cli(["pause", "--reason", "確認異動範圍"]).status, 0);
   assert.match(box.stop().systemMessage, /確認異動範圍/);
+  box.write("src/unknown.js", "unknown, edited again\n");
+  assert.equal(blocked(box.stop()), true, "the edit ended the pause");
+  box.write("src/unknown.js", "unknown\n");
   assert.equal(blocked(box.stop()), true);
   assert.match(box.start().hookSpecificOutput.additionalContext, /基準遺失.*src\/unknown\.js/);
   assert.equal(blocked(box.stop()), false);
@@ -526,7 +529,7 @@ test("review skip refuses common rc files, jsconfig and migrate paths", (t) => {
   const box = sandbox(t);
   box.start();
   const accepted = [];
-  for (const path of [".npmrc", ".prettierrc.json", "jsconfig.json", "db/migrate/202612210001_create_users.rb"]) {
+  for (const path of [".npmrc", ".prettierrc.json", "jsconfig.json", "db/migrate/202612210001_create_users.rb", "vercel.json", "app.json", "firebase.json", "infra/main.tf", "infra/prod.tfvars", "infra/prod.tfvars.json"]) {
     box.write(path, "change\n");
     const skip = box.cli(["review-mark", "--skip-reason", "只改文件"]);
     if (skip.status === 0 || !skip.json.errors[0].includes(path)) accepted.push(path);
@@ -1188,13 +1191,13 @@ test("a locked busy counter cannot override a pause, a failed check or a pass", 
   box.write("src/app.js", "changed\n");
   assert.equal(box.review().status, 0);
   assert.equal(box.fail().status, 3);
-  assert.equal(box.cli(["pause", "--reason", "waiting for details"]).status, 0);
   const file = box.stateFile() + ".busy";
   writeFileSync(file, JSON.stringify({ count: 1 }));
   mkdirSync(file + ".lock");
   writeFileSync(join(file + ".lock", "owner"), JSON.stringify({ token: "active", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
-  assert.match(box.stop().systemMessage, /waiting for details/);
   assert.match(box.stop().reason, /exit 3.*node check\.js/);
+  assert.equal(box.cli(["pause", "--reason", "waiting for details"]).status, 0);
+  assert.match(box.stop().systemMessage, /waiting for details/);
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
   assert.ok(existsSync(file + ".lock"));
@@ -1271,10 +1274,10 @@ test("a locked busy counter and a busy worktree allow reporting an incomplete ch
   assert.equal(readFileSync(box.stateFile(), "utf8"), before);
 });
 
-function addLinkedTree(box, initial) {
-  const cwd = join(box.repo, ".worktrees", "feature branch");
+function addLinkedTree(box, initial, name = "feature branch", branch = "feature") {
+  const cwd = join(box.repo, ".worktrees", name);
   box.write(".gitignore", "ignored/\n/.worktrees/\n");
-  box.git("worktree", "add", "-q", "-b", "feature", cwd);
+  box.git("worktree", "add", "-q", "-b", branch, cwd);
   if (initial) writeFileSync(join(cwd, "src/app.js"), initial);
   box.start();
   box.start({ cwd });
@@ -1286,18 +1289,195 @@ test("a clean main Stop reports the same session's unfinished linked branch with
   const cwd = addLinkedTree(box);
   box.hook("review-guard", { cwd, tool_name: "apply_patch", tool_input: { path: "src/app.js" } }, "Codex");
   writeFileSync(join(cwd, "src/app.js"), "export const value = 7;\n");
-  assert.equal(box.cli(["pause", "--reason", "feature-only"], { cwd }).status, 0);
   assert.equal(blocked(box.stop({ session_id: "unrelated" }, "Codex")), false);
   const wrong = box.stop({}, "Codex");
   assert.equal(wrong.decision, "block");
   assert.match(wrong.reason, /main/);
   assert.match(wrong.reason, /分支 feature\b/);
   assert.match(wrong.reason, /feature branch/);
+  assert.equal(box.cli(["pause", "--reason", "feature-only"], { cwd }).status, 0);
+  assert.match(box.stop({}, "Codex").systemMessage, /feature-only/, "the pause of that worktree is honoured from here");
+  assert.deepEqual(box.stop({}, "Codex"), {}, "its reason is told once");
   assert.match(box.stop({ cwd }, "Codex").systemMessage, /feature-only/);
   assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile], { cwd }).status, 0);
   assert.equal(box.cli(["review-mark", "--result", "pass", "--security-boundary", "no", "--summary", "ok"], { cwd }).status, 0);
   assert.equal(box.cli(["final-check", "--command", "node check.js"], { cwd }).status, 0);
   assert.equal(blocked(box.stop({}, "Codex")), false);
+});
+
+// The session changes code in the linked worktree through the shell, while its hooks report the launch directory at the stop.
+function changeLinked(box, cwd, content) {
+  box.hook("review-guard", { cwd, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "node build.js" } });
+  writeFileSync(join(cwd, "src/app.js"), content);
+}
+
+test("a pause in a linked worktree holds for the stop of the launch directory until the code there changes", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  changeLinked(box, cwd, "export const value = 7;\n");
+  assert.match(box.stop().reason, /feature branch.*\n.*agent-workflow pause --cwd <該工作樹路徑> --reason/, "says where to record a pause");
+  assert.equal(box.cli(["pause", "--reason", "launch directory only"]).status, 0);
+  assert.match(box.stop().reason ?? "", /feature branch/, "a pause here does not cover the work there");
+  assert.equal(box.cli(["pause", "--reason", "等使用者決定"], { cwd }).status, 0);
+  assert.match(box.stop().systemMessage, /feature branch.*等使用者決定/);
+  assert.equal(blocked(box.stop()), false);
+  changeLinked(box, cwd, "export const value = 8;\n");
+  assert.match(box.stop().reason ?? "", /feature branch/);
+});
+
+test("every unfinished linked worktree is listed beside the launch directory's own work, and a pause here covers only the latter", (t) => {
+  const box = sandbox(t);
+  const trees = [addLinkedTree(box), addLinkedTree(box, undefined, "second tree", "second")];
+  box.hook("lookup-context", { tool_name: "Edit", tool_input: { file_path: join(box.repo, "src/app.js") } });
+  box.write("src/app.js", "export const value = 2;\n");
+  for (const cwd of trees) changeLinked(box, cwd, "export const value = 7;\n");
+  const both = [/分支 feature（.*feature branch）/, /分支 second（.*second tree）/];
+  const { reason } = box.stop();
+  for (const place of [...both, /src\/app\.js/, /先執行 agent-workflow pause --reason/]) assert.match(reason, place);
+  assert.equal(box.cli(["pause", "--reason", "啟動目錄先停"]).status, 0);
+  const rest = box.stop().reason ?? "";
+  for (const place of both) assert.match(rest, place);
+  assert.doesNotMatch(rest, /src\/app\.js|先執行 agent-workflow pause --reason/, "its own part is paused");
+});
+
+test("the pause named for a linked worktree reaches the state a hook with its own state root reads", (t) => {
+  const box = sandbox(t);
+  changeLinked(box, addLinkedTree(box), "export const value = 7;\n");
+  box.env.AGENT_WORKFLOW_STATE_ROOT = join(box.base, "default state");
+  assert.match(box.stop().reason, /agent-workflow pause --state-root \S+ --cwd <該工作樹路徑> --reason/);
+});
+
+test("once the HEAD of a linked worktree moved, a review prepared there before no longer lets a stop through, while a pause still does", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  changeLinked(box, cwd, "export const value = 7;\n");
+  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile], { cwd }).status, 0);
+  box.git("-C", cwd, "commit", "-q", "--allow-empty", "-m", "unrelated");
+  assert.match(box.stop().reason ?? "", /feature branch/);
+  assert.match(box.stop({ cwd }).reason ?? "", /src\/app\.js/, "as it does there");
+  assert.equal(box.cli(["pause", "--reason", "等使用者決定"], { cwd }).status, 0);
+  box.git("-C", cwd, "commit", "-q", "--allow-empty", "-m", "unrelated again");
+  assert.match(box.stop().systemMessage ?? "", /等使用者決定/);
+  assert.match(box.stop({ cwd }).systemMessage ?? "", /等使用者決定/);
+});
+
+test("the reason of a pause in a linked worktree is told at the stop that is let through, not used up by one that is held", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  changeLinked(box, cwd, "export const value = 7;\n");
+  assert.equal(box.cli(["pause", "--reason", "等使用者決定"], { cwd }).status, 0);
+  box.hook("lookup-context", { tool_name: "Edit", tool_input: { file_path: join(box.repo, "src/app.js") } });
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(blocked(box.stop()), true, "the launch directory is unfinished");
+  assert.equal(box.review().status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.match(box.stop().systemMessage, /feature branch.*等使用者決定/);
+  assert.deepEqual(box.stop(), {});
+});
+
+test("a self review that finished a linked worktree is told once, and only to the session that worked there", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  changeLinked(box, cwd, "export const value = 1; // 初始值\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補註解"], { cwd }).status, 0);
+  assert.equal(box.cli(["final-check", "--command", "node check.js"], { cwd }).status, 0);
+  assert.deepEqual(box.stop({ session_id: "unrelated" }), {});
+  assert.match(box.stop().systemMessage, /feature branch.*自審，未經獨立 reviewer：只補註解/);
+  assert.deepEqual(box.stop(), {});
+});
+
+test("a review under way in a linked worktree lets the stop of the launch directory through as unfinished", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  changeLinked(box, cwd, "export const value = 7;\n");
+  assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile], { cwd }).status, 0);
+  const waiting = box.stop();
+  assert.equal(blocked(waiting), false);
+  assert.match(waiting.systemMessage, /feature branch.*code review 進行中.*不要宣告完成/);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "F1"], { cwd }).status, 0);
+  assert.match(box.stop().reason ?? "", /feature branch/);
+});
+
+// One round of review that found something to fix, on a new version of the code.
+const failedRound = (box, n) => { box.write("src/app.js", `export const value = ${n};\n`); const prepared = box.cli(["review-mark", "--prepare", "--spec", box.specFile]); assert.equal(prepared.status, 0, prepared.stdout); return box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", `finding ${n}`]); };
+
+test("after three failed rounds the next review needs a spec the user has confirmed again", (t) => {
+  const box = sandbox(t);
+  box.start();
+  assert.doesNotMatch(failedRound(box, 2).json.next ?? "", /停止修補/);
+  assert.doesNotMatch(failedRound(box, 3).json.next ?? "", /停止修補/);
+  assert.match(failedRound(box, 4).json.next, /3 次.*停止修補.*使用者/);
+  const held = box.stop().reason;
+  assert.match(held, /停止修補/);
+  assert.match(held, /pause/);
+  box.write("src/app.js", "export const value = 5;\n");
+  assert.match(box.stop().reason, /停止修補/, "another fix changes nothing");
+  const redesigned = join(box.base, "redesigned.md");
+  writeFileSync(redesigned, "使用者重新確認的規格\n");
+  for (const [args, message] of [
+    [["--prepare"], /停止修補/],
+    [["--prepare", "--spec", redesigned], /停止修補/],
+    [["--prepare", "--reconfirmed", "使用者同意改用新設計"], /--spec/],
+    [["--prepare", "--spec", box.specFile, "--reconfirmed", "使用者同意改用新設計"], /相同/],
+    [["--prepare", "--spec", redesigned, "--reconfirmed", " "], /--reconfirmed/]
+  ]) {
+    const refused = box.cli(["review-mark", ...args]);
+    assert.notEqual(refused.status, 0, args.join(" "));
+    assert.match(refused.stdout, message, args.join(" "));
+  }
+  assert.equal(box.cli(["pause", "--reason", "說明共同原因，等使用者決定方案"]).status, 0);
+  assert.equal(blocked(box.stop()), false);
+  const accepted = box.cli(["review-mark", "--prepare", "--spec", redesigned, "--reconfirmed", "使用者同意改用新設計"]);
+  assert.equal(accepted.status, 0, accepted.stdout);
+  assert.match(accepted.json.briefs[0].text, /使用者重新確認的規格/);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "f1"]).status, 0);
+  writeFileSync(box.specFile, "使用者重新確認的規格\n");
+  failedRound(box, 6);
+  assert.match(failedRound(box, 7).json.next, /停止修補/, "the count started over");
+  assert.notEqual(box.cli(["review-mark", "--prepare"]).status, 0);
+});
+
+test("two reviewers that fail the same version count as one round, and a passed round does not count", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review("ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview("hole", "fail").status, 0);
+  for (const n of [3, 4]) {
+    box.write("src/app.js", `export const value = ${n};\n`);
+    assert.equal(box.prepare().status, 0);
+    assert.equal(box.prepare(["--role", "security"]).status, 0);
+    const code = box.cli(["review-mark", "--result", "fail", "--security-boundary", "yes", "--summary", "f"]);
+    const security = box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "s"]);
+    for (const result of [code, security]) assert.equal(result.status, 0, result.stdout);
+    assert.equal(/停止修補/.test(code.json.next ?? ""), n === 4, `version ${n}`);
+  }
+});
+
+test("after three failed rounds a fix of documents or tests alone can still be reviewed by the main agent", (t) => {
+  const box = sandbox(t);
+  box.start();
+  for (const n of [2, 3, 4]) failedRound(box, n);
+  assert.match(box.pass().stdout, /停止修補/);
+  box.write("src/app.js", "export const value = 5;\n");
+  const program = box.cli(["review-mark", "--skip-reason", "改好了"]);
+  assert.notEqual(program.status, 0);
+  assert.match(program.stdout, /停止修補/);
+  box.write("src/app.js", "export const value = 4;\n");
+  box.write("tests/app.test.js", "// covers the boundary\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補測試"]).status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("--reconfirmed is refused before three rounds have failed, and outside --prepare", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const early = box.cli(["review-mark", "--prepare", "--spec", box.specFile, "--reconfirmed", "使用者同意"]);
+  assert.notEqual(early.status, 0);
+  assert.match(early.stdout, /還沒有累計 3 次/);
+  assert.match(box.cli(["review-mark", "--skip-reason", "x", "--reconfirmed", "使用者同意"]).stdout, /只用於 --prepare/);
 });
 
 test("shell probes on another worktree require a change by this session, never a wildcard editor alone", (t) => {
@@ -1566,6 +1746,7 @@ test("Antigravity keeps messages it cannot show on a release for the next sessio
   assert.doesNotMatch(start(), /等使用者決定欄位名稱/, "and only once");
   box.cli(["pause", "--reason", "第二次暫停"]);
   assert.deepEqual(antigravity(), { decision: "stop" });
+  box.write("src/app.js", "export const value = 3;\n");
   const held = antigravity();
   assert.equal(held.decision, "continue");
   assert.match(held.reason, /第二次暫停/, "or at the next block");
@@ -1863,7 +2044,7 @@ test("a code review that judges the change to touch the security boundary requir
   assert.equal(held.decision, "block");
   assert.match(held.reason, /--role security/);
   assert.match(held.reason, /code reviewer 判斷這次改動涉及資安邊界/);
-  assert.match(held.reason, /修正後照一般流程重新 review/);
+  assert.match(held.reason, /修正後依修正內容派 reviewer/);
   assert.match(held.reason, /--result pass --role security --summary/);
   const refused = box.pass();
   assert.notEqual(refused.status, 0, "the final check waits for the security review too");
@@ -1976,15 +2157,29 @@ test("--skip-reason does not bypass a security review the code reviewer asked fo
   box.write("src/authHandler.ts", "export const verify = () => true;\n");
   assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile]).status, 0);
   assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "needs a security look", "--security-boundary", "yes"]).status, 0);
-  assert.equal(box.cli(["review-mark", "--skip-reason", "non-logic"]).status, 0);
-  const refused = box.pass();
-  assert.notEqual(refused.status, 0, "a skip leaves the security review missing, so the final check is not allowed yet");
-  assert.match(refused.json.errors[0], /缺少：security/);
-  const held = box.stop();
-  assert.equal(held.decision, "block");
-  assert.match(held.reason, /--role security/);
-  assert.match(held.reason, /沒有 code review 的 pass 紀錄/, "the security prepare would be refused, so the hint sends to the code review first");
-  assert.match(held.reason, /--result pass/);
+  for (const change of [undefined, "export const verify = () => null;\n"]) {
+    if (change) box.write("src/authHandler.ts", change);
+    const refused = box.cli(["review-mark", "--skip-reason", "non-logic"]);
+    assert.notEqual(refused.status, 0, "with or without a product change, the failed code review stays open");
+    assert.match(refused.json.errors[0], /資安邊界/);
+    assert.match(refused.json.errors[0], /review-mark --prepare/);
+    assert.match(box.pass().json.errors[0], /缺少：code/);
+    assert.equal(box.stop().decision, "block");
+    assert.notEqual(box.prepare(["--role", "security"]).status, 0, "the first security review still waits for a passed code review");
+  }
+});
+
+test("once tests answered the code review and the security review passed, a comment is closed by a self review", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("F1 缺少測試", "fail", "yes").status, 0);
+  box.write("src/auth.test.js", "// test\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "F1 已補測試"]).status, 0);
+  assert.equal(box.securityReview().status, 0);
+  box.write("src/auth.js", "// 登入一律失敗\nexport const login = () => false;\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補註解"]).status, 0);
+  assert.equal(box.pass().status, 0);
 });
 
 test("a document-only fix after the code and security reviews passed keeps both passes: no second review", (t) => {
@@ -1997,6 +2192,411 @@ test("a document-only fix after the code and security reviews passed keeps both 
   const checked = box.pass();
   assert.equal(checked.status, 0, "the documents changed after the passes, the code did not: " + checked.stdout + checked.stderr);
   assert.equal(blocked(box.stop()), false);
+});
+
+// Corrections after a review that leave the product as it was reviewed.
+test("a fail corrected in documents and tests alone is closed by a self review, even when the change holds SQL", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  box.write("db/change.sql", "ALTER TABLE users ADD name TEXT;\n");
+  assert.equal(box.review("F1 缺少邊界測試、F2 文件沒更新", "fail").status, 0);
+  assert.match(box.cli(["review-mark", "--skip-reason", "沒有修改"]).json.errors[0], /db\/change\.sql/, "nothing was corrected yet");
+  box.write("src/app.test.js", "// 邊界測試\n");
+  box.write("tests/helpers/data.js", "export const rows = [];\n");
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n補充\n`);
+  assert.match(box.stop().reason, /--skip-reason/);
+  const skip = box.cli(["review-mark", "--skip-reason", "F1 已補邊界測試，F2 已更新文件"]);
+  assert.equal(skip.status, 0, JSON.stringify(skip.json));
+  assert.equal(box.pass().status, 0);
+  const released = box.stop();
+  assert.equal(blocked(released), false);
+  assert.match(released.systemMessage, /修正由主對話自審，未再派 reviewer：F1 已補邊界測試，F2 已更新文件/);
+  assert.deepEqual(box.stop(), {}, "said once");
+});
+
+test("a self review is refused when the correction reaches the product or a protected file", (t) => {
+  for (const [name, path, content] of [
+    ["product code beside SQL", "src/app.js", "export const value = 3;\n"],
+    ["the SQL itself", "db/change.sql", "ALTER TABLE users ADD nickname TEXT;\n"],
+    ["a configuration file among the tests", "tests/config/app.yaml", "debug: true\n"]
+  ]) {
+    const box = sandbox(t);
+    box.start();
+    box.write("src/app.js", "export const value = 2;\n");
+    box.write("db/change.sql", "ALTER TABLE users ADD name TEXT;\n");
+    assert.equal(box.review("F1", "fail").status, 0);
+    box.write("src/app.test.js", "// test\n");
+    box.write(path, content);
+    assert.notEqual(box.cli(["review-mark", "--skip-reason", "只補測試"]).status, 0, name);
+    assert.notEqual(box.pass().status, 0, name);
+  }
+});
+
+test("a self review of tests does not replace the first security review", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("F1 缺少測試", "fail", "yes").status, 0);
+  box.write("src/auth.test.js", "// test\n");
+  const marked = box.cli(["review-mark", "--skip-reason", "F1 已補測試"]);
+  assert.equal(marked.status, 0);
+  assert.match(marked.json.next, /--prepare --role security/);
+  assert.match(box.pass().json.errors[0], /缺少：security/);
+  assert.equal(box.securityReview().status, 0);
+  assert.equal(box.pass().status, 0);
+});
+
+test("a security fail is closed by a self review only when the product stayed as it was", (t) => {
+  for (const [path, content, status] of [["src/auth.test.js", "// 權限被拒的測試\n", 0], ["src/auth.js", "// 說明\nexport const login = () => false;\n", 1]]) {
+    const box = sandbox(t);
+    box.start();
+    box.write("src/auth.js", "export const login = () => false;\n");
+    assert.equal(box.review("code ok", "pass", "yes").status, 0);
+    assert.equal(box.securityReview("F1 缺少權限被拒的測試", "fail").status, 0);
+    box.write(path, content);
+    const marked = box.cli(["review-mark", "--skip-reason", "F1 已處理"]);
+    assert.equal(marked.status, status, path);
+    if (status) assert.match(marked.json.errors[0], /--carry-code/);
+    assert.equal(box.pass().status, status, path);
+    assert.equal(box.prepare(["--role", "security"]).status === 0, !status, "a product change goes to the reviewers of its kind");
+  }
+});
+
+test("a first change closed by a self review says so when it finishes, and a reviewed one says nothing", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 1; // 初始值\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補註解，自查無邏輯變更"]).status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.match(box.stop().systemMessage, /自審，未經獨立 reviewer：只補註解，自查無邏輯變更/);
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review().status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.deepEqual(box.stop(), {});
+});
+
+// After a security review, each correction goes to the reviewer of its kind.
+const afterSecurity = (t, securityResult = "fail") => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/upload.js", "export const unzip = (file) => file;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview("F1 解壓沒有上限", securityResult).status, 0);
+  const carry = (reason = "只加解壓上限") => box.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", reason]);
+  const security = (result, ...args) => box.cli(["review-mark", "--result", result, "--role", "security", "--summary", "資安結論", ...args]);
+  const code = (result, boundary) => box.cli(["review-mark", "--result", result, "--summary", "一般結論", "--security-boundary", boundary]);
+  return { ...box, carry, security, code };
+};
+
+test("a fix of the security finding alone goes back to the security reviewer only, as often as it takes", (t) => {
+  const box = afterSecurity(t);
+  box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  assert.match(box.stop().reason, /--carry-code/);
+  const prepared = box.carry();
+  assert.equal(prepared.status, 0, JSON.stringify(prepared.json));
+  assert.match(prepared.json.briefs[0].text, /正常行為/);
+  assert.match(prepared.json.briefs[0].text, /需要一般審查：是／否/);
+  assert.doesNotMatch(prepared.json.briefs[0].text, /只加解壓上限/, "the main agent's own account stays out of the brief");
+  assert.match(box.stop().systemMessage, /security review 進行中/);
+  const unanswered = box.security("fail");
+  assert.notEqual(unanswered.status, 0);
+  assert.match(unanswered.json.errors[0], /--code-review yes\|no/);
+  assert.equal(box.security("fail", "--code-review", "no").status, 0);
+  box.write("src/upload.js", "export const unzip = (file, limit = 5) => file;\n");
+  assert.equal(box.carry("調整同一個上限").status, 0);
+  assert.equal(box.security("pass", "--code-review", "no").status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("after a failed final check, an unchanged program is checked again directly and a security-only fix needs the security reviewer alone", (t) => {
+  const box = afterSecurity(t, "pass");
+  assert.notEqual(box.fail().status, 0);
+  assert.equal(box.pass().status, 0, "nothing changed, so no review is asked for again");
+  assert.notEqual(box.fail().status, 0);
+  box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  assert.match(box.pass().json.errors[0], /review/);
+  assert.equal(box.carry().status, 0);
+  assert.equal(box.security("pass", "--code-review", "no").status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("a security reviewer that asks for a code review keeps it required, and a self review cannot answer it", (t) => {
+  const box = afterSecurity(t);
+  box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  assert.equal(box.carry().status, 0);
+  const passed = box.security("pass", "--code-review", "yes");
+  assert.equal(passed.status, 0, JSON.stringify(passed.json));
+  assert.match(passed.json.next, /--prepare/);
+  assert.match(box.pass().json.errors[0], /缺少：code/);
+  assert.match(box.stop().reason, /security-reviewer 判斷/);
+  const refused = box.cli(["review-mark", "--skip-reason", "沒有邏輯變更"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /需要一般審查/);
+  assert.match(box.pass().json.errors[0], /缺少：code/);
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.code("pass", "no").status, 0);
+  assert.equal(box.pass().status, 0);
+});
+
+test("a fix that reaches both kinds is reviewed by both at once, and both have to pass", (t) => {
+  const box = afterSecurity(t);
+  box.write("src/upload.js", "export const unzip = (file, options) => file;\n");
+  assert.notEqual(box.prepare(["--role", "security"]).status, 0, "without a code review under way or a carried one");
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.match(box.stop().systemMessage, /code、security review 進行中/);
+  assert.equal(box.code("pass", "no").status, 0);
+  assert.match(box.pass().json.errors[0], /缺少：security/, "the other reviewer has not answered");
+  assert.match(box.stop().systemMessage, /security review 進行中/);
+  assert.equal(box.security("pass").status, 0);
+  assert.equal(box.pass().status, 0);
+});
+
+test("a self review cannot answer for the reviewer that has not reported while the other one has", (t) => {
+  for (const result of ["pass", "fail"]) {
+    const box = afterSecurity(t);
+    box.write("src/upload.js", "export const unzip = (file, options) => file;\n");
+    assert.equal(box.prepare().status, 0);
+    assert.equal(box.prepare(["--role", "security"]).status, 0);
+    assert.equal(box.security(result).status, 0);
+    box.write("src/upload.test.js", "// test\n");
+    const refused = box.cli(["review-mark", "--skip-reason", "已補測試"]);
+    assert.notEqual(refused.status, 0, `security ${result}`);
+    assert.match(refused.json.errors[0], /code-reviewer/);
+    assert.match(box.pass().json.errors[0], /缺少：code/);
+  }
+  const box = afterSecurity(t, "pass");
+  box.write("src/upload.js", "export const unzip = (file, options) => file;\n");
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.code("pass", "no").status, 0);
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n選項說明\n`);
+  const refused = box.cli(["review-mark", "--skip-reason", "只補文件"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /security-reviewer/);
+  assert.match(box.pass().json.errors[0], /缺少：.*security/);
+});
+
+test("a self review is refused while a review of the fix is under way, whether or not any reviewer has reported", (t) => {
+  const FIX = "export const unzip = (file, limit = 10) => file;\n";
+  for (const [name, securityResult, prepare, role] of [
+    ["the security review alone", "pass", (box) => box.carry(), "security"],
+    ["both, after a security pass", "pass", (box) => { box.prepare(); return box.prepare(["--role", "security"]); }, "code"],
+    ["both, after a security fail", "fail", (box) => { box.prepare(); return box.prepare(["--role", "security"]); }, "code"]
+  ]) {
+    const box = afterSecurity(t, securityResult);
+    box.write("src/upload.js", FIX);
+    assert.equal(prepare(box).status, 0, name);
+    box.write("src/upload.test.js", "// test\n");
+    const refused = box.cli(["review-mark", "--skip-reason", "只補測試"]);
+    assert.notEqual(refused.status, 0, name);
+    assert.match(refused.json.errors[0], new RegExp(`${role}-reviewer 的結果還沒有記錄`), name);
+    assert.notEqual(box.pass().status, 0, name);
+  }
+});
+
+test("preparing again does not let a self review answer for a code review that never reported", (t) => {
+  const box = afterSecurity(t, "pass");
+  box.write("src/upload.js", "export const unzip = (file, options) => file;\n");
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.security("pass").status, 0);
+  box.write("src/upload.test.js", "// test\n");
+  assert.equal(box.prepare().status, 0);
+  const refused = box.cli(["review-mark", "--skip-reason", "只補測試"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /這次不能自審/);
+});
+
+test("a code review under way on a document edit stays required after the security review beside it passed", (t) => {
+  const box = afterSecurity(t, "pass");
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n上限說明\n`);
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.security("pass").status, 0);
+  assert.match(box.pass().json.errors[0], /缺少：code/);
+  assert.equal(box.code("pass", "no").status, 0);
+  assert.equal(box.pass().status, 0);
+});
+
+test("tests added while the first security review is under way are closed by a self review, and the security review still comes", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/auth.js", "export const login = () => false;\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  box.write("src/auth.test.js", "// test\n");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "只補測試"]).status, 0);
+  assert.match(box.pass().json.errors[0], /缺少：security/);
+  assert.equal(box.securityReview().status, 0);
+  assert.equal(box.pass().status, 0);
+});
+
+test("another security review after a document edit does not reopen the passed code review", (t) => {
+  for (const result of ["pass", "fail"]) {
+    const box = afterSecurity(t, "pass");
+    box.write("docs/modules/app.md", `${MODULE_DOC}\n登入說明\n`);
+    assert.equal(box.securityReview("F1", result).status, 0);
+    if (result === "pass") { assert.equal(box.pass().status, 0); continue; }
+    box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+    const carried = box.carry();
+    assert.equal(carried.status, 0, JSON.stringify(carried.json));
+  }
+});
+
+test("a code review that fails first leaves the stop waiting for the security review beside it", (t) => {
+  const box = afterSecurity(t);
+  box.write("src/upload.js", "export const unzip = (file, options) => file;\n");
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(box.code("fail", "no").status, 0);
+  const waiting = box.stop();
+  assert.equal(blocked(waiting), false);
+  assert.match(waiting.systemMessage, /security review 進行中/);
+  assert.equal(box.security("pass").status, 0);
+  assert.equal(blocked(box.stop()), true, "with both answered the fail has to be corrected");
+});
+
+test("after a security pass an ordinary fix needs the code reviewer alone, unless the boundary or a protected file is touched", (t) => {
+  for (const [name, path, boundary, missing] of [["ordinary", "src/sort.js", "no", undefined], ["boundary", "src/sort.js", "yes", "security"], ["configuration", "config/upload.yaml", "no", "security"]]) {
+    const box = afterSecurity(t, "pass");
+    box.write(path, "limit\n");
+    assert.equal(box.prepare().status, 0, name);
+    const passed = box.code("pass", boundary);
+    assert.equal(passed.status, 0, name);
+    const checked = box.pass();
+    if (missing) {
+      assert.match(passed.json.next, /--prepare --role security/, name);
+      assert.match(checked.json.errors[0], /缺少：security/, name);
+    } else {
+      assert.equal(passed.json.next, undefined, name);
+      assert.equal(checked.status, 0, name);
+      assert.equal(blocked(box.stop()), false, name);
+    }
+  }
+});
+
+test("a self review on the very version a code review judged keeps every later check working, also across a commit", (t) => {
+  for (const committed of [false, true]) {
+    const box = afterSecurity(t, "pass");
+    box.write("src/sort.js", "1\n");
+    assert.equal(box.prepare().status, 0);
+    assert.equal(box.code("pass", "no").status, 0);
+    assert.equal(box.cli(["review-mark", "--skip-reason", "另外核對過文案"]).status, 0);
+    if (committed) {
+      box.git("add", "-A");
+      box.git("commit", "-qm", "work");
+    } else assert.equal(box.pass().status, 0);
+    assert.doesNotMatch(box.stop().systemMessage ?? "", /無法檢查/);
+    box.write("src/sort.js", "2\n");
+    assert.equal(blocked(box.stop()), true, "the next change is checked from a rebuilt baseline");
+  }
+});
+
+test("a document named like a configuration file neither repeats the security review nor stops a carried code review", (t) => {
+  const ordinary = afterSecurity(t, "pass");
+  ordinary.write("src/sort.js", "1\n");
+  ordinary.write("docs/config.md", "# 設定說明\n");
+  assert.equal(ordinary.prepare().status, 0);
+  assert.equal(ordinary.code("pass", "no").json.next, undefined);
+  assert.equal(ordinary.pass().status, 0);
+
+  const security = afterSecurity(t);
+  security.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  security.write("docs/config.md", "# 設定說明\n");
+  const carried = security.carry();
+  assert.equal(carried.status, 0, JSON.stringify(carried.json));
+});
+
+test("a security pass that carried the code review does not cover a fail of the same version's code review", (t) => {
+  const box = afterSecurity(t);
+  box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  assert.equal(box.carry().status, 0);
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.code("fail", "no").status, 0);
+  assert.equal(box.security("pass", "--code-review", "no").status, 0);
+  assert.match(box.pass().json.errors[0], /缺少：code/);
+  assert.equal(blocked(box.stop()), true);
+});
+
+test("taking a reviewed protected file back is a change a self review cannot cover", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/a.js", "1\n");
+  box.write("config/access.yaml", "deny: all\n");
+  assert.equal(box.review("code ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview().status, 0);
+  rmSync(join(box.repo, "config/access.yaml"));
+  const refused = box.cli(["review-mark", "--skip-reason", "移除多餘設定"]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.json.errors[0], /config\/access\.yaml/);
+  assert.match(box.pass().json.errors[0], /缺少/);
+});
+
+test("a yes in any round after the security pass keeps the security review required", (t) => {
+  const box = afterSecurity(t, "pass");
+  box.write("src/sort.js", "1\n");
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.code("fail", "yes").status, 0);
+  box.write("src/sort.js", "2\n");
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.code("pass", "no").status, 0);
+  assert.match(box.pass().json.errors[0], /缺少：security/);
+});
+
+test("a code review is carried over only from a passed one, after a security review, and never across a protected file", (t) => {
+  const first = sandbox(t);
+  first.start();
+  first.write("src/upload.js", "1\n");
+  assert.equal(first.review("code ok", "pass", "yes").status, 0);
+  first.write("src/upload.js", "2\n");
+  assert.match(first.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", "小改"]).json.errors[0], /第一次 security review/);
+
+  const failed = afterSecurity(t);
+  failed.write("src/upload.js", "export const unzip = null;\n");
+  assert.equal(failed.prepare().status, 0);
+  assert.equal(failed.code("fail", "no").status, 0);
+  failed.write("src/upload.js", "export const unzip = (file) => [file];\n");
+  assert.match(failed.carry().json.errors[0], /code review 沒有通過/);
+
+  const migration = afterSecurity(t);
+  migration.write("src/upload.js", "export const unzip = (file) => [file];\n");
+  migration.write("db/migrations/002.sql", "SELECT 1;\n");
+  const refused = migration.carry().json.errors[0];
+  assert.match(refused, /db\/migrations\/002\.sql/);
+  assert.match(refused, /同時派/);
+
+  const both = afterSecurity(t);
+  both.write("src/upload.js", "export const unzip = (file) => [file];\n");
+  assert.equal(both.prepare().status, 0);
+  assert.notEqual(both.carry().status, 0, "a code review of this version is already under way");
+});
+
+test("after a carried code review the next code review covers only what came later", (t) => {
+  const box = afterSecurity(t);
+  box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  assert.equal(box.carry().status, 0);
+  assert.equal(box.security("pass", "--code-review", "no").status, 0);
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n上限說明\n`);
+  assert.equal(box.pass().status, 0, "a document edit keeps the carried review");
+  box.write("src/sort.js", "1\n");
+  const prepared = box.prepare();
+  assert.deepEqual(box.filesOf(prepared).map((file) => file.path), ["docs/modules/app.md", "src/sort.js"]);
+});
+
+test("the options of a carried code review are refused where they mean nothing", (t) => {
+  const box = afterSecurity(t);
+  for (const args of [["--prepare", "--carry-code", "x"], ["--prepare", "--role", "security", "--carry-code", " "], ["--result", "pass", "--summary", "x", "--security-boundary", "no", "--code-review", "no"], ["--skip-reason", "x", "--carry-code", "y"], ["--prepare", "--role", "security", "--carry-code", "x", "--code-review", "no"]]) {
+    const refused = box.cli(["review-mark", ...args]);
+    assert.notEqual(refused.status, 0, args.join(" "));
+    assert.match(refused.json.errors[0], /用法範例/, args.join(" "));
+  }
+  box.write("src/upload.js", "2\n");
+  assert.equal(box.carry().status, 0);
+  assert.match(box.security("pass", "--code-review", "maybe").json.errors[0], /yes 或 no/);
 });
 
 test("a code change after the passes is reviewed again even when documents changed too", (t) => {
@@ -2080,7 +2680,7 @@ test("stop-check lets a checked and reviewed multi-file change with a new code f
 // Behaviors that predate final-check and do not depend on the mechanisms it replaced; they run through
 // final-check, review-mark and the hooks as they work now.
 
-test("a pause lets exactly the next stop through and is then spent", (t) => {
+test("a pause lets every stop through while the code stays the same, and says why once per session", (t) => {
   const box = sandbox(t);
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
@@ -2089,8 +2689,58 @@ test("a pause lets exactly the next stop through and is then spent", (t) => {
   const released = box.stop();
   assert.equal(blocked(released), false);
   assert.match(released.systemMessage, /需要使用者決定 API 欄位名稱/);
-  assert.equal(blocked(box.stop()), true);
+  for (let question = 2; question <= 6; question += 1) assert.deepEqual(box.stop(), {}, `stop ${question} is let through without repeating the reason`);
+  box.write("docs/modules/app.md", `${MODULE_DOC}\n補充說明\n`);
+  assert.equal(blocked(box.stop()), false, "a document edit is not a code change");
+  assert.match(box.stop({ session_id: "s2" }).systemMessage, /需要使用者決定 API 欄位名稱/, "another session has not seen it yet");
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(blocked(box.stop()), true, "the code changed after the pause");
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(blocked(box.stop()), true, "a spent pause does not come back with the old content");
   assert.notEqual(box.cli(["pause"]).status, 0, "a pause needs a reason");
+});
+
+test("going back to the review or the final check ends a pause", (t) => {
+  for (const [name, resume] of [
+    ["prepare", (box) => box.prepare()],
+    ["skip", (box) => box.cli(["review-mark", "--skip-reason", "只改註解"])],
+    ["final-check", (box) => box.fail()]
+  ]) {
+    const box = sandbox(t);
+    box.start();
+    box.write("src/app.js", "export const value = 2;\n");
+    if (name === "final-check") assert.equal(box.review().status, 0);
+    assert.equal(box.cli(["pause", "--reason", "等使用者決定"]).status, 0);
+    assert.equal(blocked(box.stop()), false, name);
+    resume(box);
+    assert.doesNotMatch(box.stop().systemMessage ?? "", /暫停/, name);
+    if (name !== "prepare") assert.equal(blocked(box.stop()), true, name);
+  }
+});
+
+const subagentTask = (extra = {}) => ({ id: "t1", type: "subagent", status: "running", description: "實作訂單匯出", agent_type: "general-purpose", ...extra });
+
+test("a stop while a background subagent is running is let through as unfinished and never counts as a block", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  for (let stop = 1; stop <= 7; stop += 1) {
+    box.write("src/app.js", `export const value = ${stop + 10};\n`);
+    const released = box.stop({ background_tasks: [subagentTask()] });
+    assert.equal(blocked(released), false, `stop ${stop}`);
+    assert.match(released.systemMessage, /背景 subagent/);
+    assert.match(released.systemMessage, /不要宣告完成/);
+  }
+  assert.match(box.stop({ background_tasks: [] }).reason, /連續第 1 次擋下/, "once it has finished the checks apply again");
+});
+
+test("only a subagent that is still running lets a stop through", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  for (const background_tasks of [[subagentTask({ type: "shell", command: "npm run dev" })], [subagentTask({ status: "completed" })], [null, "x"], "running", { 0: subagentTask() }]) {
+    assert.equal(blocked(box.stop({ background_tasks })), true, JSON.stringify(background_tasks));
+  }
 });
 
 test("a review prepared at the current change and not yet recorded lets the stop through as in progress, on every stop until a result is recorded", (t) => {
@@ -2466,6 +3116,7 @@ test("the consecutive-block count follows the session across turns and resets on
   assert.match(box.stop({ session_id: "other", turn_id: "t2" }).reason, /連續第 1 次擋下/);
   assert.equal(box.cli(["pause", "--reason", "manual question"]).status, 0);
   assert.equal(blocked(box.stop({ session_id: "other" })), false);
+  box.write("src/app.js", "export const value = 3;\n");
   assert.match(box.stop({ session_id: "other", turn_id: "t3" }).reason, /連續第 1 次擋下/);
 });
 
@@ -2607,7 +3258,7 @@ test("final-check, review-mark and pause report valid, their own fields, and err
   const failed = box.fail().json;
   assert.deepEqual([failed.valid, failed.passed], [false, false]);
   assert.equal(box.cli(["review-mark", "--skip-reason", "comment only"]).json.recorded, "skip");
-  assert.deepEqual(box.cli(["pause", "--reason", "waiting"]).json, { valid: true, reason: "waiting", expires: "next stop" });
+  assert.deepEqual(box.cli(["pause", "--reason", "waiting"]).json, { valid: true, reason: "waiting", expires: "when the code changes, or the review or final-check is run again" });
   assert.equal(box.cli(["pause"]).json.valid, false);
 });
 

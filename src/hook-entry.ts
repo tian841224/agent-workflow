@@ -1,8 +1,8 @@
 // Hook-only entrypoint. These hooks run on every session start, stop and submitted prompt, so they
 // are bundled apart from the CLI to avoid loading the installer.
 // session-start keeps or creates the worktree baseline; stop-check is the single enforcement point for
-// finishing; review-guard denies tool calls made by the two reviewer subagents and hands them their brief;
-// security-boundary reads the code reviewer's closing security-boundary line from its reply; lookup-context
+// finishing; review-guard denies tool calls made by the two reviewer subagents, hands them their brief and reads the report
+// they hand back; security-boundary names the dispatched reviewer and reads a report returned as text; lookup-context
 // attaches unseen related documents for the edited files (Claude PostToolUse; Codex inside review-guard);
 // commit-context distinguishes Git writing and operation requests from mentions.
 import { runCommitContext } from "./commit-context.js";

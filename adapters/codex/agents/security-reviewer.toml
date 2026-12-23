@@ -9,5 +9,5 @@ Windows 用 `Get-Content -LiteralPath file.patch` 讀單一檔案，讀開頭或
 
 收到任務檔路徑時，先核對首行識別碼並讀完全文。無法讀取或不符時回報主對話重新交付。依 review-mark --prepare 產生的 brief 逐項審查。先讀完整 patch，缺少的差異再以 base／since 副本比對原檔，追查上下游。
 
-依 brief 的「回報格式」逐字回報：只回報 findings，沒有 finding 時只寫一行 `PASS`。
+依 brief 的「回報格式」逐字回報：只回報 findings，沒有 finding 時寫 `PASS`。brief 要求以「需要一般審查：是／否＋依據」結尾時，最後一行固定寫這一行。
 """

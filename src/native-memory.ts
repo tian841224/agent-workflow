@@ -4,9 +4,9 @@
 // Sources, by platform (checked against each platform's current on-disk format):
 // - Claude Code: <CLAUDE_CONFIG_DIR or ~/.claude>/projects/<slug>/memory/*.md (project) and
 //   <same config dir>/agent-memory/*/MEMORY.md (general). CLAUDE.md and rules/ are instructions, not memory.
-// - Codex: $CODEX_HOME (default ~/.codex)/memories and /memories_v2. memory_summary.md and the
-//   `## User preferences` of MEMORY.md blocks are general; a MEMORY.md `# Task Group:` block whose
-//   `applies_to: cwd=` names this repository is project memory. Raw extraction output, rollout
+// - Codex: $CODEX_HOME (default ~/.codex)/memories and /memories_v2. memory_summary.md is general; a
+//   MEMORY.md `# Task Group:` block whose `applies_to: cwd=` names this repository is project memory,
+//   and the `## User preferences` of any other block is other-project. Raw extraction output, rollout
 //   summaries, skills and extensions are pipeline intermediates and are never read.
 // - Gemini / Antigravity: ~/.gemini/antigravity/knowledge and the `## Gemini Added Memories` section
 //   of ~/.gemini/GEMINI.md, both general. brain/ holds per-conversation artifacts and is not read.
@@ -16,7 +16,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { frontmatterBody, git, parseFrontmatter, sha256 } from "./core.js";
 
 export type MemoryPlatform = "claude" | "codex" | "gemini";
-export type MemoryEntry = { id: string; platform: MemoryPlatform; scope: "general" | "project"; title: string; body: string; path: string; updatedAt: string };
+export type MemoryEntry = { id: string; platform: MemoryPlatform; scope: "general" | "project" | "other-project"; title: string; body: string; path: string; updatedAt: string };
 
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_FILES_PER_ROOT = 256;
@@ -157,7 +157,7 @@ function codexEntries(cwd: string): MemoryEntry[] {
         continue;
       }
       const preferences = sections(block.body, 2).find((section) => /^user preferences$/i.test(section.heading.trim()));
-      const item = preferences && entry("codex", "general", `${group}：User preferences`, preferences.body, memoryPath, modified(memoryPath));
+      const item = preferences && entry("codex", "other-project", `${group}：User preferences`, preferences.body, memoryPath, modified(memoryPath));
       if (item) result.push(item);
     }
   }

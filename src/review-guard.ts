@@ -8,8 +8,8 @@ import { existsSync, readlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
 import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
-import { briefIdOf, parseSecurityBoundary } from "./review-brief.js";
-import { WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback } from "./review-brief.js";
+import { ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 // SubagentHandback only carries the report back: the desktop app runs subagents in the background, and there a
@@ -99,16 +99,16 @@ export function reviewGuardReason(payload: JsonObject, platform: string): string
 // the foreground: the desktop app still runs the reviewer in the background. Returns the updated input for a
 // reviewer dispatch from a non-reviewer caller.
 function foregroundReviewerInput(payload: JsonObject): JsonObject | undefined {
-  if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return undefined;
+  if (isReviewerType(payload.agent_type)) return undefined;
   if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") return undefined;
   const input = payload.tool_input;
   if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
-  const type = input.subagent_type;
-  if (typeof type !== "string" || !REVIEWER_TYPES.has(type)) return undefined;
+  if (!isReviewerType(input.subagent_type)) return undefined;
   return { ...input, run_in_background: false };
 }
 
 const ROLE_OF_TYPE = { "code-reviewer": "code", "security-reviewer": "security" } as const;
+const isReviewerType = (type: unknown): type is keyof typeof ROLE_OF_TYPE => typeof type === "string" && REVIEWER_TYPES.has(type);
 const DISPATCH_WAIT_MS = 5000;
 
 // The one call that reads the worktree state before running: a reviewer dispatch. The prompt is replaced by the
@@ -138,6 +138,7 @@ function reviewerDispatch(payload: JsonObject, root: string): { deny: string } |
       if (prepared.fingerprint !== fingerprint) return hold("程式或文件在最近一次 review-mark --prepare 之後又改過");
       const run = prepared.roles?.[role];
       if (!run) return hold(role === "security" ? "還沒有 security 的 brief（code review 通過後才能 --prepare --role security）" : `最近一次 review-mark --prepare 沒有產生 ${role} 的 brief`);
+      run.dispatched_at = now();
       return { input: { ...base, prompt: run.text } };
     }, { waitMs: DISPATCH_WAIT_MS });
   } catch (error) {
@@ -153,31 +154,47 @@ function responseText(response: unknown): string {
   return typeof record.text === "string" ? record.text : "";
 }
 
-// PostToolUse for Agent and Task (Claude): reads the closing "資安邊界：是／否" line of a code-reviewer's reply and
-// keeps it under the prepared brief it answers. Only a prompt identical to the stored brief of the current prepare
-// counts (the id on its first line only finds the role and rules out an earlier prepare); a reply to a prompt the
-// main agent wrote or edited, one from another subagent type, or one without a usable line stores nothing. Never answers.
-// The line is the reviewer's own word and the hook only carries it: a main agent that writes its own prompt reaches
-// no brief, and --security-boundary on review-mark --result is the path for platforms without this hook.
-export function runSecurityBoundary(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
-  if (platform.toLowerCase() !== "claude" || (payload.tool_name !== "Agent" && payload.tool_name !== "Task")) return;
-  const input = payload.tool_input;
-  if (!input || typeof input !== "object" || Array.isArray(input) || input.subagent_type !== "code-reviewer") return;
-  const id = briefIdOf(input.prompt);
-  if (!id || id.role !== "code") return;
-  const found = parseSecurityBoundary(responseText(payload.tool_response));
-  if (!found) return;
+// Updates the brief of `role` that a current prepare of the worktree the hook runs in holds, when it `matches`. A failure is
+// left to review-mark --result, which asks for a judgement the hook did not read.
+function updateRun(payload: JsonObject, root: string, role: ReviewRole, matches: (run: RoleRun) => boolean, update: (run: RoleRun) => void): void {
   try {
     const repo = worktreeRoot(realPathOf(hookCwd(payload)));
     if (!repo) return;
     withWorktreeState(root, repo, (state) => {
-      const prepared = state.prepared;
-      const run = prepared?.roles?.code;
-      if (!prepared || prepared.baseline_rebuilt || !run || prepared.fingerprint.slice(0, 12) !== id.fp12 || run.text !== input.prompt) return;
-      // A yes stays: a re-dispatched reviewer that answers no later must not undo the judgement that asks for a security review.
-      if (run.security_boundary?.answer !== "yes") run.security_boundary = { ...found, at: now() };
+      const run = state.prepared && !state.prepared.baseline_rebuilt ? state.prepared.roles?.[role] : undefined;
+      if (run && matches(run)) update(run);
     }, { waitMs: DISPATCH_WAIT_MS });
-  } catch { /* a judgement that cannot be filed is asked for again by --result pass, which accepts --security-boundary */ }
+  } catch { /* see above */ }
+}
+
+// PostToolUse for Agent and Task (Claude): names the reviewer started with the current brief and, in the foreground, reads
+// its report. Only a prompt identical to the stored brief counts; a prompt the main agent wrote or edited, or another
+// subagent type, stores nothing. Never answers. The report is the reviewer's own word and the hook only carries it.
+export function runSecurityBoundary(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
+  if (platform.toLowerCase() !== "claude" || (payload.tool_name !== "Agent" && payload.tool_name !== "Task")) return;
+  const input = payload.tool_input;
+  if (!input || typeof input !== "object" || Array.isArray(input) || !isReviewerType(input.subagent_type)) return;
+  const role = ROLE_OF_TYPE[input.subagent_type];
+  const id = briefIdOf(input.prompt);
+  if (id?.role !== role) return;
+  const response = payload.tool_response;
+  const record = response && typeof response === "object" && !Array.isArray(response) ? response : {};
+  const agent = typeof record.agentId === "string" ? record.agentId : undefined;
+  const text = record.status === "async_launched" ? "" : responseText(response);
+  updateRun(payload, root, role, (run) => run.text === input.prompt, (run) => receiveDispatchResult(run, agent, text, now()));
+}
+
+// PreToolUse for a reviewer's own SubagentHandback (Claude): in the background, and in auto mode also in the foreground,
+// the report only exists in this call.
+function recordHandback(payload: JsonObject, root: string): void {
+  const input = payload.tool_input;
+  const message = input && typeof input === "object" && !Array.isArray(input) ? input.message : undefined;
+  const agent = payload.agent_id;
+  if (payload.tool_name !== "SubagentHandback" || typeof message !== "string" || typeof agent !== "string" || !agent || !isReviewerType(payload.agent_type)) return;
+  const role = ROLE_OF_TYPE[payload.agent_type];
+  const receive = (run: RoleRun): void => receiveHandback(run, agent, message, now());
+  // receiveHandback keeps a report whose sender no dispatch has named yet until the dispatch call names it.
+  updateRun(payload, root, role, (run) => !!run.agents?.includes(agent) || (!!run.dispatched_at && !run.reported), receive);
 }
 
 // Preserve the kernel's order for alias/../new-file, including absent intermediate directories.
@@ -349,7 +366,10 @@ function trackShellEdits(payload: JsonObject, root: string): string | undefined 
 export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
   const reason = reviewGuardReason(payload, platform);
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
-  if (typeof payload.agent_type === "string" && REVIEWER_TYPES.has(payload.agent_type)) return;
+  if (isReviewerType(payload.agent_type)) {
+    if (platform.toLowerCase() === "claude") recordHandback(payload, root);
+    return;
+  }
   const repo = trackShellEdits(payload, root);
   const mismatch = repo && editWorktreeMismatch(payload, platform, repo);
   if (mismatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: mismatch } });

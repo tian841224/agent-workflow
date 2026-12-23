@@ -7,10 +7,10 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 結束 hook（`stop-check`）比對工作樹的基準快照。相對基準改過程式（含 `AGENTS.md`、`SKILL.md` 等 agent 指令文件與依賴／建置檔，不含純文件、版控／編輯器設定與靜態圖片）時，須符合下列其一才能結束：
 
-- **開發完畢**：有 `pass` 的 review 紀錄（涉及資安邊界時另有 `--role security` 的 `pass`）或合法的 `--skip-reason`，且以目前的程式執行的 `agent-workflow final-check` 通過。
-- **暫停**：已執行 `agent-workflow pause --reason "<理由>"`（只對下一次結束有效）。
+- **開發完畢**：有 `pass` 的 review 紀錄（涉及資安邊界時另有 `--role security` 的 `pass`）或主對話自審的 `--skip-reason` 紀錄，且以目前的程式執行的 `agent-workflow final-check` 通過。
+- **暫停**：已執行 `agent-workflow pause --reason "<理由>"`。程式再修改，或重新執行 review、final-check 後失效，只涵蓋記錄暫停的那個工作樹。
 
-缺少的 review 均已在目前程式與文件上 `--prepare`、尚未記錄結果時，hook 會判為 review 進行中而放行回合（不宣告完成）。
+review 已 `--prepare`、尚未記錄結果，或背景 subagent 執行中時，hook 先放行回合，此時不宣告完成。
 
 ## 流程
 
@@ -19,17 +19,17 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 1. **規格**：小修改依 `AGENTS.md` 直接做。其餘沿用已確認的規格與例子，缺漏或實質變更依 [spec](../spec/SKILL.md) 一併確認。
 2. **實作**：非小修改符合 [architecture](../architecture/SKILL.md) 的觸發條件時先做設計檢查。依 [testing](../testing/SKILL.md) 開發與驗證。
 3. **文件**：等所有實作人員與 subagent 完成修改，依 [project-docs](../project-docs/SKILL.md) 同步受影響的規格與文件。送審到記錄結果、執行最後檢查期間，工作樹保持不變。
-4. **審查**：專案要求獨立 review，或程式變更含 SQL、migration、設定檔或 CI 時，即使放在 `docs/` 下也不可略過，直接依 [review.md](review.md)。其餘依下列條件擇一：
-   - 純非邏輯微調（文案、註解、log 文字、格式、不改行為的型別或 lint 修正）記錄 `agent-workflow review-mark --skip-reason "<理由>"`。
-   - 符合入口的低風險邏輯小修改，只讀 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 自查，通過後用同一指令記錄結論與紅轉綠結果。一個實作檔加一個測試檔算多檔。
-   - 其他變更、自查有疑慮或觸及資安邊界，依 [review.md](review.md)。
+4. **審查**：第一次審查依下列條件擇一，之後的修正依 [修正後的審查](review.md#修正後的審查)。
+   - **自審**：小修改（含對應的測試），或文件、測試、註解、文案、log 文字、格式這類不改產品行為的修改。讀 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 自查，通過後記錄 `agent-workflow review-mark --skip-reason "<自審結論與測試結果>"`。
+   - **獨立 review**：其他變更，以及專案要求獨立 review、含 SQL、migration、設定檔或 CI（放在 `docs/` 下也算）、觸及資安邊界或自查有疑慮時，依 [review.md](review.md)。
 5. **最後的檢查**：review 全部通過後由主對話依 [testing](../testing/SKILL.md) 執行 `agent-workflow final-check`。通過後再追加純進度紀錄，程式未變可沿用審查與檢查結果。
-6. **結束回報**：說明變更、檢查指令與結果、review 結果。列出驗證缺口、未完成事項與影響。略過檢查或 review 時說明理由，非獨立 review 或自查放行須標明。簡單任務可合併敘述。
+6. **結束回報**：說明變更、檢查指令與結果、review 結果。列出驗證缺口、未完成事項與影響。略過檢查時說明理由。自審標明「自審，未經獨立 reviewer」與理由，`review-mark` 輸出的 `evidence` 是「未讀到報告」或「未驗證」時一併標明。簡單任務可合併敘述。
 
 ## 暫停
 
 同一問題跨回合連續被 `stop-check` 擋下 5 次時，停止自動重試，轉人工處理。向使用者回報失敗指令與錯誤、已嘗試的處理、未完成事項和需要的協助，等待使用者決定。交接後仍須通過原本的檢查。
 
+- 同一份修改的 review 累計 3 次未通過時停止修補，依 [三次未通過](review.md#三次未通過) 和使用者重新討論方案。
 - 使用者要求停止時立即停下。否則，自選的方法行不通時，在已授權範圍內改用可行做法，維持原定成果與驗收標準。若要改交其他成果，先取得使用者確認。
 - 規格、權限、安全限制或必要環境等問題只阻礙部分工作時，先完成不受影響的部分。可安全取得等價證據時繼續驗證。
 - 剩餘工作確實受阻或使用者要求停止時，依 `AGENTS.md` 執行 `pause`，回報原因與未完成事項。
