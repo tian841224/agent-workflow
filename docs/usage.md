@@ -45,7 +45,7 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 - **開發完畢**：有 `pass` 的 review 紀錄（或主對話自審的紀錄），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
 - **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。程式沒有再改就持續有效，理由只顯示一次；程式再修改，或重新執行 review、最後檢查後失效。
 
-review 已經 `review-mark --prepare`、還沒記錄結果，或 Claude 的背景 subagent 還在執行時，hook 先放行，讓 agent 結束回合等通知；這不算完成。
+review 已經 `review-mark --prepare`、還沒記錄結果，或 Claude 的背景 subagent、背景 `final-check` 還在執行時，hook 先放行，讓 agent 結束回合等通知；這不算完成。
 
 同一份修改的 review 累計 3 次未通過時，agent 停止修補，向你說明共同原因、可選方案與建議。你確認新方案後，agent 附上重新確認的規格才能再送審。
 

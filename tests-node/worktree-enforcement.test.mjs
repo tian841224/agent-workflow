@@ -504,6 +504,20 @@ test("final-check is refused until the review has passed, and names the roles th
   assert.equal(blocked(box.stop()), false);
 });
 
+// Component files and tests in these places hold no configuration or migration, whatever their directory or name says.
+for (const path of ["src/shared/ui/theme-settings.tsx", "src/app/settings/page.tsx", "src/views/Config.vue", "src/shared/ui/theme-settings.test.tsx", "src/config/env.test.ts", "db/migrations/lists_integration_test.go", "apps/api/cmd/migrate/run_test.go"]) {
+  test("a self review covers " + path, (t) => {
+    const box = sandbox(t);
+    box.start();
+    box.write(path, "change\n");
+    assert.match(box.stop().reason, /--skip-reason/);
+    const skip = box.cli(["review-mark", "--skip-reason", "調整文案"]);
+    assert.equal(skip.status, 0, JSON.stringify(skip.json));
+    assert.equal(box.pass().status, 0);
+    assert.equal(blocked(box.stop()), false);
+  });
+}
+
 for (const path of ["docs/upgrade/sql/create.SQL", "db/migrations/001.ts", "docs/upgrade/config/GS/config.yaml", "config/app.json", ".github/workflows/deploy.yml", "vite.config.ts", ".env.local", "Jenkinsfile"]) {
   test("review skip refuses protected path " + path, (t) => {
     const box = sandbox(t);
@@ -525,11 +539,11 @@ for (const path of ["docs/upgrade/sql/create.SQL", "db/migrations/001.ts", "docs
   });
 }
 
-test("review skip refuses common rc files, jsconfig and migrate paths", (t) => {
+test("review skip refuses common rc files, jsconfig, migrate paths, and configuration or migrations that look like components or tests", (t) => {
   const box = sandbox(t);
   box.start();
   const accepted = [];
-  for (const path of [".npmrc", ".prettierrc.json", "jsconfig.json", "db/migrate/202612210001_create_users.rb", "vercel.json", "app.json", "firebase.json", "infra/main.tf", "infra/prod.tfvars", "infra/prod.tfvars.json"]) {
+  for (const path of [".npmrc", ".prettierrc.json", "jsconfig.json", "db/migrate/202612210001_create_users.rb", "vercel.json", "app.json", "firebase.json", "infra/main.tf", "infra/prod.tfvars", "infra/prod.tfvars.json", "sanity.config.tsx", "webpack.config.test.js", "e2e/vite.config.ts", "tests/seed.sql", "db/migrate/20261221_add_ab_test.rb", "db/migrations/versions/ab12_add_ab_test.py"]) {
     box.write(path, "change\n");
     const skip = box.cli(["review-mark", "--skip-reason", "只改文件"]);
     if (skip.status === 0 || !skip.json.errors[0].includes(path)) accepted.push(path);
@@ -2741,6 +2755,54 @@ test("only a subagent that is still running lets a stop through", (t) => {
   for (const background_tasks of [[subagentTask({ type: "shell", command: "npm run dev" })], [subagentTask({ status: "completed" })], [null, "x"], "running", { 0: subagentTask() }]) {
     assert.equal(blocked(box.stop({ background_tasks })), true, JSON.stringify(background_tasks));
   }
+});
+
+const finalCheckTask = (extra = {}) => ({ id: "b1", type: "shell", status: "running", description: "完整檢查", command: 'agent-workflow final-check --command "npm run ci"', ...extra });
+
+test("a stop while the final check runs in the background is let through as unfinished and never counts as a block", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.review().status, 0);
+  for (const command of ['agent-workflow final-check --command "npm run ci"', 'cd app && node "C:/tools/dist/agent-workflow.mjs" final-check --command "make test" 2>&1 | tail -20']) {
+    for (let stop = 1; stop <= 6; stop += 1) {
+      const released = box.stop({ stop_hook_active: stop > 1, background_tasks: [finalCheckTask({ command })] });
+      assert.equal(blocked(released), false, `${command}: stop ${stop}`);
+      assert.match(released.systemMessage, /final-check 執行中/);
+      assert.match(released.systemMessage, /不要宣告完成/);
+    }
+  }
+  assert.match(box.stop({ background_tasks: [] }).reason, /沒有 final-check 紀錄[\s\S]*連續第 1 次擋下|連續第 1 次擋下[\s\S]*沒有 final-check 紀錄/, "ending without a record is still held");
+  assert.equal(box.fail().status, 3);
+  assert.equal(blocked(box.stop({ background_tasks: [finalCheckTask()] })), false, "a rerun after a failure");
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+});
+
+test("only a final check that is running over a reviewed change lets a stop through", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(blocked(box.stop({ background_tasks: [finalCheckTask()] })), true, "not reviewed yet");
+  assert.equal(box.review().status, 0);
+  for (const task of [finalCheckTask({ command: "npm run dev" }), finalCheckTask({ command: "tail -f final-check.log" }), finalCheckTask({ command: undefined }), finalCheckTask({ status: "completed" }), finalCheckTask({ type: "monitor" }), null]) {
+    const session_id = JSON.stringify(task); // its own streak, so the fifth-block handoff stays out of the way
+    assert.equal(blocked(box.stop({ session_id, background_tasks: [task] })), true, session_id);
+  }
+  box.write("src/app.js", "export const value = 3;\n");
+  assert.equal(blocked(box.stop({ background_tasks: [finalCheckTask()] })), true, "the code changed under the running check, so its result cannot count");
+});
+
+test("a final check running for a linked worktree lets the stop of the launch directory through as unfinished", (t) => {
+  const box = sandbox(t);
+  const cwd = addLinkedTree(box);
+  changeLinked(box, cwd, "export const value = 7;\n");
+  assert.equal(blocked(box.stop({ background_tasks: [finalCheckTask()] })), true, "not reviewed yet");
+  assert.equal(box.cli(["review-mark", "--skip-reason", "調整常數"], { cwd }).status, 0);
+  const waiting = box.stop({ background_tasks: [finalCheckTask()] });
+  assert.equal(blocked(waiting), false);
+  assert.match(waiting.systemMessage, /feature branch.*final-check 執行中.*不要宣告完成/);
+  assert.match(box.stop().reason ?? "", /feature branch/);
 });
 
 test("a review prepared at the current change and not yet recorded lets the stop through as in progress, on every stop until a result is recorded", (t) => {

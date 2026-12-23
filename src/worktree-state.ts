@@ -9,7 +9,7 @@ import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { JsonObject, git, hookSessionId, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
 import { lookupDocs, relatedUnindexed } from "./doc-index.js";
-import { isCiFile, isTestFile } from "./test-plan.js";
+import { isCiFile, isTestFile, isTestSource } from "./test-plan.js";
 
 export type FileClass = "code" | "doc" | "other";
 export type Digests = Record<string, string>;
@@ -466,10 +466,16 @@ export const PRIOR_SECURITY_REVIEW = "本輪修正未涉及新的資安變更。
 
 const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
+export const UI_FILE_EXT = /\.(?:html|css|scss|sass|less|jsx|tsx|vue|svelte|astro)$/i;
+
+// The paths a self review cannot cover, told by directory, extension or name. A component named theme-settings.tsx or kept
+// in settings/ matches those too without configuring anything, and so does a test. A tool's configuration names itself with
+// .config., so sanity.config.tsx and webpack.config.test.js still need the review.
 function requiresReview(path: string): boolean {
   const name = posix.basename(path).toLowerCase();
-  return isCiFile(path)
-    || /(?:^|\/)(?:migrate|migrations?|configs?|settings)\//i.test(path)
+  if (isCiFile(path)) return true;
+  if (!name.includes(".config.") && (isTestSource(path) || UI_FILE_EXT.test(name))) return false;
+  return /(?:^|\/)(?:migrate|migrations?|configs?|settings)\//i.test(path)
     || /\.(?:sql|ya?ml|toml|ini|conf|cfg|properties|tf|tfvars)$/i.test(path)
     || /\.(?:tf|tfvars)\.json$/i.test(path)
     || /^(?:\.env|\.[\w-]+rc|dockerfile|(?:.*[.-])?(?:config|settings|appsettings|tsconfig|jsconfig))(?:\..*)?$/.test(name)

@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ReviewRole } from "./worktree-state.js";
-import { displayText } from "./worktree-state.js";
+import { UI_FILE_EXT, displayText } from "./worktree-state.js";
 
 export type ScopeFile = { path: string; class: string; status: string; base: string; since?: string };
 // A related document: `covers` is a document whose card covers a changed path, `unindexed` one that only mentions it.
@@ -128,7 +128,6 @@ const docLine = (doc: DocRef): string => {
 
 const READ_INSTRUCTION = "讀完 patch 的 diff（沒有或被略過的檔案用 files 的 base／since 副本與目前的檔案比對）並依需要讀原檔上下文，再追上下游：改動的函式、欄位與資料流，往上追呼叫端、往下追被呼叫端與讀取端。沒改到的呼叫端因這次修改而出錯，也算這次的 finding。";
 
-const UI_FILE_EXT = /\.(?:html|css|scss|sass|less|jsx|tsx|vue|svelte|astro)$/i;
 const UI_FILE_DIR = /(?:^|\/)(?:ui|components|pages|views|styles)\//i;
 
 function needsUiChecklist(context: BriefContext): boolean {

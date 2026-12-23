@@ -12,6 +12,10 @@ const TEST_DIRECTORY = /(?:^|\/)(?:test|tests(?:[-_][^/]+)?|__tests__|__snapshot
 const TEST_NAME = /(?:^|\/)(?:test_[^/]+\.py|conftest\.py|[^/]+_test\.(?:go|py|rb|exs)|[^/]+_spec\.rb|[^/]+[.-](?:test|spec)\.[cm]?[jt]sx?|[^/]*[a-z0-9]Tests?\.(?:java|kt|cs|swift|php|scala))$/;
 export const isTestFile = (path: string): boolean => TEST_DIRECTORY.test(path) || TEST_NAME.test(path);
 
+// Test names no migration carries. The other names in TEST_NAME are ambiguous there: a Rails or Alembic migration can end
+// in _test.rb or _test.py.
+export const isTestSource = (path: string): boolean => /(?:_test\.go|\.(?:test|spec)\.[cm]?[jt]sx?)$/.test(path);
+
 export function ciOnlyFiles(paths: string[]): string[] {
   return paths.filter(isCiFile).sort();
 }
