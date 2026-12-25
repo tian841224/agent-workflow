@@ -259,6 +259,12 @@ test("Lookup treats a directory path as the directory itself, not as a file insi
   }
 });
 
+test("Lookup treats a link to a directory as a file beside it, and does not follow it", () => {
+  const root = fixture("unindexed-link", { "docs/a.md": "# A\n\nsee billing/current/ handlers\n", "docs/b.md": "# B\n\nthe billing layer\n", "docs/c.md": "# C\n\ncurrent rules\n", "billing/v2/x.go": "package billing\n" });
+  symlinkSync(join(root, "billing", "v2"), join(root, "billing", "current"), process.platform === "win32" ? "junction" : "dir");
+  assert.deepEqual(lookup(root, "billing/current").related_unindexed.map((doc) => [doc.path, doc.matched_by]), [["docs/a.md", "billing/current"], ["docs/b.md", "billing"]]);
+});
+
 test("Lookup takes the first heading outside code fences as the title and shortens a long one", () => {
   const root = fixture("unindexed-title", {
     "docs/a.md": "```\n# shell comment\n```\n# Real Title\n\ninternal/party/\n",

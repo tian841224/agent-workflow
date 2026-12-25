@@ -43,6 +43,20 @@ for (const [name, content] of Object.entries(writes)) {
 process.exit(Number(process.env.CHECK_EXIT || 0));
 `;
 
+// From here on, the hooks of this box write down every path they open; returns those recorded since the last call.
+export function recordPaths(box, { link, mapped } = {}) {
+  const log = join(box.base, "paths.log");
+  box.env.NODE_OPTIONS = `--require "${join(import.meta.dirname, "path-recorder.cjs").replaceAll("\\", "/")}"`;
+  box.env.PATH_RECORDER_LOG = log;
+  if (link) box.env.PATH_RECORDER_LINK = link;
+  if (mapped) box.env.PATH_RECORDER_MAPPED = mapped;
+  return () => {
+    const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => line.split("\t"));
+    writeFileSync(log, "");
+    return lines.map(([call, path]) => ({ call, path }));
+  };
+}
+
 export function sandbox(t) {
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-v8-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));

@@ -7,11 +7,11 @@
 // split on spaces without parsing shell syntax. Only a single rg search pattern may be quoted.
 import { existsSync, lstatSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
 import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
 import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback, receiveLastMessage } from "./review-brief.js";
-import { ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { DOC_ROOT, ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 import { commitRefusal } from "./worktree-hooks.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
@@ -205,11 +205,49 @@ function recordHandback(payload: JsonObject, root: string): void {
   recordReport(payload, root, input && typeof input === "object" && !Array.isArray(input) ? input.message : undefined, receiveHandback);
 }
 
-// Preserve the kernel's order for alias/../new-file, including absent intermediate directories.
-// Leave the final component untouched so removing a link checks its entry, not its destination.
-function entryPath(cwd: string, path: string): string {
-  const raw = isAbsolute(path) ? path : cwd + sep + path;
-  return resolve(realPathOf(dirname(raw)), basename(raw));
+// `\\host\share` and its device spellings, but not a local drive or volume spelled that way (`\\?\C:\`).
+const NETWORK_ROOT = /^[\\/]{2}(?![?.][\\/](?:[a-z]:|volume\{))/i;
+// As many as Windows follows in one path, the most of the supported systems.
+const MAX_LINKS = 63;
+
+// Whether a path is on a network share other than the one `from` is on, so that opening it would connect to its host.
+function onOtherShare(path: string, from: string): boolean {
+  const { root } = parse(path);
+  return NETWORK_ROOT.test(root) && normal(root) !== normal(parse(from).root);
+}
+
+// The real path of one that a tool call names. The hook may run before the user approves the call, so each part is checked for
+// a link before anything below it is opened, and a path on another share is not opened but returned as written. With entryOnly
+// the last part is left alone, so removing a link checks its entry, not its destination. Undefined when no system would follow
+// that many links. The path alone does not tell whether it was opened: a drive the user mapped to a share is, and becomes one.
+function namedPath(cwd: string, path: string, entryOnly = false): { path: string; opened: boolean } | undefined {
+  const windows = process.platform === "win32";
+  // Windows drops `alias/..` before it looks at the disk. Elsewhere the alias is followed first, so `..` has to stay.
+  const against = (from: string, to: string): string => windows ? resolve(from, to) : isAbsolute(to) ? to : from + sep + to;
+  let written = against(cwd, path);
+  for (let links = 0; links <= MAX_LINKS; links += 1) {
+    if (onOtherShare(written, cwd)) return { path: resolve(written), opened: false };
+    let at = parse(written).root, target: string | undefined;
+    // Names are read without the dots and spaces they end in, since Windows may drop them: `link.` can open `link`.
+    let rest = written.slice(at.length).split(sep).map((part) => windows ? part.replace(/[. ]+$/, "") : part).filter((part) => part && part !== ".");
+    while (target === undefined && rest.length > (entryOnly ? 1 : 0)) {
+      const [part, ...after] = rest;
+      if (part === "..") at = dirname(at);
+      else {
+        try { target = readlinkSync(join(at, part)); }
+        catch (error) {
+          // EINVAL: it is there and not a link. A part that is missing or cannot be looked at ends the walk.
+          if ((error as NodeJS.ErrnoException).code !== "EINVAL") break;
+          at = join(at, part);
+        }
+      }
+      rest = after;
+    }
+    // No link is left on the way to `at`, so this only settles its spelling (letter case, Windows short names).
+    if (target === undefined) return { path: join(realPathOf(at), ...rest), opened: true };
+    written = [against(at, target), ...rest].join(sep);
+  }
+  return undefined;
 }
 
 function editedTargetPaths(payload: JsonObject, platform: string): string[] {
@@ -219,22 +257,15 @@ function editedTargetPaths(payload: JsonObject, platform: string): string[] {
   const lower = platform.toLowerCase();
   const cwd = realPathOf(hookCwd(payload));
   const paths = new Set<string>();
-  const addTarget = (absolute: string, entryOnly = false) => {
+  const entryOf = (named: string): string | undefined => namedPath(cwd, named, true)?.path;
+  const addTarget = (named: string, entryOnly = false) => {
     // Delete and move remove the directory entry. Writes can also affect the symlink target.
-    paths.add(absolute);
-    if (entryOnly) return;
-    // realpath cannot follow a link whose destination does not exist yet.
-    let target = realPathOf(absolute);
-    for (let hops = 0; hops < 40 && !existsSync(target); hops++) {
-      try { target = realPathOf(entryPath(dirname(target), readlinkSync(target))); }
-      catch { break; }
-    }
-    paths.add(target);
+    for (const path of [entryOf(named), entryOnly ? undefined : namedPath(cwd, named)?.path]) if (path) paths.add(path);
   };
   if (lower === "claude") {
     if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool)) return [];
     const target = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
-    if (target) addTarget(entryPath(cwd, target));
+    if (target) addTarget(target);
   }
   if (lower === "codex" && tool === "apply_patch") {
     const listed = new Set<string>();
@@ -244,15 +275,15 @@ function editedTargetPaths(payload: JsonObject, platform: string): string[] {
       for (const [i, line] of lines.entries()) {
         const match = /^\*\*\*\s+(Add\s+File|Update\s+File|Delete\s+File|Move\s+to):\s+(.+)$/.exec(line);
         if (!match) continue;
-        const path = entryPath(cwd, match[2].trim());
-        listed.add(normal(path));
-        addTarget(path, match[1].startsWith("Delete") || (match[1].startsWith("Update") && /^\*\*\* Move to: /.test(lines[i + 1] ?? "")));
+        const named = match[2].trim(), entry = entryOf(named);
+        if (entry) listed.add(normal(entry));
+        addTarget(named, match[1].startsWith("Delete") || (match[1].startsWith("Update") && /^\*\*\* Move to: /.test(lines[i + 1] ?? "")));
       }
     }
     for (const field of [input.file_path, input.path]) {
       if (typeof field !== "string" || !field) continue;
-      const path = entryPath(cwd, field);
-      if (!listed.has(normal(path))) addTarget(path);
+      const entry = entryOf(field);
+      if (entry && !listed.has(normal(entry))) addTarget(field);
     }
   }
   return [...paths];
@@ -294,9 +325,11 @@ function lookupNote(payload: JsonObject, platform: string, root: string, worktre
   const checked = new Set(session && state ? lookupHistory(state, session).files : []);
   const searched = [...paths].filter(path => !checked.has(normalizeRepoPath(path)));
   if (!searched.length && alreadyEditor(state, editor)) return undefined;
+  // The documents may be a link themselves, and this may run before the edit is approved.
+  const readable = namedPath(repo, DOC_ROOT)?.opened;
   // Search outside the lock, then merge against the latest history so simultaneous edits share one notice.
   let found: ReturnType<typeof relatedDocs> | undefined;
-  try { found = searched.length ? relatedDocs(repo, searched) : []; }
+  try { found = searched.length && readable ? relatedDocs(repo, searched) : []; }
   catch { /* Keep the editor attribution and retry the document lookup on the next edit. */ }
   const fresh = withWorktreeState(root, repo, locked => {
     if (editor) recordEditorSession(locked, editor);
@@ -351,8 +384,8 @@ function trackShellEdits(payload: JsonObject, root: string): string | undefined 
     if (shell && input && typeof input === "object" && !Array.isArray(input)) {
       const directory = input.workdir ?? input.cwd;
       if (typeof directory === "string" && directory) {
-        const actual = realPathOf(isAbsolute(directory) ? directory : cwd + sep + directory);
-        const tree = registeredWorktrees(repo).find(tree => isWithin(actual, tree.path));
+        const actual = namedPath(cwd, directory)?.path;
+        const tree = actual && registeredWorktrees(repo).find(tree => isWithin(actual, tree.path));
         if (tree) repo = tree.path;
       }
     }
@@ -431,8 +464,9 @@ function commitDirectories(command: string, powershell: boolean, start: string):
     if (words[0] === "(") entered.push(directory);
     if (words[0] === ")" && entered.length) directory = entered.pop();
     const at = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+=/.test(word));
-    const [first, ...args] = at < 0 ? [] : words.slice(at);
-    const assigned = first === undefined ? words : first === "export" ? args : first.startsWith("$") ? [words.join(" ").slice(1)] : [];
+    // PowerShell keeps what a command prints in `$out = git commit`.
+    const [first, ...args] = at < 0 ? [] : words.slice(words[at].startsWith("$") && words[at + 1] === "=" ? at + 2 : at);
+    const assigned = at < 0 ? words : first === "export" ? args : words[at].startsWith("$") ? [words.join(" ").slice(1)] : [];
     for (const word of assigned) {
       const [, variable, value] = /^(\w+)\s*=\s*(.*)$/s.exec(word) ?? [];
       if (variable) variables.set(variable, value ? expand(value) : undefined);
@@ -462,7 +496,7 @@ function recordedWorktree(root: string, directory: string): string | undefined {
     if (dirname(at) === at) return undefined;
     below.unshift(at);
   }
-  const elsewhere = below.some((path) => (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? true) || existsSync(join(path, ".git")));
+  const elsewhere = below.some((path) => (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? true) || !!lstatSync(join(path, ".git"), { throwIfNoEntry: false }));
   return elsewhere ? undefined : worktreeRoot(at);
 }
 

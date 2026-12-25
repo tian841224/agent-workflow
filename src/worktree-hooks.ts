@@ -88,8 +88,10 @@ export function commitRefusal(payload: JsonObject, root: string, repo: string): 
     return found.passed || state.pause?.fingerprint === found.checkFingerprint || isForeignSession(state, payload, false) ? undefined : found;
   }, { waitMs: COMMIT_LOCK_WAIT_MS });
   if (!evaluation) return undefined;
-  const concluding = git(repo, ["rev-parse", ...["MERGE_HEAD", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"].flatMap((name) => ["--git-path", name])]);
-  if (concluding.stdout.split(/\r?\n/).some((path) => path && existsSync(resolve(repo, path)))) return undefined;
+  if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((ref) => git(repo, ["rev-parse", "-q", "--verify", ref]).status === 0)) return undefined;
+  // A squash leaves a file and no ref.
+  const squash = git(repo, ["rev-parse", "--git-path", "SQUASH_MSG"]);
+  if (squash.status === 0 && existsSync(resolve(repo, squash.stdout.trim()))) return undefined;
   const here = worktreeRoot(hookCwd(payload));
   const branch = git(repo, ["branch", "--show-current"]).stdout.trim();
   return [

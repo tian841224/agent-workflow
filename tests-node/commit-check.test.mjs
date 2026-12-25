@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MODULE_DOC, blocked, lockPath, sandbox } from "./helpers/worktree.mjs";
+import { MODULE_DOC, blocked, lockPath, recordPaths, sandbox } from "./helpers/worktree.mjs";
 
 const committing = (box, command = "git commit -m x", { platform = "Claude", tool = "Bash", input = {}, ...payload } = {}) =>
   box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command, ...input }, ...payload }, platform);
@@ -135,6 +136,7 @@ test("a commit is recognised in the forms an agent writes it", (t) => {
   for (const command of [
     "& git commit -m x",
     "git add .; if ($?) { git commit -m x }",
+    "$out = git commit -m x 2>&1; $out | Select-Object -Last 3",
     "git commit -m @'\nsubject\n\nbody; it's\n'@",
     "git `\n  commit -m x",
     ...(process.platform === "win32" ? [`git -C "${realpathSync.native(box.repo)}\\" commit -m x`] : [])
@@ -152,7 +154,8 @@ test("a command that only mentions a commit is not held", (t) => {
     "git commit-tree HEAD^{tree}",
     "cat > notes.md <<'EOF'\ngit commit -m x\nEOF",
     "npm run commit",
-    "git help commit"
+    "git help commit",
+    'out="$(git commit -m x)"'
   ]) assert.equal(held(committing(box, command)), false, command);
   assert.equal(held(committing(box, "Set-Content notes.md @'\ngit commit -m x\n'@", { tool: "PowerShell" })), false);
   assert.equal(held(committing(box, "git commit -m x", { tool: "Write" })), false, "not a shell call");
@@ -180,6 +183,19 @@ test("the worktree that is committed to is the one judged", (t) => {
     assert.equal(held(result), true, command);
     assert.match(reason(result), /分支 side/);
     assert.match(reason(result), /--cwd/, "its records are written from here with --cwd");
+  }
+});
+
+test("the way out is spelled so that no shell expands the path of the worktree", (t) => {
+  const box = changed(t);
+  // Single quotes keep `$` and backticks as they are, but cannot hold what a shell reads as a single quote.
+  for (const [branch, name, quote] of [["one", "a $(date) `b`", (path) => `'${path}'`], ["two", "it's $5", JSON.stringify], ["three", "it\u2019s $5", JSON.stringify], ["four", "a \u201db\u201d", (path) => `'${path}'`]]) {
+    const tree = join(box.repo, "ignored", name);
+    box.git("worktree", "add", "-q", "-b", branch, tree);
+    box.hook("session-start", { hook_event_name: "SessionStart", source: "startup", cwd: tree });
+    writeFileSync(join(tree, "src", "app.js"), "export const value = 9;\n");
+    const told = reason(committing(box, "git commit -m x", { input: { workdir: realpathSync.native(tree) } }));
+    assert.ok(told.includes(`--cwd ${quote(realpathSync.native(tree))}。`), told);
   }
 });
 
@@ -214,12 +230,10 @@ test("only a recorded worktree is looked into: the hook runs before the user app
   const box = changed(t);
   const outside = join(box.base, "elsewhere");
   mkdirSync(outside);
-  // Git writes this trace as it starts, before it enters the directory, so it names every path the hook hands to git.
-  const trace = join(box.base, "trace.log");
-  box.env.GIT_TRACE2_EVENT = trace;
+  const opened = recordPaths(box);
   const network = ["//host.invalid/share", "\\\\host.invalid\\share", "\\??\\UNC\\host.invalid\\share", "//$USERNAME.host.invalid/share"];
   for (const path of [...network, slashed(outside)]) {
-    for (const command of [`git -C "${path}" commit -m x`, `cd "${path}" && git commit -m x`, `P="${path}"; git -C "$P" commit -m x`]) {
+    for (const command of [`git -C '${path}' commit -m x`, `git -C "${path}" commit -m x`, `cd "${path}" && git commit -m x`, `P="${path}"; git -C "$P" commit -m x`]) {
       assert.deepEqual(committing(box, command), {}, command);
     }
   }
@@ -227,7 +241,12 @@ test("only a recorded worktree is looked into: the hook runs before the user app
     assert.deepEqual(committing(box, "git commit -m x", { platform: "Codex", input }), {}, JSON.stringify(input));
     assert.equal(held(committing(box, `git -C "${slashed(box.repo)}" commit -m x`, { platform: "Codex", input })), true, "the worktree is named outright");
   }
-  assert.doesNotMatch(readFileSync(trace, "utf8"), /host\.invalid|elsewhere/);
+  const paths = opened();
+  assert.ok(paths.some(({ path }) => /repo/.test(path)), "the recorder is in place");
+  // The directory a shell tool names is also looked at to attribute edits, which may open a local one. Outside Windows all of
+  // these are local.
+  const unwanted = ({ call, path }) => call === "git" ? /host\.invalid|elsewhere/.test(path) : process.platform === "win32" && /host\.invalid/.test(path);
+  assert.deepEqual(paths.filter(unwanted), []);
 });
 
 test("a directory below a recorded worktree is judged with it, unless a link or a repository of its own stands between", (t) => {
@@ -237,6 +256,9 @@ test("a directory below a recorded worktree is judged with it, unless a link or 
   assert.equal(held(committing(box, "cd ignored/nested && git commit -m x")), true);
   box.git("init", "-q", "ignored/nested");
   assert.deepEqual(committing(box, "cd ignored/nested && git commit -m x"), {}, "a repository of its own");
+  box.write("ignored/odd/file.txt", "x\n");
+  symlinkSync(join(box.base, "nowhere"), join(box.repo, "ignored", "odd", ".git"), "junction");
+  assert.deepEqual(committing(box, "cd ignored/odd && git commit -m x"), {}, "a .git that is a link counts as one, wherever it leads");
   assert.deepEqual(committing(box, "mkdir ignored/new && cd ignored/new && git init -q && git commit -m x"), {}, "not there yet");
   const link = join(box.repo, "ignored", "link");
   symlinkSync(join(box.repo, "src"), link, "junction");
@@ -244,6 +266,7 @@ test("a directory below a recorded worktree is judged with it, unless a link or 
   const alias = join(box.base, "alias");
   symlinkSync(box.repo, alias, "junction");
   assert.deepEqual(committing(box, `git -C "${slashed(box.base)}/alias" commit -m x`), {}, "recorded under its real path only");
+  assert.deepEqual(committing(box, "git commit -m x", { platform: "Codex", input: { workdir: `${slashed(box.base)}/alias` } }), {}, "also when the tool names it");
   assert.equal(held(committing(box, "git commit -m x", { cwd: alias })), true, "the directory the session runs in is resolved");
 });
 
@@ -262,6 +285,16 @@ test("the commit that concludes a merge is not held", (t) => {
   box.git("merge", "--abort");
   box.git("merge", "-q", "--squash", "side");
   assert.equal(held(committing(box)), false, "squashed");
+  box.git("reset", "-q", "--hard");
+  for (const command of ["cherry-pick", "revert"]) {
+    box.write("src/app.js", `export const value = "${command}";\n`);
+    box.git("commit", "-qam", command);
+    const target = command === "revert" ? box.git("rev-parse", "HEAD~1") : box.git("rev-parse", "side");
+    spawnSync("git", ["-C", box.repo, command, "--no-edit", target], { env: box.env });
+    box.write("src/app.js", "export const value = 4;\n");
+    assert.equal(held(committing(box)), false, command);
+    box.git(command, "--abort");
+  }
 });
 
 test("a damaged state holds the commit as it holds the stop", (t) => {

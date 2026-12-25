@@ -446,8 +446,11 @@ export function displayText(value: string): string {
 }
 
 // JSON quoting leaves C1 controls and U+2028/U+2029 raw, so they are escaped too: a quoted argument
-// cannot break the line it is shown on.
+// cannot break the line it is shown on. Bash and PowerShell expand `$` and backticks inside double quotes but not single ones.
+// PowerShell also reads curly quotes as quotes, single or double.
 export function quoteArg(value: string): string {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  if (/[$`\u201c-\u201e]/.test(value) && !/['\u2018-\u201b\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return `'${value}'`;
   return /^[A-Za-z0-9_\-./:=@%+,]+$/.test(value) ? value : JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 

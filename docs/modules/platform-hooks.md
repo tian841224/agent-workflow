@@ -14,6 +14,7 @@ covers:
   - tests-node/locale-hooks.test.mjs
   - tests-node/review-guard.test.mjs
   - tests-node/review-brief.test.mjs
+  - tests-node/tool-paths.test.mjs
 ---
 
 # Platform hooks
@@ -24,13 +25,13 @@ covers:
 
 `review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。reviewer 的唯讀判斷只看 payload，不讀狀態檔、不取鎖、不跑 git；只有 Claude 的 reviewer 呼叫 `SubagentHandback` 時，另讀寫狀態檔記錄報告的最後一行，失敗也不擋交回。非 reviewer 呼叫會定位工作樹、讀取現有狀態以結算 shell 變更，另依工具處理派工與編輯提示。`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不對 reviewer 做限制。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob` 與交回報告用的 `SubagentHandback`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `Get-Content -LiteralPath`、`cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
 
-Claude 和 Codex 的 `PreToolUse` 收到明確的編輯目標時，依 `git worktree list --porcelain -z` 比對同一 Git 儲存庫內已登記的工作樹。以實際路徑所在的最深一層為準，包含尚未建立的檔案及搬移目的地。刪除連結或從連結搬移時，依實際父目錄判斷該連結屬於哪個工作樹。寫入時也檢查連結指向的位置，包括目的檔案尚未建立的連結。若來源與目標工作樹不同，拒絕本次編輯，列出各自的路徑和分支，請使用者在目標工作樹開啟對話。
+Claude 和 Codex 的 `PreToolUse` 收到明確的編輯目標時，依 `git worktree list --porcelain -z` 比對同一 Git 儲存庫內已登記的工作樹。以實際路徑所在的最深一層為準，包含尚未建立的檔案及搬移目的地。刪除連結或從連結搬移時，依實際父目錄判斷該連結屬於哪個工作樹。寫入時也檢查連結指向的位置，包括目的檔案尚未建立的連結。這時使用者還沒核准，所以工具指定的路徑由 `namedPath` 逐一跟進連結：遇到 Windows 的網路路徑（包括連結指過去的），只有和對話所在目錄同一個共用位置才開啟，其他只以路徑文字比對，不連線到對方主機。使用者自己對應到網路的磁碟機代號（例如 `Z:\`）視為本機。登記在其他共用位置的工作樹要用登記的路徑指定才認得出來。若來源與目標工作樹不同，拒絕本次編輯，列出各自的路徑和分支，請使用者在目標工作樹開啟對話。
 
-編輯提示與修改歸屬分別記錄。Claude 的 `Edit`、`Write`、`MultiEdit`、`NotebookEdit` 在執行後，Codex 的 `apply_patch` 在套用前，以實際工作樹內的程式檔路徑搜尋文件，包含根目錄檔案及搬移目的地。多檔合併查詢，先列 `covers` 命中，再補沒有卡片但提到該路徑的文件。同一基準下，已查檔案和已提示文件以 session 分開記錄，壓縮時清除該 session 的紀錄。沒有新文件時不輸出，有新文件時僅附 `additionalContext`，查詢失敗不擋編輯。使用 shell 編輯或在 Antigravity 上仍須執行 Lookup。
+編輯提示與修改歸屬分別記錄。Claude 的 `Edit`、`Write`、`MultiEdit`、`NotebookEdit` 在執行後，Codex 的 `apply_patch` 在套用前，以實際工作樹內的程式檔路徑搜尋文件，包含根目錄檔案及搬移目的地。多檔合併查詢，先列 `covers` 命中，再補沒有卡片但提到該路徑的文件。同一基準下，已查檔案和已提示文件以 session 分開記錄，壓縮時清除該 session 的紀錄。沒有新文件時不輸出，有新文件時僅附 `additionalContext`，查詢失敗不擋編輯。`docs/` 是連到其他網路共用位置的連結時不查詢。使用 shell 編輯或在 Antigravity 上仍須執行 Lookup。
 
 編輯工具會把修改者記入 `editor_sessions`，即使沒有新文件也要記錄。未列為修改者的 session 在 Claude 的 `Bash`、`PowerShell` 或 Codex 的 shell 呼叫前留下 `shell_probe`。下一次非 reviewer 工具呼叫或 Stop 若發現程式指紋不同，就把上次執行 shell 的 session 記為修改者。連續 shell 呼叫在同一把鎖內共用當次指紋，Stop 沿用當次檢查的程式指紋。Codex 編輯提示沿用當次查出的工作樹根目錄。跨次呼叫不沿用掃描結果。
 
-Shell 工具提供 `tool_input.workdir` 或 `tool_input.cwd` 時，依該目錄所屬的已登記工作樹追蹤變更。Stop 若在另一個工作樹觸發，只核對有本對話明確修改紀錄或同一對話 Shell 指紋改變的工作樹。發現未完成項目時列出每一個工作樹的分支與路徑，沿用五次交接規則。暫停只涵蓋記錄它的工作樹：目前工作樹的暫停不放行其他工作樹，其他工作樹的有效暫停在這裡採用。該處已由自審完成、review 進行中，或 review 已齊而 Claude 的 `final-check` 在背景執行時也不擋。放行時附說明，暫停與自審的理由對每個 session 只顯示一次。若 HEAD 已移動，依該工作樹重建基準時仍須追蹤的程式檔判斷，捨棄舊的審查紀錄與等待中的 review，保留暫停。Shell 在執行前將程式變更的逐檔摘要存入 `shell_probe.file_digests`，部分提交後只比對留下的檔案。只有其他工作樹未完成時，提示的 `pause` 指令要以 `--cwd` 指定該工作樹，不提示在目前目錄執行。若目前工作樹沒有本對話的明確修改紀錄（僅有 `*` 也不算），跨工作樹提醒不列出該修改者的檔案或暫停理由，也不使用其暫停。只讀其他工作樹的紀錄，不改動其暫停、不推進其基準。未提供對話 ID、只有 `*`、目錄未登記或指令自行切換目錄且工具沒有提供實際路徑時，無法據此認定跨工作樹修改。
+Shell 工具提供 `tool_input.workdir` 或 `tool_input.cwd` 時，依該目錄所屬的已登記工作樹追蹤變更，目錄的解析方式和編輯目標相同。Stop 若在另一個工作樹觸發，只核對有本對話明確修改紀錄或同一對話 Shell 指紋改變的工作樹。發現未完成項目時列出每一個工作樹的分支與路徑，沿用五次交接規則。暫停只涵蓋記錄它的工作樹：目前工作樹的暫停不放行其他工作樹，其他工作樹的有效暫停在這裡採用。該處已由自審完成、review 進行中，或 review 已齊而 Claude 的 `final-check` 在背景執行時也不擋。放行時附說明，暫停與自審的理由對每個 session 只顯示一次。若 HEAD 已移動，依該工作樹重建基準時仍須追蹤的程式檔判斷，捨棄舊的審查紀錄與等待中的 review，保留暫停。Shell 在執行前將程式變更的逐檔摘要存入 `shell_probe.file_digests`，部分提交後只比對留下的檔案。只有其他工作樹未完成時，提示的 `pause` 指令要以 `--cwd` 指定該工作樹，不提示在目前目錄執行。若目前工作樹沒有本對話的明確修改紀錄（僅有 `*` 也不算），跨工作樹提醒不列出該修改者的檔案或暫停理由，也不使用其暫停。只讀其他工作樹的紀錄，不改動其暫停、不推進其基準。未提供對話 ID、只有 `*`、目錄未登記或指令自行切換目錄且工具沒有提供實際路徑時，無法據此認定跨工作樹修改。
 
 Claude 的 `Bash`、`PowerShell` 與 Codex 的 shell 呼叫含有 `git commit` 時，`review-guard` 找出要 commit 的工作樹，用和 `stop-check` 相同的條件判斷，未完成就輸出 `permissionDecision: "deny"`，列出缺少的項目與補救指令（條件見 [workflow runtime](workflow-runtime.md)）。辨識方式是切出指令文字中的每個簡單指令：引號內的文字、heredoc 與 PowerShell here-string 的內容不算指令。目錄依 `tool_input.workdir`／`cwd`、同一指令中先前的 `cd` 類指令與 `git -C` 決定，能讀懂同一指令內設定的變數與環境變數，離開括號或 `popd` 時還原。要由 shell 執行後才知道的目錄（例如 `mktemp -d`、`cd -`）多半是暫時的 repo，不檢查。
 
@@ -71,7 +72,7 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，c
 - 若首次建立工作樹狀態的是 Stop、CLI 或其他非正常啟動事件，當時已有的程式變更可能包含使用者的工作。Stop 會擋下並列出待核對的路徑。先確認修改範圍，必要時以 `pause` 暫停，向使用者說明無法驗證的部分。下一次正常 SessionStart 會提醒核對並解除基準警示，壓縮對話不會解除。暫存基準之後的新修改仍須通過 review 與最後檢查。只有文件變更時不擋，連續擋下的上限照常適用。
 
 - 安裝器以 runtime 的 bundle 路徑與 hook 子指令辨識自有 handler；Antigravity 另以 `agent-workflow-` 開頭的頂層 key 辨識。升級時舊版的 handler（`git-guard`、`locale-lint`、`locale-reminder`、`skill-guard`、已改名的 `review-capture`，以及 v7 的 session 起點、清理與提醒 hook）一併移除，再寫入目前的註冊。 <!-- contract-lint:allow=retired-name -->
-- commit 前檢查擋不到腳本或其他程式間接執行的 `git commit`，也看不到同一個指令中先改檔再 commit 的修改。目標工作樹沒有狀態檔時不檢查。Codex 的 `PreToolUse` 輸出接受 `systemMessage` 是依 openai/codex 原始碼的 `codex-rs/hooks/src/schema.rs`，未在實機確認。
+- commit 前檢查擋不到腳本或其他程式間接執行的 `git commit`，也看不到同一個指令中先改檔再 commit 的修改。Bash 引號內的命令替換（例如 `out="$(git commit -m x)"`）當成文字，不會辨識；PowerShell 的 `$out = git commit -m x` 等號兩側有空白時可以辨識。目標工作樹沒有狀態檔時不檢查。Codex 的 `PreToolUse` 輸出接受 `systemMessage` 是依 openai/codex 原始碼的 `codex-rs/hooks/src/schema.rs`，未在實機確認。
 - templates 以反斜線連接 runtime 目錄與 bundle 名稱。POSIX 的 shell 在雙引號內保留反斜線，Node 會把它當成檔名的一部分，所以 `renderHook` 在 POSIX 改用 `/`，Windows 維持 `\`。
 - Codex 只在原有群組與 handler 位置更新相符的 hook，缺少的才追加，保留使用者 hook 的位置供 Codex 對應信任狀態。Codex 對新增或變更的 hook 要在 `/hooks` 重新核准後才會執行，install 在 hooks 有變化時、verify 在已安裝 Codex 時都輸出這則提醒。重裝時 Node 仍是 `managed-runtime.json` 記錄的同一個路徑（Windows 不分大小寫）就沿用記錄的寫法，避免只因大小寫不同而要重新核准。
 - Windows 的 Codex 安裝另產生 `commandWindows`，以編碼參數保留 Node 的絕對路徑與 stdin。
