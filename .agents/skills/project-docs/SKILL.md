@@ -45,6 +45,25 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 
 初始化與行為變更時，在各元件的 `docs/flows/<功能>.md` 的 `## Business rules` 或既有對應文件寫明本端的條件、限制值、成功與失敗結果，附共用規格 ID 與完整版本（Git commit SHA 或 YouTrack 索引文章 ID 與 SHA-256）。文件要能獨立解釋本端行為。前端涵蓋互動、欄位驗證與錯誤顯示，後端涵蓋獨立驗證、API 錯誤與資料異動。只記錄本端相關內容，沿用唯一 OpenAPI。變更時同步本地規則、實作與測試，區分待實作與現況。
 
+### 已知問題
+
+`docs/known-issues.md` 記錄審查時發現、本次不修的舊問題，第一次需要時才建立。寫入時機與例外依 [review](../workflow/review.md#舊問題)。每筆格式：
+
+```markdown
+## <一句話標題>
+
+- 等級：Medium
+- 位置：`src/export.js` 的 `buildFileName`
+- 觸發情境：<誰在什麼情況下做了什麼>
+- 影響：<得到什麼錯誤結果>
+- 發現日期：YYYY-MM-DD
+```
+
+- 位置寫檔案與函式名稱，不寫行號，程式移動後才找得到。
+- 不加卡片：檔案內容提到要改的路徑時，Lookup 會在 `related_unindexed` 列出它。
+- 動手前 Lookup 列出這份文件時，讀提到該路徑的項目。影響本次規格或具體例子的納入本次範圍，其餘不處理。
+- 修好後刪除該筆。已記錄的問題變嚴重時，更新等級、觸發情境與影響。
+
 ## 3. Review 時
 
 reviewer 依第 2 節同一套判準核對；brief 的相關文件只是參考清單，不必逐條回覆。

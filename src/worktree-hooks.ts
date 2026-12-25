@@ -2,11 +2,12 @@
 // what an earlier session left unfinished; the stop hook is the single enforcement point that lets
 // the agent finish only after condition A (checked and reviewed) or condition B (a recorded pause).
 import { existsSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
 import { collectCommitContext } from "./commit-context.js";
 import { JsonObject, LockBusyError, git, hookCwd, hookInvocationNum, hookSessionId, commitMarkerPath, localeMarkerPath, memoryMarkerPath, normal, now, output, readJson, sha256, stableId, withFileLock, writeJson } from "./core.js";
 import { collectLocaleContext } from "./locale-hooks.js";
 import { collectMemoryContext } from "./memory.js";
-import { ANY_SESSION, Evaluation, Missing, WorktreeState, busyCounterPath, displayText, evaluate, peekWorktreeState, pendingElsewhere, rebaseline, registeredWorktrees, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, tellOnce, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { ANY_SESSION, Evaluation, Missing, WorktreeState, busyCounterPath, displayText, evaluate, peekWorktreeState, pendingElsewhere, quoteArg, rebaseline, registeredWorktrees, remedyCommand, resolveShellProbe, reviewsInProgress, statePath, tellOnce, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 
 const LIST_LIMIT = 20;
 export const MAX_CONSECUTIVE_BLOCKS = 5;
@@ -60,6 +61,45 @@ function unfinishedElsewhere(root: string, repo: string, state: WorktreeState, p
     } catch { /* A broken sibling state must not suppress this worktree's own checks. */ }
   }
   return { open, notes };
+}
+
+// What still keeps the change from being finished. The stop and a commit made before it are held to the same answer.
+function judge(root: string, repo: string, state: WorktreeState): Evaluation {
+  const evaluation = evaluate(root, repo, state);
+  if (state.unconfirmed_paths) {
+    evaluation.missing.unshift({
+      item: "baseline", detail: baselineWarning(state.unconfirmed_paths),
+      remedy: "請先確認哪些修改屬於本次工作，保留使用者的修改。記錄暫停並向使用者說明未驗證的範圍，重新開啟 session 後再繼續。"
+    });
+    evaluation.passed = false;
+  }
+  return evaluation;
+}
+
+const COMMIT_LOCK_WAIT_MS = 3000;
+// Why the agent may not commit in this worktree yet, or undefined. Once committed, the changes leave the baseline and no
+// review can be prepared for them, so this is the last moment to ask. Unlike the stop, which only ends a turn, a commit
+// does not go ahead while a review or a final check is under way. A worktree no hook or command has recorded has nothing to
+// judge by, and the commit that concludes a merge, squash, cherry-pick or revert holds what other branches brought in.
+export function commitRefusal(payload: JsonObject, root: string, repo: string): string | undefined {
+  if (!existsSync(statePath(root, repo))) return undefined;
+  const evaluation = withWorktreeState(root, repo, (state) => {
+    const found = judge(root, repo, state);
+    return found.passed || state.pause?.fingerprint === found.checkFingerprint || isForeignSession(state, payload, false) ? undefined : found;
+  }, { waitMs: COMMIT_LOCK_WAIT_MS });
+  if (!evaluation) return undefined;
+  if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((ref) => git(repo, ["rev-parse", "-q", "--verify", ref]).status === 0)) return undefined;
+  // A squash leaves a file and no ref.
+  const squash = git(repo, ["rev-parse", "--git-path", "SQUASH_MSG"]);
+  if (squash.status === 0 && existsSync(resolve(repo, squash.stdout.trim()))) return undefined;
+  const here = worktreeRoot(hookCwd(payload));
+  const branch = git(repo, ["branch", "--show-current"]).stdout.trim();
+  return [
+    `agent-workflow commit 前檢查：${branch ? `分支 ${displayText(branch)}` : "detached HEAD"}（${displayText(repo)}）${missingSummary(evaluation)}。commit 之後這些修改就無法再送審，先補齊下列項目：`,
+    ...missingLines(evaluation),
+    `使用者要求先 commit 未完成的修改，或這些是使用者自己的修改時，先單獨執行 ${remedyCommand(root, "pause", '--reason "<理由>"')}，再 commit。`,
+    ...(here && normal(here) === normal(repo) ? [] : [`上列指令都加上 --cwd ${quoteArg(repo)}。`])
+  ].join("\n");
 }
 
 // A session with an id that is missing from a non-empty, readable editor list did not edit the code that is unfinished.
@@ -234,15 +274,8 @@ export function runStopCheck(payload: JsonObject, root: string, platformName: st
         } catch { if (busyAt === undefined) observe(); }
       }
       state.busy_seen_at = busyAt;
-      const evaluation = evaluate(root, worktree, state);
+      const evaluation = judge(root, worktree, state);
       resolveShellProbe(state, evaluation.checkFingerprint);
-      if (state.unconfirmed_paths) {
-        evaluation.missing.unshift({
-          item: "baseline", detail: baselineWarning(state.unconfirmed_paths),
-          remedy: "請先確認哪些修改屬於本次工作，保留使用者的修改。記錄暫停並向使用者說明未驗證的範圍，重新開啟 session 後再繼續。"
-        });
-        evaluation.passed = false;
-      }
       // Before the pause is read: a session that is not the editor must not be told the editor's reason.
       const mismatch = elsewhere.open.length > 0;
       const foreign = isForeignSession(state, payload, antigravity);

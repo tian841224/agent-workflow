@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, hostname, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { createScratch, releaseScratch, runScratchCommand, sweepScratch } from "./scratch.js";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -169,6 +169,89 @@ export function realPathOf(path: string): string {
     if (dirname(current) === current) return absolute;
     rest.unshift(basename(current));
   }
+}
+
+// `\\host\share` and its device spellings, but not a local drive or volume spelled that way (`\\?\C:\`).
+const NETWORK_ROOT = /^[\\/]{2}(?![?.][\\/](?:[a-z]:|volume\{))/i;
+// As many as Windows follows in one path, the most of the supported systems.
+const MAX_LINKS = 63;
+
+// Whether a path is on a network share other than the one `from` is on, so that opening it would connect to its host. Only
+// Windows has such paths: elsewhere two slashes in front are the same as one.
+function onOtherShare(path: string, from: string): boolean {
+  if (process.platform !== "win32" || !NETWORK_ROOT.test(path)) return false;
+  const { root } = parse(path);
+  return !NETWORK_ROOT.test(root) || normal(root) !== normal(parse(from).root);
+}
+
+// The real path of one that a tool call names, or that lies in a worktree whose content is not to be trusted. A hook may run
+// before the user has approved anything, so each part is checked for a link before anything below it is opened, and a path on
+// a share other than that of `cwd` is not opened but returned as written. With entryOnly the last part is left alone, so
+// removing a link checks its entry, not its destination. Undefined when no system would follow that many links. The path alone
+// does not tell whether it was opened: a drive the user mapped to a share is, and becomes one.
+export function namedPath(cwd: string, path: string, entryOnly = false): { path: string; opened: boolean } | undefined {
+  const windows = process.platform === "win32";
+  // Windows drops `alias/..` before it looks at the disk. Elsewhere the alias is followed first, so `..` has to stay.
+  // A path to another share stays as written, since resolving one that names only a host makes a local path of it. A link may
+  // hold `\\?\` the way Windows stores it, as `\??\`.
+  const against = (from: string, to: string): string => {
+    if (!windows) return isAbsolute(to) ? to : from + sep + to;
+    const target = to.replace(/^\\\?\?\\/, "\\\\?\\");
+    return onOtherShare(target, cwd) ? target : resolve(from, target);
+  };
+  let written = against(cwd, path);
+  for (let links = 0; links <= MAX_LINKS; links += 1) {
+    if (onOtherShare(written, cwd)) return { path: resolve(written), opened: false };
+    let at = parse(written).root, target: string | undefined;
+    // Names are read without the dots and spaces they end in, since Windows may drop them: `link.` can open `link`.
+    let rest = written.slice(at.length).split(sep).map((part) => windows ? part.replace(/[. ]+$/, "") : part).filter((part) => part && part !== ".");
+    while (target === undefined && rest.length > (entryOnly ? 1 : 0)) {
+      const [part, ...after] = rest;
+      if (part === "..") at = dirname(at);
+      else {
+        try { target = readlinkSync(join(at, part)); }
+        catch (error) {
+          // EINVAL: it is there and not a link. A part that is missing or cannot be looked at ends the walk.
+          if ((error as NodeJS.ErrnoException).code !== "EINVAL") break;
+          at = join(at, part);
+        }
+      }
+      rest = after;
+    }
+    // No link is left on the way to `at`, so this only settles its spelling (letter case, Windows short names).
+    if (target === undefined) return { path: join(realPathOf(at), ...rest), opened: true };
+    written = [against(at, target), ...rest].join(sep);
+  }
+  return undefined;
+}
+
+// Whether git lets a file have this name. A commit can hold others (`../x`, `src/..`, `.git/config`, a network path on Windows):
+// git does not check them out, but still lists them as deleted. Such a name leads out of the worktree or into git's own directory,
+// and one of them can end a git query for many files without an answer, so it is neither opened nor handed to git. The name alone
+// decides, as it does for git, not where it would lead. Only Windows gives a backslash, a colon, or a dot or space at the end of a
+// part another meaning. Git refuses a few more names there (`aux.js`, `a*b`), which lead nowhere.
+const GIT_DIRECTORY = /^(?:\.git|git~1)[. ]*$/i;
+export function gitAccepts(path: string): boolean {
+  const windows = process.platform === "win32";
+  if (windows && /[\\:\r\n]/.test(path)) return false;
+  return path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && !GIT_DIRECTORY.test(part) && !(windows && /[. ]$/.test(part)));
+}
+
+// The full path of a file in the worktree, or undefined when it is not to be opened: git does not accept its name, or a link on the
+// way to it leads to another network share. The path is not replaced by the place its links lead to: a link made on a file server
+// names a drive of the server. Hardly any path has a link, so only those that do are walked.
+export function safeToOpen(repo: string, path: string): string | undefined {
+  if (!gitAccepts(path)) return undefined;
+  const written = join(repo, path);
+  let at = repo;
+  for (const part of path.split("/").slice(0, -1)) {
+    at = join(at, part);
+    if (isLink(at)) return namedPath(repo, written, true)?.opened ? written : undefined;
+  }
+  return written;
+}
+function isLink(path: string): boolean {
+  try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
 }
 
 export function isWithin(path: string, parent: string): boolean {

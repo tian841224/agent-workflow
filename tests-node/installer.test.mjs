@@ -327,9 +327,15 @@ test("verify rejects missing Node metadata even for an isolated install", () => 
 });
 
 test("uninstall followed by a single platform install verifies only the new targets", () => {
-  const { run } = delegationFixture();
+  const { root, run } = delegationFixture();
   assert.equal(run("install").status, 0);
-  assert.equal(run("uninstall").status, 0);
+  const directory = join(root, "state", "review-history");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "a.jsonl"), "{}\n");
+  const uninstalled = run("uninstall");
+  assert.equal(uninstalled.status, 0);
+  assert.ok(existsSync(join(directory, "a.jsonl")), "the review history outlives the runtime");
+  assert.ok(JSON.parse(uninstalled.stdout).preserved.includes("review-history"));
   assert.equal(run("install", "Claude").status, 0);
   const result = run("verify");
   assert.equal(result.status, 0, result.stdout.slice(0, 400));

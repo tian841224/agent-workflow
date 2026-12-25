@@ -1,15 +1,18 @@
 // Reviewer permission checks use only the payload. For non-reviewers we also settle any pending shell
-// probe, substitute the prepared brief on Claude, and attach document hints to edits by exact file path.
+// probe, hold a `git commit` of unfinished code, substitute the prepared brief on Claude, and attach document hints to edits
+// by exact file path.
 //
-// Not a security boundary: Codex commands are judged by their text, and a reviewer that the main
-// agent did not start as one of these two agent types is never matched. Commands are split on spaces
-// without parsing shell syntax. Only a single rg search pattern may be quoted.
-import { existsSync, readlinkSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+// Not a security boundary: a commit made by a script or another program is not seen, Codex commands are judged by their text,
+// and a reviewer that the main agent did not start as one of these two agent types is never matched. A reviewer's commands are
+// split on spaces without parsing shell syntax. Only a single rg search pattern may be quoted.
+import { existsSync, lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
-import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
+import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, namedPath, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
 import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback, receiveLastMessage } from "./review-brief.js";
-import { ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { DOC_ROOT, ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { commitRefusal } from "./worktree-hooks.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
 // SubagentHandback only carries the report back. Claude Code offers it in auto mode, and a reviewer that has it but cannot
@@ -137,7 +140,7 @@ function reviewerDispatch(payload: JsonObject, root: string): { deny: string } |
       if (!prepared || prepared.baseline_rebuilt) return hold("還沒有對目前的基準執行 review-mark --prepare");
       if (prepared.fingerprint !== fingerprint) return hold("程式或文件在最近一次 review-mark --prepare 之後又改過");
       const run = prepared.roles?.[role];
-      if (!run) return hold(role === "security" ? "還沒有 security 的 brief（code review 通過後才能 --prepare --role security）" : `最近一次 review-mark --prepare 沒有產生 ${role} 的 brief`);
+      if (!run) return hold(role === "security" ? "還沒有 security 的 brief（code review 已準備或已通過才能 --prepare --role security）" : `最近一次 review-mark --prepare 沒有產生 ${role} 的 brief`);
       run.dispatched_at = now();
       return { input: { ...base, prompt: run.text } };
     }, { waitMs: DISPATCH_WAIT_MS });
@@ -202,13 +205,6 @@ function recordHandback(payload: JsonObject, root: string): void {
   recordReport(payload, root, input && typeof input === "object" && !Array.isArray(input) ? input.message : undefined, receiveHandback);
 }
 
-// Preserve the kernel's order for alias/../new-file, including absent intermediate directories.
-// Leave the final component untouched so removing a link checks its entry, not its destination.
-function entryPath(cwd: string, path: string): string {
-  const raw = isAbsolute(path) ? path : cwd + sep + path;
-  return resolve(realPathOf(dirname(raw)), basename(raw));
-}
-
 function editedTargetPaths(payload: JsonObject, platform: string): string[] {
   const tool = payload.tool_name;
   const input = payload.tool_input;
@@ -216,22 +212,15 @@ function editedTargetPaths(payload: JsonObject, platform: string): string[] {
   const lower = platform.toLowerCase();
   const cwd = realPathOf(hookCwd(payload));
   const paths = new Set<string>();
-  const addTarget = (absolute: string, entryOnly = false) => {
+  const entryOf = (named: string): string | undefined => namedPath(cwd, named, true)?.path;
+  const addTarget = (named: string, entryOnly = false) => {
     // Delete and move remove the directory entry. Writes can also affect the symlink target.
-    paths.add(absolute);
-    if (entryOnly) return;
-    // realpath cannot follow a link whose destination does not exist yet.
-    let target = realPathOf(absolute);
-    for (let hops = 0; hops < 40 && !existsSync(target); hops++) {
-      try { target = realPathOf(entryPath(dirname(target), readlinkSync(target))); }
-      catch { break; }
-    }
-    paths.add(target);
+    for (const path of [entryOf(named), entryOnly ? undefined : namedPath(cwd, named)?.path]) if (path) paths.add(path);
   };
   if (lower === "claude") {
     if (!["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool)) return [];
     const target = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
-    if (target) addTarget(entryPath(cwd, target));
+    if (target) addTarget(target);
   }
   if (lower === "codex" && tool === "apply_patch") {
     const listed = new Set<string>();
@@ -241,15 +230,15 @@ function editedTargetPaths(payload: JsonObject, platform: string): string[] {
       for (const [i, line] of lines.entries()) {
         const match = /^\*\*\*\s+(Add\s+File|Update\s+File|Delete\s+File|Move\s+to):\s+(.+)$/.exec(line);
         if (!match) continue;
-        const path = entryPath(cwd, match[2].trim());
-        listed.add(normal(path));
-        addTarget(path, match[1].startsWith("Delete") || (match[1].startsWith("Update") && /^\*\*\* Move to: /.test(lines[i + 1] ?? "")));
+        const named = match[2].trim(), entry = entryOf(named);
+        if (entry) listed.add(normal(entry));
+        addTarget(named, match[1].startsWith("Delete") || (match[1].startsWith("Update") && /^\*\*\* Move to: /.test(lines[i + 1] ?? "")));
       }
     }
     for (const field of [input.file_path, input.path]) {
       if (typeof field !== "string" || !field) continue;
-      const path = entryPath(cwd, field);
-      if (!listed.has(normal(path))) addTarget(path);
+      const entry = entryOf(field);
+      if (entry && !listed.has(normal(entry))) addTarget(field);
     }
   }
   return [...paths];
@@ -291,9 +280,11 @@ function lookupNote(payload: JsonObject, platform: string, root: string, worktre
   const checked = new Set(session && state ? lookupHistory(state, session).files : []);
   const searched = [...paths].filter(path => !checked.has(normalizeRepoPath(path)));
   if (!searched.length && alreadyEditor(state, editor)) return undefined;
+  // The documents may be a link themselves, and this may run before the edit is approved.
+  const readable = namedPath(repo, DOC_ROOT)?.opened;
   // Search outside the lock, then merge against the latest history so simultaneous edits share one notice.
   let found: ReturnType<typeof relatedDocs> | undefined;
-  try { found = searched.length ? relatedDocs(repo, searched) : []; }
+  try { found = searched.length && readable ? relatedDocs(repo, searched) : []; }
   catch { /* Keep the editor attribution and retry the document lookup on the next edit. */ }
   const fresh = withWorktreeState(root, repo, locked => {
     if (editor) recordEditorSession(locked, editor);
@@ -348,8 +339,8 @@ function trackShellEdits(payload: JsonObject, root: string): string | undefined 
     if (shell && input && typeof input === "object" && !Array.isArray(input)) {
       const directory = input.workdir ?? input.cwd;
       if (typeof directory === "string" && directory) {
-        const actual = realPathOf(isAbsolute(directory) ? directory : cwd + sep + directory);
-        const tree = registeredWorktrees(repo).find(tree => isWithin(actual, tree.path));
+        const actual = namedPath(cwd, directory)?.path;
+        const tree = actual && registeredWorktrees(repo).find(tree => isWithin(actual, tree.path));
         if (tree) repo = tree.path;
       }
     }
@@ -368,6 +359,120 @@ function trackShellEdits(payload: JsonObject, root: string): string | undefined 
   return repo;
 }
 
+// The words of each simple command in a shell text. Quotes group a word, and the body of a here-document or a PowerShell
+// here-string is text. A parenthesis stands as a command of its own. This reads what an agent usually writes; it is not a
+// shell parser.
+function simpleCommands(text: string, powershell: boolean): string[][] {
+  const source = text.replaceAll("\r\n", "\n")
+    .replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n(?:[^\n]*\n)*?[ \t]*\2[ \t]*(?=\n|$)/g, "$3")
+    .replace(/@(['"])[ \t]*\n[\s\S]*?\n\1@/g, "''");
+  const escape = powershell ? "`" : "\\";
+  const commands: string[][] = [[]];
+  let word: string | undefined, quote = "";
+  const endWord = (): void => { if (word !== undefined) commands.at(-1)!.push(word); word = undefined; };
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i], next = source[i + 1] ?? "";
+    if (char === escape && next === "\n") i += 1;
+    // A backslash before a letter is kept: it is how an unquoted Windows path reads.
+    else if (char === escape && quote !== "'" && (quote ? /["$`\\]/ : /[\s"'$`\\;&|()]/).test(next)) { word = (word ?? "") + next; i += 1; }
+    else if (quote) { if (char === quote) quote = ""; else word += char; }
+    else if (char === "'" || char === '"') { quote = char; word ??= ""; }
+    else if (char === "#" && word === undefined) while (i + 1 < source.length && source[i + 1] !== "\n") i += 1;
+    else if (char === "{" ? word === undefined : char === "}" ? !word?.includes("{") : ";&|\n()".includes(char)) { endWord(); commands.push(...("()".includes(char) ? [[char], []] : [[]])); }
+    else if (/\s/.test(char)) endWord();
+    else word = (word ?? "") + char;
+  }
+  endWord();
+  return commands;
+}
+
+const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "time", "command"]);
+const PUSH_DIRECTORY = new Set(["pushd", "push-location"]), POP_DIRECTORY = new Set(["popd", "pop-location"]);
+const CHANGE_DIRECTORY = new Set(["cd", "chdir", "sl", "set-location", ...PUSH_DIRECTORY]);
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"]);
+
+// The directories in which a shell command runs `git commit`. One that only the shell can work out (`mktemp -d`, a variable set
+// elsewhere) is left out: it is most often a throwaway repository, and holding its commit for this worktree would be wrong.
+function commitDirectories(command: string, powershell: boolean, start: string): string[] {
+  if (!/\bcommit\b/.test(command)) return [];
+  const variables = new Map<string, string | undefined>();
+  const expand = (text: string): string | undefined => {
+    let known = true;
+    const filled = text.replace(/\$(?:\{(?:env:)?(\w+)\}|(?:env:)?(\w+))/gi, (_, braced?: string, plain?: string) => {
+      const name = (braced ?? plain)!, value = variables.has(name) ? variables.get(name) : process.env[name];
+      known &&= value !== undefined;
+      return value ?? "";
+    });
+    return known && !/[$`*]/.test(filled) ? filled : undefined;
+  };
+  const under = (directory: string | undefined, path: string): string | undefined => {
+    // Git Bash writes a Windows drive as `/c/`.
+    const drive = process.platform === "win32" ? /^\/([a-z])(?=\/|$)/i : /^(?!)/;
+    const local = expand(path)?.replace(drive, "$1:/").replace(/^~(?=[\\/]|$)/, () => homedir());
+    return local === undefined || (directory === undefined && !isAbsolute(local)) ? undefined : resolve(directory ?? "", local);
+  };
+  const found: string[] = [];
+  let directory: string | undefined = start;
+  const entered: (string | undefined)[] = [], pushed: (string | undefined)[] = [];
+  for (const words of simpleCommands(command, powershell)) {
+    // What a subshell changes ends with it.
+    if (words[0] === "(") entered.push(directory);
+    if (words[0] === ")" && entered.length) directory = entered.pop();
+    const at = words.findIndex((word) => !SHELL_KEYWORDS.has(word) && !/^\w+=/.test(word));
+    // PowerShell keeps what a command prints in `$out = git commit`.
+    const [first, ...args] = at < 0 ? [] : words.slice(words[at].startsWith("$") && words[at + 1] === "=" ? at + 2 : at);
+    const assigned = at < 0 ? words : first === "export" ? args : words[at].startsWith("$") ? [words.join(" ").slice(1)] : [];
+    for (const word of assigned) {
+      const [, variable, value] = /^(\w+)\s*=\s*(.*)$/s.exec(word) ?? [];
+      if (variable) variables.set(variable, value ? expand(value) : undefined);
+    }
+    const name = first?.split(/[\\/]/).at(-1)!.toLowerCase().replace(/\.exe$/, "");
+    if (name && PUSH_DIRECTORY.has(name)) pushed.push(directory);
+    if (name && CHANGE_DIRECTORY.has(name)) {
+      const to = args.find((arg) => !arg.startsWith("-"));
+      directory = to && under(directory, to);
+    }
+    if (name && POP_DIRECTORY.has(name)) directory = pushed.pop();
+    if (name !== "git") continue;
+    let target = directory, index = 0;
+    for (; args[index]?.startsWith("-"); index += GIT_VALUE_OPTIONS.has(args[index]) ? 2 : 1) if (args[index] === "-C") target = under(target, args[index + 1] ?? ".");
+    if (args[index] === "commit" && target !== undefined) found.push(target);
+  }
+  return found;
+}
+
+// The recorded worktree that a directory named by a command belongs to. This runs before the user approves the command, so
+// the directory is matched by its text and nothing outside a recorded worktree is opened: no network path, and not where a
+// link leads. One that does not exist yet, or that a repository of its own has taken, does not belong to the worktree above it.
+function recordedWorktree(root: string, directory: string): string | undefined {
+  const below: string[] = [];
+  let at = directory;
+  for (; !existsSync(statePath(root, at)); at = dirname(at)) {
+    if (dirname(at) === at) return undefined;
+    below.unshift(at);
+  }
+  const elsewhere = below.some((path) => (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? true) || !!lstatSync(join(path, ".git"), { throwIfNoEntry: false }));
+  return elsewhere ? undefined : worktreeRoot(at);
+}
+
+// Holds a `git commit` of code the stop check would not let the agent finish with. A failure here lets the commit through
+// and says so at once, since the stop no longer sees what was committed.
+function commitCheck(payload: JsonObject, root: string): JsonObject | undefined {
+  const { tool_name: tool, tool_input: input } = payload;
+  if (typeof tool !== "string" || !SHELL_TOOLS.has(tool) || !input || typeof input !== "object" || Array.isArray(input) || typeof input.command !== "string") return undefined;
+  try {
+    const cwd = realPathOf(hookCwd(payload)), named = input.workdir ?? input.cwd;
+    const directories = commitDirectories(input.command, tool === "PowerShell", typeof named === "string" ? resolve(cwd, named) : cwd);
+    const repos = new Set(directories.map((directory) => recordedWorktree(root, directory)).filter((repo) => repo !== undefined));
+    const refusals = [...repos].map((repo) => commitRefusal(payload, root, repo)).filter(Boolean);
+    if (!refusals.length) return undefined;
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: refusals.join("\n\n") } };
+  } catch (error) {
+    const cause = error instanceof LockBusyError ? "工作樹狀態檔被其他 agent-workflow 程序占用" : displayText((error as Error).message);
+    return { systemMessage: `agent-workflow commit 前檢查無法判斷，已放行：${cause}。commit 之後結束檢查不再追蹤這些修改，請確認審查與檢查是否完成。` };
+  }
+}
+
 export function runReviewGuard(payload: JsonObject, platform = "Claude", root = stateRoot()): void {
   const reason = reviewGuardReason(payload, platform);
   if (reason) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
@@ -378,6 +483,8 @@ export function runReviewGuard(payload: JsonObject, platform = "Claude", root = 
   const repo = trackShellEdits(payload, root);
   const mismatch = repo && editWorktreeMismatch(payload, platform, repo);
   if (mismatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: mismatch } });
+  const commit = commitCheck(payload, root);
+  if (commit) return output(commit);
   const dispatch = platform.toLowerCase() === "claude" ? reviewerDispatch(payload, root) : undefined;
   if (dispatch && "deny" in dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: dispatch.deny } });
   if (dispatch) return output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: dispatch.input } });

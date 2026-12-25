@@ -43,6 +43,21 @@ for (const [name, content] of Object.entries(writes)) {
 process.exit(Number(process.env.CHECK_EXIT || 0));
 `;
 
+// From here on, the hooks of this box write down every path they open; returns those recorded since the last call.
+export function recordPaths(box, { link, target, mapped } = {}) {
+  const log = join(box.base, "paths.log");
+  box.env.NODE_OPTIONS = `--require "${join(import.meta.dirname, "path-recorder.cjs").replaceAll("\\", "/")}"`;
+  box.env.PATH_RECORDER_LOG = log;
+  if (link) box.env.PATH_RECORDER_LINK = link;
+  if (target) box.env.PATH_RECORDER_TARGET = target;
+  if (mapped) box.env.PATH_RECORDER_MAPPED = mapped;
+  return () => {
+    const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => line.split("\t"));
+    writeFileSync(log, "");
+    return lines.map(([call, path]) => ({ call, path }));
+  };
+}
+
 export function sandbox(t) {
   const base = mkdtempSync(join(tmpdir(), "agent-workflow-v8-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -70,7 +85,7 @@ export function sandbox(t) {
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
   const hook = (command, payload = {}, platform = "Claude") => {
-    const result = spawnSync(process.execPath, [hookBundle, command, "--platform", platform, "--state-root", state], { encoding: "utf8", env, input: JSON.stringify({ cwd: repo, session_id: "s1", ...payload }) });
+    const result = spawnSync(process.execPath, [hookBundle, command, "--platform", platform, "--state-root", state], { encoding: "utf8", env, input: JSON.stringify({ cwd: repo, session_id: "s1", ...payload }), timeout: 60000 });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim() ? JSON.parse(result.stdout.trim().split("\n").pop()) : {};
   };

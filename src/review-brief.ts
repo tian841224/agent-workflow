@@ -57,6 +57,18 @@ export type RoleRun = {
   code_review?: ReviewerAnswer;
 };
 
+// The levels review-checklists.md defines, most severe first. A review with an open finding of the first three does not pass.
+export const FINDING_LEVELS = ["Critical", "High", "Medium", "Low", "Suggestion"] as const;
+const OPEN_LEVELS = FINDING_LEVELS.slice(0, 3);
+// How often a text names each level the way a report does: `[High]`.
+export function countLevels(text: string): Record<string, number> {
+  return Object.fromEntries(FINDING_LEVELS.map((level) => [level, text.split(`[${level}]`).length - 1]));
+}
+export function namesOpenLevel(text: string): boolean {
+  const counts = countLevels(text);
+  return OPEN_LEVELS.some((level) => counts[level] > 0);
+}
+
 export const BRIEF_FIRST_LINE = /^review-brief: ([0-9a-f]{12})-(code|security)$/;
 
 // A section of the checklist file: from its `## <title>` heading to the next `## ` heading, headings demoted.
@@ -84,8 +96,8 @@ export function readChecklist(role: ReviewRole, directory: string): { checklist:
   try {
     if (!existsSync(path)) return { checklist: "", missing: `找不到 ${path}` };
     const source = readFileSync(path, "utf8");
-    const parts = [section(source, `${role === "code" ? "code" : "security"}-reviewer 檢查表`), section(source, "P1～P3 定義")];
-    if (parts.some((part) => part === undefined)) return { checklist: "", missing: `${path} 缺少「${role}-reviewer 檢查表」或「P1～P3 定義」段落` };
+    const parts = [section(source, `${role === "code" ? "code" : "security"}-reviewer 檢查表`), section(source, "等級定義")];
+    if (parts.some((part) => part === undefined)) return { checklist: "", missing: `${path} 缺少「${role}-reviewer 檢查表」或「等級定義」段落` };
     // A brief has no directory of its own, so a relative Markdown link in the checklist is resolved against the checklist file.
     const checklist = parts.join("\n\n").replace(/\]\((?![a-z][a-z0-9+.-]*:|\/|#)([^)\s#]+)(#[^)\s]*)?\)/gi, (_, reference: string, anchor = "") => {
       const file = displayText(resolve(dirname(path), reference).replaceAll("\\", "/"));
@@ -159,7 +171,7 @@ export function renderBrief(context: BriefContext): string {
     ? (context.role === "code" && !needsUiChecklist(context)
       ? context.checklist.split(/\r?\n/).filter((line) => !/^\|\s*UI\s*\|/.test(line)).join("\n")
       : context.checklist)
-    : `檢查表缺失：${context.checklist_missing ?? "未知原因"}。依需求、正確性、測試與架構自行判斷，P1～P3 的意思是：P1 結果錯誤、資料損壞、安全漏洞或不符規格；P2 特定邊界才出錯或明顯的維護風險；P3 風格與可讀性。`;
+    : `檢查表缺失：${context.checklist_missing ?? "未知原因"}。依需求、正確性、測試與架構自行判斷，等級的意思是：Critical 資料損壞、存取控制失效、機密外洩或金額錯誤；High 正常使用會得到錯誤結果，或不符規格；Medium 少見但實際會遇到的情況出錯且影響有限，或契約、測試、文件、架構有缺口；Low 不影響功能的維護問題；Suggestion 改善方向，或要刻意構造才出錯且影響輕微。`;
   const lines = [
     `review-brief: ${context.fp12}-${context.role}`,
     `你是唯讀 reviewer（${context.role}）：只回報，不修改任何檔案，也不執行會寫入的指令。這份 brief 由系統產生，是你唯一的派工內容；派工者沒有另外加入實作說明，不要向他索取。`,
@@ -189,7 +201,7 @@ export function renderBrief(context: BriefContext): string {
     "## 回報格式",
     `只回報 findings，不必列出檢查過的項目。${closing ? `沒有 finding 時寫 PASS，其後仍要有${closing.line}那一行` : "沒有 finding 時只寫一行 PASS"}；有 finding 時不寫 PASS，每個 finding 一行，需要換行時下一行以空白縮排接續：`,
     "```",
-    "- F1 [P2] 路徑:行 — 依據；影響；最小修正方向",
+    "- F1 [High] 路徑:行 — 依據；影響；最小修正方向",
     "```",
     "finding 固定包含等級、位置（repo 相對路徑與行號）、依據、影響與最小修正方向。",
     ...(closing ? [closing.format] : [])
@@ -237,7 +249,7 @@ export function receiveHandback(run: RoleRun, agent: string, message: string, at
 
 // Text outside a hand-back may be a note or an unfinished reply, so it counts as a report when it has a report's PASS or
 // finding line.
-const REPORT_LINE = /^\s*(?:PASS\b|- F\d+ \[P[1-3]\])/m;
+const REPORT_LINE = new RegExp(`^\\s*(?:PASS\\b|- F\\d+ \\[(?:${FINDING_LEVELS.join("|")})\\])`, "m");
 
 // The last message of the reviewer `agent` when it stops: the report itself when it had no SubagentHandback, which Claude
 // Code offers in auto mode only. A report handed back is the one that was delivered, so the text after it is not read.

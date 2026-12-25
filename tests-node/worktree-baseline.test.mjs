@@ -334,7 +334,7 @@ test("a HEAD move keeps tracking the unpassed changes still in the worktree and 
   box.write("src/app.js", "export const value = 2;\n");
   box.write("src/left.js", "export const left = 1;\n");
   // A committed path is reported only when a review record names it.
-  box.review("P1 left open", "fail");
+  box.review("[High] left open", "fail");
   box.git("add", "src/app.js");
   box.git("commit", "-q", "-m", "user commit");
   const first = box.stop();

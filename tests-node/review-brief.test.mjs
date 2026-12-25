@@ -166,7 +166,7 @@ test("a delta keeps all document paths but expands only cards covering the delta
   box.hook("session-start", { source: "startup" });
   editForReview(box);
   assert.match(box.prepare().json.briefs[0].text, /Caller 的說明/);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix lib", "--security-boundary", "no"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "[High] fix lib", "--security-boundary", "no"]).status, 0);
   box.write("src/lib.js", LIB + "// updated\n");
   const text = box.prepare().json.briefs[0].text;
   assert.match(text, /Library 的說明/);
@@ -193,10 +193,9 @@ test("a code brief holds the spec verbatim, the changed files with their copies,
   assert.match(brief.text, /code-reviewer 檢查表/);
   assert.doesNotMatch(brief.text, /\]\(\.\.?\//, "a relative link has no base inside a brief");
   assert.match(brief.text, /\[architecture\]\([^)]*\/\.agents\/skills\/architecture\/SKILL\.md\)/, "skill links point at the installed skill");
-  assert.match(brief.text, /P1/);
-  assert.match(brief.text, /P3/);
+  for (const level of ["Critical", "High", "Medium", "Low", "Suggestion"]) assert.match(brief.text, new RegExp(`^\\| ${level} \\|`, "m"), level);
   assert.match(brief.text, /PASS/);
-  assert.match(brief.text, /- F1 \[P2\] 路徑:行 — 依據；影響；最小修正方向/);
+  assert.match(brief.text, /- F1 \[High\] 路徑:行 — 依據；影響；最小修正方向/);
   assert.match(brief.text, /資安邊界：是／否/, "the code brief asks for the closing security-boundary line");
   for (const point of ["認證或授權判斷", "密鑰、憑證或個資", "金流", "沒有既有驗證或參數化保護", "移除或放寬"]) assert.ok(brief.text.includes(point), `the boundary is judged by the concrete touch point: ${point}`);
   assert.match(brief.text, /寫不出具體觸及點就寫「否」/);
@@ -313,22 +312,22 @@ test("a missing checklist file is reported inside the brief and prepare still su
   editForReview(box);
   const prepared = box.prepare();
   assert.equal(prepared.status, 0, prepared.stderr);
-  assert.match(prepared.json.briefs[0].text, /檢查表缺失/);
+  assert.match(prepared.json.briefs[0].text, /檢查表缺失.*Critical.*High.*Medium.*Low.*Suggestion/);
 });
 
 test("the brief states the lower bounds of the levels that review-checklists.md defines", (t) => {
   const box = fixture(t);
   editForReview(box);
   const text = box.prepare().json.briefs[0].text;
-  assert.match(text, /確認過的具體例子沒有測試，或測試驗不到該行為.*至少 P2/s);
-  assert.match(text, /文件敘述與實作不符.*至少 P2/s);
+  assert.match(text, /確認過的具體例子沒有測試，或測試驗不到該行為.*至少 Medium/);
+  assert.match(text, /文件敘述與實作不符.*至少 Medium/);
 });
 
 test("the second round's brief carries the previous fail's summary, and a pass leaves nothing to carry", (t) => {
   const box = fixture(t);
   editForReview(box);
   assert.equal(box.prepare().status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 compute 少處理 extra：回傳值要加上 extra", "--security-boundary", "no"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "[High] F1 compute 少處理 extra：回傳值要加上 extra", "--security-boundary", "no"]).status, 0);
   box.write("src/lib.js", "export function compute(value, extra) {\n  return value * 2 + (extra ?? 0);\n}\n");
   const second = box.prepare().json;
   assert.equal(second.round, 2);
@@ -347,7 +346,7 @@ test("a later round lists only the files changed since the last review", (t) => 
   const box = fixture(t);
   editForReview(box);
   assert.equal(box.prepare().status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix lib", "--security-boundary", "no"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "[High] fix lib", "--security-boundary", "no"]).status, 0);
   box.write("src/lib.js", "export function compute(value, extra) {\n  return value * 3;\n}\n");
   const text = box.prepare().json.briefs[0].text;
   assert.match(text, /- src\/lib\.js（code，modified）.*since: /);
@@ -566,7 +565,7 @@ test("a reviewer of an earlier round that stops late is not taken for the curren
 });
 
 test("a last message that is no report leaves the review unread, and a report without the closing line still needs the flag", (t) => {
-  for (const [messages, evidence] of [[[undefined, "", "還在讀 src/lib.js", "資安邊界：否，審查中斷"], "未讀到報告"], [["- F1 [P2] src/lib.js:2 — 依據；影響；修正"], "已讀到報告"]]) {
+  for (const [messages, evidence] of [[[undefined, "", "還在讀 src/lib.js", "資安邊界：否，審查中斷"], "未讀到報告"], ...["Critical", "High", "Medium", "Low", "Suggestion"].map((level) => [[`- F1 [${level}] src/lib.js:2 — 依據；影響；修正`], "已讀到報告"])]) {
     const box = fixture(t);
     editForReview(box);
     box.prepare();
@@ -585,7 +584,7 @@ test("a security reviewer's judgement on whether a code review is needed is read
   box.prepare();
   assert.equal(box.cli([...RECORD_PASS, "--security-boundary", "yes"]).status, 0);
   assert.equal(box.prepare(["--role", "security"]).status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "[High] F1"]).status, 0);
   box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
   assert.equal(box.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", "只補驗證"]).status, 0);
   box.launched("security-reviewer", dispatched(box.dispatch("security-reviewer")).prompt, "sec-1");
@@ -631,21 +630,22 @@ test("a reviewer may stop when the state stays locked or cannot be read, and its
   assert.match(lost.json.errors[0], /run review-mark --prepare first/);
 });
 
-test("on Claude a result without a dispatched reviewer is refused and points to a dispatch or a self review", (t) => {
+test("on Claude a result without a dispatched reviewer is refused and points to a dispatch", (t) => {
   const box = fixture(t);
   editForReview(box);
   box.prepare();
   for (const result of ["pass", "fail"]) {
-    const refused = box.cli(["review-mark", "--result", result, "--summary", "ok", "--security-boundary", "no"], ON_CLAUDE);
+    const refused = box.cli(["review-mark", "--result", result, "--summary", "[High] ok", "--security-boundary", "no"], ON_CLAUDE);
     assert.notEqual(refused.status, 0, result);
     assert.match(refused.json.errors[0], /沒有派出 code-reviewer 的紀錄/);
-    assert.match(refused.json.errors[0], /--skip-reason/);
+    assert.match(refused.json.errors[0], /用 Agent 派 code-reviewer/);
+    assert.doesNotMatch(refused.json.errors[0], /--skip-reason/, "a self review would be refused once a review was prepared");
   }
   assert.deepEqual(box.stateJson().reviews, []);
   box.dispatch("code-reviewer");
   const unread = box.cli(["review-mark", "--result", "pass", "--summary", "ok"], ON_CLAUDE);
   assert.notEqual(unread.status, 0, "the judgement is still required");
-  const passed = box.cli(["review-mark", "--result", "fail", "--summary", "F1", "--security-boundary", "no"], ON_CLAUDE);
+  const passed = box.cli(["review-mark", "--result", "fail", "--summary", "[High] F1", "--security-boundary", "no"], ON_CLAUDE);
   assert.equal(passed.status, 0, JSON.stringify(passed.json));
   assert.equal(passed.json.evidence, "未讀到報告");
   assert.equal(box.prepare().status, 0);
@@ -687,7 +687,7 @@ test("a security reviewer's closing line on whether a code review is needed is r
   box.prepare();
   assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "yes"]).status, 0);
   assert.equal(box.prepare(["--role", "security"]).status, 0);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "F1"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "[High] F1"]).status, 0);
   box.write("src/lib.js", "export function compute(value) {\n  return value * 2;\n}\n");
   assert.equal(box.cli(["review-mark", "--prepare", "--role", "security", "--carry-code", "只補驗證"]).status, 0);
   box.launched("security-reviewer", dispatched(box.dispatch("security-reviewer")).prompt, "sec-1");
@@ -725,7 +725,7 @@ test("only the last non-empty line of the reply is the boundary line, and a 是 
     "## Findings\nPASS\n資安邊界：是，改動權限檢查\n以上是我的結論\n",
     "## Findings\nPASS\n資安邊界：是否涉及認證授權還要再確認\n",
     "## Findings\nPASS\n資安邊界：否是，不確定\n",
-    "## Findings\n- F1 [P2] a:1 — x；y；z\n資安邊界：是，先寫的\n\n  \n"
+    "## Findings\n- F1 [Medium] a:1 — x；y；z\n資安邊界：是，先寫的\n\n  \n"
   ]) {
     const box = fixture(t);
     editForReview(box);
@@ -811,7 +811,7 @@ test("a code failure needs a judgement and a later delta pass still directs the 
   const box = fixture(t);
   editForReview(box);
   assert.equal(box.prepare().status, 0);
-  const fail = ["review-mark", "--result", "fail", "--summary", "fix F1"];
+  const fail = ["review-mark", "--result", "fail", "--summary", "[High] fix F1"];
   const refused = box.cli(fail);
   assert.notEqual(refused.status, 0);
   assert.match(refused.json.errors[0], /用法範例：agent-workflow review-mark --result fail --summary .* --security-boundary yes\|no/);
@@ -823,6 +823,28 @@ test("a code failure needs a judgement and a later delta pass still directs the 
   assert.match(passed.json.next, /--prepare --role security/);
 });
 
+test("a fail has to name the level of what is to be fixed, and Low or Suggestion alone is no fail", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  assert.equal(box.prepare().status, 0);
+  const record = (summary, ...args) => box.cli(["review-mark", "--result", "fail", "--summary", summary, ...args]);
+  for (const summary of ["F1 回傳值少一", "F1 [Low] 命名；F2 [Suggestion] 可抽共用函式", "F1 [P2] 回傳值少一", "highly unlikely"]) {
+    const refused = record(summary, "--security-boundary", "no");
+    assert.notEqual(refused.status, 0, summary);
+    assert.match(refused.json.errors[0], /\[Critical\]、\[High\] 或 \[Medium\]/, summary);
+    assert.match(refused.json.errors[0], /用法範例：agent-workflow review-mark --result fail --summary "F1 \[High\][^"]*" --security-boundary yes\|no$/, summary);
+  }
+  assert.match(record("F1 沒有驗證", "--role", "security").json.errors[0], /用法範例：agent-workflow review-mark --result fail --role security --summary "F1 \[High\][^"]*"$/);
+  assert.deepEqual(box.stateJson().reviews, []);
+  for (const level of ["Critical", "High", "Medium"]) {
+    const other = fixture(t);
+    editForReview(other);
+    assert.equal(other.prepare().status, 0);
+    assert.equal(other.cli(["review-mark", "--result", "fail", "--summary", `F1 [${level}] 回傳值少一`, "--security-boundary", "no"]).status, 0, level);
+  }
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "F1 [Low] 命名，不修", "--security-boundary", "no"]).status, 0);
+});
+
 // A failed round answers with the ways its fix can be reviewed. What the records rule out is left out, and the CLI refuses it too.
 const SELF_TEXT = /只改文件、測試、註解、文案或 log 文字：[^；]*--skip-reason/;
 const SELF_TESTS = /只改文件或測試：[^；]*--skip-reason/;
@@ -831,7 +853,7 @@ const CODE_ONLY = /：執行 agent-workflow review-mark --prepare 派 code-revie
 const BOTH = /：先後執行 agent-workflow review-mark --prepare 與 agent-workflow review-mark --prepare --role security/;
 const steps = (next) => [["self-text", SELF_TEXT], ["self-tests", SELF_TESTS], ["carry", CARRY], ["code", CODE_ONLY], ["both", BOTH]].filter(([, pattern]) => pattern.test(next ?? "")).map(([name]) => name);
 const roundOf = (box) => {
-  const record = (role, result, ...flags) => { const done = box.cli(["review-mark", "--result", result, "--summary", "結論", ...(role === "security" ? ["--role", "security"] : []), ...flags]); assert.equal(done.status, 0, done.stdout); return done.json.next; };
+  const record = (role, result, ...flags) => { const done = box.cli(["review-mark", "--result", result, "--summary", "[High] 結論", ...(role === "security" ? ["--role", "security"] : []), ...flags]); assert.equal(done.status, 0, done.stdout); return done.json.next; };
   return {
     prepare: (...args) => { const done = box.prepare(args); assert.equal(done.status, 0, done.stdout); },
     code: (result, boundary = "no") => record("code", result, "--security-boundary", boundary),
@@ -967,20 +989,20 @@ test("a fail uses the judgement captured by the hook without requiring a flag", 
   const box = fixture(t);
   editForReview(box);
   box.prepare();
-  box.ask("code-reviewer", reply("資安邊界：是，改動權限檢查", ["- F1 [P2] src/lib.js:2 — 依據；影響；最小修正方向"]));
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "fix F1"]).status, 0);
+  box.ask("code-reviewer", reply("資安邊界：是，改動權限檢查", ["- F1 [High] src/lib.js:2 — 依據；影響；最小修正方向"]));
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "[High] fix F1"]).status, 0);
   assert.equal(box.stateJson().reviews.at(-1).security_boundary, "yes");
 });
 
-test("a security brief comes only after the code review passed, is independent of it, and has its own checklist and report format", (t) => {
+test("a security brief never comes before a code brief, is independent of the code review, and has its own checklist and report format", (t) => {
   const box = fixture(t);
   editForReview(box);
-  box.prepare();
-  const early = box.cli(["review-mark", "--prepare", "--role", "security"]);
+  const early = box.prepare(["--role", "security"]);
   assert.notEqual(early.status, 0);
   assert.match(early.json.errors[0], /code review/);
-  box.ask("code-reviewer", reply("資安邊界：是，改動權限檢查", ["- F1 [P3] src/lib.js:1 — 命名；可讀性；改名"]));
-  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "已處理 F1 之外的項目；F1 為 P3 不修"]).status, 0);
+  box.prepare();
+  box.ask("code-reviewer", reply("資安邊界：是，改動權限檢查", ["- F1 [Low] src/lib.js:1 — 命名；可讀性；改名"]));
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "已處理 F1 之外的項目；F1 為 Low 不修"]).status, 0);
   const prepared = box.cli(["review-mark", "--prepare", "--role", "security"]);
   assert.equal(prepared.status, 0, JSON.stringify(prepared.json));
   assert.deepEqual(prepared.json.briefs.map((brief) => brief.role), ["security"]);
@@ -988,7 +1010,7 @@ test("a security brief comes only after the code review passed, is independent o
   assert.match(brief.text.split("\n")[0], /^review-brief: [0-9a-f]{12}-security$/);
   assert.match(brief.text, /security-reviewer 檢查表/);
   assert.ok(brief.text.includes(SPEC));
-  assert.ok(!brief.text.includes("F1 [P3] src/lib.js:1"), "the code review's findings do not reach the security reviewer");
+  assert.ok(!brief.text.includes("F1 [Low] src/lib.js:1"), "the code review's findings do not reach the security reviewer");
   assert.ok(!brief.text.includes("已處理 F1"), "nor its summary");
   assert.ok(!brief.text.includes("資安邊界：是／否"), "the closing line is the code reviewer's");
   assert.equal(dispatched(box.dispatch("security-reviewer")).prompt, brief.text);
@@ -1018,7 +1040,7 @@ test("prepare generates a unified diff patch file in blobs, scopes delta rounds,
   assert.match(patchText, /--- a\/src\/util\.js\n\+\+\+ \/dev\/null/);
   assert.match(patchText, /-export function helper/);
 
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 fix lib", "--security-boundary", "no"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "[High] F1 fix lib", "--security-boundary", "no"]).status, 0);
   assert.equal(readdirSync(baseDir).some((name) => name.endsWith(".patch")), false, "recording result removes the completed round's patch");
 
   box.write("src/lib.js", "export function compute(value) {\n  return value + 20;\n}\n");

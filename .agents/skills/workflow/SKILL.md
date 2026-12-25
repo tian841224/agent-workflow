@@ -12,6 +12,8 @@ description: "修改程式、測試、設定或 agent 指令文件時使用；�
 
 review 已 `--prepare`、尚未記錄結果，或 Claude Code 的背景 subagent、背景 `final-check` 執行中時，hook 先放行回合，此時不宣告完成。
 
+Claude Code 與 Codex 在 agent 執行 `git commit` 前用同一組條件檢查（`review-guard`），不符合就擋下，審查或檢查進行中也擋：commit 之後審查範圍會變成空的，無法補審。使用者要求先 commit 未完成的修改，或要 commit 的是使用者自己的修改時，先單獨執行 `pause` 並寫明原因，再 commit。
+
 ## 流程
 
 同一分支與工作樹只由一個主對話及其 subagent 開發。不同修改要並行時，各用獨立分支，工作樹放在主專案內的 `.worktrees/<名稱>/`。建立前從主專案用 `git check-ignore` 確認路徑已忽略，在目標工作樹開啟對話，修改前確認 SessionStart 已建立或沿用該工作樹的基準。核對主對話、subagent（含 reviewer）與收尾指令都指向該分支及工作樹。不用 shell 切換目錄代替在目標工作樹開啟對話：Claude Code 主對話 `cd` 到專案內的目錄後，hook 的工作目錄會跟著改變，subagent 的 `cd` 則不延續，其他平台未必相同。若 Hook 列出不同工作樹，依提示核對目標分支與路徑，在實際修改的工作樹完成審查與檢查。

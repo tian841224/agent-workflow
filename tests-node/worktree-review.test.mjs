@@ -65,6 +65,7 @@ test("review skip from a previous version cannot clear SQL even after a document
   const state = JSON.parse(readFileSync(box.stateFile(), "utf8"));
   const { fingerprint, check_fingerprint, at } = state.reviews[0];
   state.reviews = [{ kind: "skip", reason: "舊版略過", fingerprint, check_fingerprint, at }];
+  delete state.review_prepared_at;
   writeFileSync(box.stateFile(), JSON.stringify(state));
   assert.notEqual(box.pass().status, 0);
   assert.match(box.stop().reason, /不可略過 review/);
@@ -115,7 +116,7 @@ test("review-mark --result needs a --prepare taken at the current code and docum
 });
 
 // One round of review that found something to fix, on a new version of the code.
-const failedRound = (box, n) => { box.write("src/app.js", `export const value = ${n};\n`); const prepared = box.cli(["review-mark", "--prepare", "--spec", box.specFile]); assert.equal(prepared.status, 0, prepared.stdout); return box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", `finding ${n}`]); };
+const failedRound = (box, n) => { box.write("src/app.js", `export const value = ${n};\n`); const prepared = box.cli(["review-mark", "--prepare", "--spec", box.specFile]); assert.equal(prepared.status, 0, prepared.stdout); return box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", `[High] finding ${n}`]); };
 
 test("after three failed rounds the next review needs a spec the user has confirmed again", (t) => {
   const box = sandbox(t);
@@ -146,7 +147,7 @@ test("after three failed rounds the next review needs a spec the user has confir
   const accepted = box.cli(["review-mark", "--prepare", "--spec", redesigned, "--reconfirmed", "使用者同意改用新設計"]);
   assert.equal(accepted.status, 0, accepted.stdout);
   assert.match(accepted.json.briefs[0].text, /使用者重新確認的規格/);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "f1"]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "[High] f1"]).status, 0);
   writeFileSync(box.specFile, "使用者重新確認的規格\n");
   failedRound(box, 6);
   assert.match(failedRound(box, 7).json.next, /停止修補/, "the count started over");
@@ -158,13 +159,13 @@ test("two reviewers that fail the same version count as one round, and a passed 
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   assert.equal(box.review("ok", "pass", "yes").status, 0);
-  assert.equal(box.securityReview("hole", "fail").status, 0);
+  assert.equal(box.securityReview("[High] hole", "fail").status, 0);
   for (const n of [3, 4]) {
     box.write("src/app.js", `export const value = ${n};\n`);
     assert.equal(box.prepare().status, 0);
     assert.equal(box.prepare(["--role", "security"]).status, 0);
-    const code = box.cli(["review-mark", "--result", "fail", "--security-boundary", "yes", "--summary", "f"]);
-    const security = box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "s"]);
+    const code = box.cli(["review-mark", "--result", "fail", "--security-boundary", "yes", "--summary", "[High] f"]);
+    const security = box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "[High] s"]);
     for (const result of [code, security]) assert.equal(result.status, 0, result.stdout);
     assert.equal(/停止修補/.test(code.json.next ?? ""), n === 4, `version ${n}`);
   }
@@ -287,6 +288,28 @@ test("digestsAtCommit answers every path after one with a line break, and reads 
   assert.equal(digests.get("z.txt"), "761d1fb145ca8c7130231412276df60f34dd34554c4d174b973a45e3222475a9");
 });
 
+test("digestsAtCommit and baselineCopies answer for every file and submodule also when asked for names that git does not check out", async (t) => {
+  const box = sandbox(t);
+  const { baselineCopies, digestsAtCommit, DELETED } = await sourceModule("src/worktree-state.ts");
+  const blob = box.git("rev-parse", "HEAD:src/app.js");
+  const entries = [`100644 blob ${blob}\ta.js`, `160000 commit ${"1".repeat(40)}\tsub`, ""];
+  const made = spawnSync("git", ["-C", box.repo, "mktree", "-z"], { encoding: "utf8", input: entries.join("\0") });
+  assert.equal(made.status, 0, made.stderr);
+  const commit = box.git("commit-tree", made.stdout.trim(), "-m", "names");
+  const absent = ["../outside.js", "../repo/a.js", "src/../../repo/a.js", "src/..", ".git/config", ":(x)a.js", "none\n.js", ...process.platform === "win32" ? ["..\\repo\\a.js", "C:x.js", "éé:x.js", "\\\\host.invalid\\share\\x.js"] : ["/outside.js"]];
+  // Each on its own, since one such name can hide what another does.
+  for (const name of absent) {
+    const digests = digestsAtCommit(box.repo, commit, [name, "a.js", "sub"]);
+    assert.equal(digests.get(name), DELETED, name);
+    // sha256 of "export const value = 1;\n", and of "gitlink:<commit>:" followed by the sha256 of nothing
+    assert.equal(digests.get("a.js"), "5d8f65d2774e206bc9f7a7a4ad39ca2dc563b5c31e46ab57ef4874961237ce29", name);
+    assert.equal(digests.get("sub"), "c6afc9ae4b8069e43fbe4719245b929f5d62eaa9232b4a531db90967a9d1accd", name);
+    const copies = baselineCopies(box.state, box.repo, commit, [name, "a.js"]);
+    assert.deepEqual([...copies.keys()], ["a.js"], name);
+    assert.equal(readFileSync(copies.get("a.js"), "utf8"), "export const value = 1;\n", name);
+  }
+});
+
 test("a document that only mentions the changed path is listed in the brief, and the stop-check block does not carry it", (t) => {
   const box = sandbox(t);
   box.write("docs/design/03-party.md", "# 03 Party\n\nOwner of internal/party/ package.\n");
@@ -358,7 +381,7 @@ test("a fail corrected in documents and tests alone is closed by a self review, 
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.write("db/change.sql", "ALTER TABLE users ADD name TEXT;\n");
-  assert.equal(box.review("F1 缺少邊界測試、F2 文件沒更新", "fail").status, 0);
+  assert.equal(box.review("[High] F1 缺少邊界測試、F2 文件沒更新", "fail").status, 0);
   assert.match(box.cli(["review-mark", "--skip-reason", "沒有修改"]).json.errors[0], /db\/change\.sql/, "nothing was corrected yet");
   box.write("src/app.test.js", "// 邊界測試\n");
   box.write("tests/helpers/data.js", "export const rows = [];\n");
@@ -383,7 +406,7 @@ test("a self review is refused when the correction reaches the product or a prot
     box.start();
     box.write("src/app.js", "export const value = 2;\n");
     box.write("db/change.sql", "ALTER TABLE users ADD name TEXT;\n");
-    assert.equal(box.review("F1", "fail").status, 0);
+    assert.equal(box.review("[High] F1", "fail").status, 0);
     box.write("src/app.test.js", "// test\n");
     box.write(path, content);
     assert.notEqual(box.cli(["review-mark", "--skip-reason", "只補測試"]).status, 0, name);
@@ -421,11 +444,38 @@ test("a review prepared at the current change and not yet recorded lets the stop
   assert.match(held.reason, /連續第 1 次擋下/);
 });
 
+test("a code review once prepared has to be answered: neither a self review nor a later edit takes its place", (t) => {
+  const waiting = /最近一次準備的 code review 還沒有記錄結果/;
+  for (const [name, before, after] of [
+    ["the first change", () => {}, (box) => box.write("src/app.js", "export const value = 3;\n")],
+    ["after an earlier self review", (box) => { assert.equal(box.cli(["review-mark", "--skip-reason", "小修改"]).status, 0); box.write("src/app.js", "export const value = 4;\n"); }, (box) => box.write("src/app.js", "export const value = 5;\n")],
+    ["after an earlier pass, on a document edit", (box) => { assert.equal(box.review().status, 0); box.write("docs/modules/app.md", `${MODULE_DOC}\n一\n`); }, (box) => box.write("docs/modules/app.md", `${MODULE_DOC}\n二\n`)],
+    ["on the version it was prepared for", () => {}, () => {}],
+    ["after an earlier pass on the same version", (box) => { assert.equal(box.review().status, 0); }, () => {}]
+  ]) {
+    const box = sandbox(t);
+    box.start();
+    box.write("src/app.js", "export const value = 2;\n");
+    before(box);
+    assert.equal(box.prepare().status, 0, name);
+    after(box);
+    const refused = box.cli(["review-mark", "--skip-reason", "小修改"]);
+    assert.notEqual(refused.status, 0, name);
+    assert.match(refused.json.errors[0], /code-reviewer 的結果還沒有記錄/, name);
+    assert.doesNotMatch(refused.json.errors[0], /security|carry-code/, `${name}: no security review is involved`);
+    assert.match(box.pass().json.errors[0], /缺少：code。/, name);
+    assert.match(box.start({ source: "resume" }).hookSpecificOutput.additionalContext, waiting, name);
+    assert.equal(box.review().status, 0, name);
+    assert.equal(box.pass().status, 0, `${name}: its result settles it`);
+    assert.equal(blocked(box.stop()), false, name);
+  }
+});
+
 test("a prepared review no longer counts as in progress once the code or a document changed, or a result was recorded", (t) => {
   for (const after of [
     (box) => box.write("src/app.js", "export const value = 3;\n"),
     (box) => box.write("docs/modules/app.md", `${MODULE_DOC}\nmore\n`),
-    (box) => assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "F1 要修", "--security-boundary", "no"]).status, 0)
+    (box) => assert.equal(box.cli(["review-mark", "--result", "fail", "--summary", "[High] F1 要修", "--security-boundary", "no"]).status, 0)
   ]) {
     const box = sandbox(t);
     box.start();
@@ -524,7 +574,7 @@ test("review-mark --summary needs --result, and only a pass satisfies condition 
   assert.match(missing.json.errors[0], /\n用法範例：agent-workflow review-mark --result pass --summary/, "a wrong argument ends with the right way to call it");
   assert.notEqual(box.cli(["review-mark", "--result", "maybe", "--summary", "x"]).status, 0, "only pass or fail");
   assert.notEqual(box.cli(["review-mark", "--prepare", "--result", "pass"]).status, 0, "--result belongs to --summary");
-  const failed = box.review("P1 in src/app.js", "fail");
+  const failed = box.review("[High] in src/app.js", "fail");
   assert.equal(failed.status, 0, failed.stdout + failed.stderr);
   assert.equal(failed.json.result, "fail");
   const held = box.stop();
@@ -546,7 +596,7 @@ test("a fail recorded after a pass at the same code takes the pass back", (t) =>
   box.start();
   box.write("src/app.js", "export const value = 2;\n");
   box.review("first look", "pass");
-  box.review("second reviewer found a P1", "fail");
+  box.review("[High] second reviewer found a hole", "fail");
   assert.notEqual(box.pass().status, 0, "final-check is refused once the latest review is a fail");
   assert.equal(box.stop().decision, "block");
 });

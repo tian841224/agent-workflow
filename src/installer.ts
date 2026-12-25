@@ -1127,5 +1127,5 @@ export function uninstall(options: InstallOptions): number {
   }
   if (!options.dryRun && existsSync(join(state, "runtime"))) rmSync(join(state, "runtime"), { recursive: true, force: true });
   if (!options.dryRun) rmSync(managedPath);
-  output({ ok: true, removed, preserved: ["projects", "worktrees", "skills", "migrations"] }); return 0;
+  output({ ok: true, removed, preserved: ["projects", "worktrees", "review-history", "skills", "migrations"] }); return 0;
 }

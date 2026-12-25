@@ -100,7 +100,7 @@ node dist/agent-workflow.mjs install --skills model-upgrade,project-planning
 
 - 重跑 `npm run setup`（或 `agent-workflow repair`）即更新；`retired_skills` 列出的舊技能與舊版 hooks 會一併移除，使用者改過的檔案保留。
 - 從舊版升級時，舊的 task 資料夾與共用記憶原樣保留、不再讀取，可以自行刪除。
-- `agent-workflow uninstall` 移除未被修改的共用與平台入口受管區塊、平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態與備份。
+- `agent-workflow uninstall` 移除未被修改的共用與平台入口受管區塊、平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態、審查紀錄與備份。
 - 加上 `--dry-run` 只列出會做的事，不寫入。
 
 ## 選用的上游整合
@@ -124,6 +124,7 @@ node dist/agent-workflow.mjs install --skills model-upgrade,project-planning
     |-- managed-runtime.json 安裝版本、雜湊與受管檔案紀錄
     |-- runtime/             已安裝的 CLI 與 hook bundle、adapters manifest、用詞 policy
     |-- worktrees/           每個工作樹的基準快照、最後檢查、review 與暫停紀錄
+    |-- review-history/      每次審查結果與自審的紀錄，不會自動刪除
     |-- scratch/             final-check 執行中的暫存目錄（結束即刪除）
     `-- migrations/          安裝時替換技能前的備份
 ```

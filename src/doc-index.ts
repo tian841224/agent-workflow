@@ -2,9 +2,9 @@
 // the review brief show. A card is the frontmatter that makes a
 // Markdown file findable (`covers`, with a `description`); `doc_type` is optional and only opts the document
 // in to the workflow's section format.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
-import { JsonObject, isWithin, normalizeRepoPath } from "./core.js";
+import { JsonObject, isWithin, normalizeRepoPath, safeToOpen } from "./core.js";
 
 // Repo-wide overviews are candidates, not implicit reads: Lookup lists them without matching covers.
 export const OVERVIEW_TYPES = ["architecture", "glossary"];
@@ -192,14 +192,15 @@ function unindexedCandidates(root: string, docRoot: string, visitLimit: number, 
 }
 
 // Keys by tier: full paths, then directory paths, then directory names. A directory given as a path
-// (trailing slash, or a directory on disk) is itself the directory, not a file in its parent.
+// (trailing slash, or a directory on disk) is itself the directory, not a file in its parent. A link counts as a file and is
+// not followed: the edit hint looks a path up before the user approves the edit.
 // A root-level file has no directory to name, so it yields no key.
 function unindexedKeys(root: string, requested: string[]): string[][] {
   const tiers: string[][] = [[], [], []];
   for (const raw of requested) {
     const path = posix.normalize(raw.replaceAll("\\", "/").replace(/^\.\//, ""));
     let isDirectory = raw.endsWith("/") || raw.endsWith("\\");
-    if (!isDirectory) try { isDirectory = statSync(join(root, path)).isDirectory(); } catch { /* a path that no longer exists is a file */ }
+    if (!isDirectory) try { const at = safeToOpen(root, path); isDirectory = at !== undefined && lstatSync(at).isDirectory(); } catch { /* a path that no longer exists is a file */ }
     const directory = isDirectory ? path.replace(/\/+$/, "") : posix.dirname(path);
     if (directory === ".") continue;
     if (!isDirectory) tiers[0].push(path);

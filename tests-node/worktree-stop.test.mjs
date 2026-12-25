@@ -139,7 +139,7 @@ test("final-check is refused until the review has passed, and names the roles th
   assert.equal(none.json.valid, false);
   assert.match(none.json.errors[0], /缺少：code。/);
   assert.equal(existsSync(join(box.repo, "ran.txt")), false, "no command runs before the review passes");
-  assert.equal(box.review("P1 found", "fail").status, 0);
+  assert.equal(box.review("[High] found", "fail").status, 0);
   assert.match(box.cli(["final-check", "--command", "node check.js"], { env: witness }).json.errors[0], /缺少：code。/, "a failed review does not count");
   assert.equal(box.review("reviewed", "pass", "yes").status, 0);
   const codeOnly = box.cli(["final-check", "--command", "node check.js"], { env: witness });
@@ -412,7 +412,7 @@ test("check records an older version left in the state file are ignored and neve
   assert.equal(result.decision, "block", "a check-run pass of an older version is not a final-check");
   assert.match(result.reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/);
   assert.doesNotMatch(result.reason, /check-run/);
-  assert.equal(box.prepare().status, 0);
+  assert.equal(box.review().status, 0);
   assert.equal(box.pass().status, 0);
   assert.equal(blocked(box.stop()), false);
 });
@@ -687,6 +687,7 @@ test("a final-check run through a symlinked --cwd uses the real repository root 
   const failed = box.cli(["final-check", "--cwd", link, "--command", "node check.js"], { env: { CHECK_EXIT: "3" } });
   assert.equal(failed.status, 3, failed.stdout + failed.stderr);
   assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile, "--cwd", link]).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "no", "--cwd", link]).status, 0);
   assert.equal(JSON.parse(readFileSync(box.stateFile(), "utf8")).worktree, fs.realpathSync.native(box.repo), "the state is the real repository's, whatever the --cwd spelling");
   const result = box.stop();
   assert.equal(result.decision, "block");
