@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { JsonObject, git, hookSessionId, normal, now, readJson, safeToOpen, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { JsonObject, git, gitAccepts, hookSessionId, normal, now, readJson, safeToOpen, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
 import { lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { isCiFile, isTestFile, isTestSource } from "./test-plan.js";
@@ -133,7 +133,7 @@ function insideSkill(repo: string, path: string, knownSkills: Set<string>): bool
 }
 // A skill file under any spelling of SKILL.md, also on a case-sensitive filesystem.
 function hasSkillFile(repo: string, directory: string): boolean {
-  const file = safeToOpen(repo, join(directory, "SKILL.md"));
+  const file = safeToOpen(repo, posix.join(directory, "SKILL.md"));
   if (!file) return false;
   try { return readdirSync(dirname(file), { withFileTypes: true }).some((item) => item.isFile() && item.name.toLowerCase() === "skill.md"); } catch { return false; }
 }
@@ -679,11 +679,16 @@ function objectHeader(line: string): { type: string; size: number } | undefined 
 // one git per path. With a copyLimit the sizes come first (--batch-check) and only blobs within the limit are
 // read; a larger blob or a non-blob is reported without content. Requests are lines, so a path holding a line
 // break is not sent (it would split the request and shift every answer after it) and comes back as "skipped".
-// A gitlink's commit lives in the submodule, so it reads as "missing".
+// A gitlink's commit lives in the submodule, so it reads as "missing". So does a name git
+// does not accept, which is not sent.
 function readCommitObjects(repo: string, commit: string, paths: string[], copyLimit?: number): Map<string, CommitObject | "missing" | "skipped"> {
   const result = new Map<string, CommitObject | "missing" | "skipped">();
   const requests: string[] = [];
-  for (const path of paths) { if (/[\r\n]/.test(path)) result.set(path, "skipped"); else requests.push(path); }
+  for (const path of paths) {
+    if (!gitAccepts(path)) result.set(path, "missing");
+    else if (/[\r\n]/.test(path)) result.set(path, "skipped");
+    else requests.push(path);
+  }
   if (!commit) { for (const path of requests) result.set(path, "missing"); return result; }
   const run = (mode: "--batch-check" | "--batch", list: string[]): Buffer => {
     const done = spawnSync("git", ["-C", repo, "cat-file", mode], { input: list.map((path) => `${commit}:${path}\n`).join(""), maxBuffer: 1024 * 1024 * 1024 });
@@ -724,9 +729,9 @@ export function digestsAtCommit(repo: string, commit: string, paths: string[]): 
     } else if (found === "missing") result.set(path, DELETED);
     else result.set(path, found.content ? sha256(found.content) : DIRECTORY);
   }
-  const unresolved = paths.filter((path) => result.get(path) === DELETED);
+  const unresolved = paths.filter((path) => result.get(path) === DELETED && gitAccepts(path));
   if (unresolved.length) {
-    const listed = git(repo, ["ls-tree", "-z", commit, "--", ...unresolved]);
+    const listed = git(repo, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", ...unresolved]);
     for (const entry of listed.status === 0 ? listed.stdout.split("\0") : []) {
       const match = /^160000 commit ([0-9a-f]+)\t(.*)$/s.exec(entry);
       if (match) result.set(match[2], gitlinkDigest(match[1], ""));

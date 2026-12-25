@@ -1,11 +1,12 @@
 // The paths the hooks look at before the user has approved anything: those a tool call names and those of the worktree itself.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { recordPaths, sandbox } from "./helpers/worktree.mjs";
+import { sourceModule } from "./source-module.mjs";
 
 const windows = process.platform === "win32";
 const NETWORK = ["\\\\host.invalid\\share\\notes.js", "//host.invalid/share/notes.js", "\\\\?\\UNC\\host.invalid\\share\\notes.js", "\\\\.\\UNC\\host.invalid\\share\\notes.js"];
@@ -169,23 +170,98 @@ test("files reviewed before are not looked for through a link to a network path 
   }
 });
 
-test("a file name with a backslash in it does not get a link to a network path followed", { skip: !windows && "elsewhere a backslash is part of the name" }, (t) => {
-  const { box, lib } = replaced(t);
-  // Such a commit cannot be checked out on Windows, but git still lists its files, as deleted.
-  const names = ["lib\\a.js", "lib\\deep\\notes.md"], blob = box.git("rev-parse", "HEAD:src/app.js");
-  const made = spawnSync("git", ["-C", box.repo, "mktree", "-z"], { encoding: "utf8", input: names.map((name) => `100644 blob ${blob}\t${name}\0`).join("") });
-  assert.equal(made.status, 0, made.stderr);
-  box.git("update-ref", "HEAD", box.git("commit-tree", made.stdout.trim(), "-m", "names"));
+// Moves to a commit with these file names. It cannot be checked out, but git still lists its files, as deleted.
+const listed = (box, names) => {
+  const tree = (entries) => {
+    const made = spawnSync("git", ["-C", box.repo, "mktree", "-z"], { encoding: "utf8", input: entries.map((entry) => `${entry}\0`).join("") });
+    assert.equal(made.status, 0, made.stderr);
+    return made.stdout.trim();
+  };
+  const blob = box.git("rev-parse", "HEAD:src/app.js");
+  const entry = (name) => name.split("/").reduceRight((inner, part) => `${inner ? `040000 tree ${tree([inner])}` : `100644 blob ${blob}`}\t${part}`, "");
+  box.git("update-ref", "HEAD", box.git("commit-tree", tree(names.map(entry)), "-m", "names"));
   box.git("read-tree", "--empty");
-  assert.match(box.git("status", "--porcelain=v1", "-z"), /D  lib\\a\.js/);
+  const status = box.git("status", "--porcelain=v1", "-z").split("\0");
+  for (const name of names) assert.ok(status.includes(`D  ${name}`), name);
+};
+
+// What the hooks recorded for these names at the commit HEAD is on now.
+const baselineOf = (box, names) => {
+  const { baseline } = JSON.parse(readFileSync(box.stateFile(), "utf8"));
+  assert.equal(baseline.head_sha, box.git("rev-parse", "HEAD"));
+  return names.map((name) => baseline.file_digests[name]);
+};
+
+test("a name is refused only when git refuses it too, and always when it leads out of the worktree or into git's directory", async (t) => {
+  const box = sandbox(t);
+  const { gitAccepts } = await sourceModule("src/core.ts");
+  const blob = box.git("rev-parse", "HEAD:src/app.js");
+  const inGit = (name) => spawnSync("git", ["-C", box.repo, "update-index", "--add", "--replace", "--cacheinfo", "100644", blob, name], { encoding: "utf8", env: box.env }).status === 0;
+  const accepted = ["src/a.js", "..inside.js", ".github/a.yml", ".gitignore", ".gitmodules", "a..b.js", "a b.js", "中文.js", "[id].js", "x.git/a.js", "git~2/a.js"];
+  const refused = ["../outside.js", "../repo/a.js", "src/../../outside.js", "src/../a.js", "src/..", "./a.js", "/etc/x", "a//b.js", ".git/config", ".GIT/config", "sub/.git/config", ".git./config", ".git /config", "git~1/config", "git~1 /config"];
+  // Characters and endings that only Windows reads as something else than a part of the name.
+  (windows ? refused : accepted).push("..\\outside.js", "a\\b.js", "C:x.js", "éé:x.js", "\\\\host.invalid\\share\\x.js", "lib./a.js", "lib /a.js", "a.js.", "a\nb.js", "a\rb.js");
+  for (const name of accepted) assert.deepEqual([gitAccepts(name), inGit(name)], [true, true], name);
+  for (const name of refused) assert.deepEqual([gitAccepts(name), inGit(name)], [false, false], name);
+});
+
+test("a file name that git does not check out is not opened", (t) => {
+  const box = sandbox(t);
+  box.start();
+  const repo = realpathSync.native(box.repo), inside = "..inside.js";
+  const kept = ["../outside.js", ".git/config"].map((path) => resolve(repo, path).toLowerCase());
+  writeFileSync(join(repo, "..", "outside.js"), "outside\n");
+  box.write(inside, "inside\n");
+  const names = ["../outside.js", "../repo/..inside.js", "src/../../outside.js", ".git/config", "src/.git/config"];
+  const read = [inside];
+  if (windows) names.push("..\\outside.js", "src\\..\\..\\outside.js", ".git\\config", "git~1/config");
+  else {
+    // Elsewhere a backslash is part of the name, so this is a file in the worktree.
+    read.push("..\\outside.js");
+    box.write("..\\outside.js", "inside\n");
+  }
+  listed(box, [...names, ...read]);
+  const opened = recordPaths(box);
+  for (const [hook, call] of [...everyHook(box), ["a review", () => box.prepare()]]) {
+    call();
+    const paths = opened();
+    if (hook === "a new session") for (const path of read) assert.ok(paths.some((item) => item.path === join(repo, path)), path);
+    assert.deepEqual(paths.filter(({ call: by, path }) => by === "git" ? names.includes(path) : kept.includes(resolve(repo, path).toLowerCase())), [], hook);
+  }
+  assert.deepEqual(baselineOf(box, names), names.map(() => "deleted"));
+  assert.deepEqual(Object.keys(statuses(box)).filter((path) => names.includes(path)), [], "missing in the old commit and in the worktree, so not a change");
+});
+
+test("a file name that stands for the worktree itself does not send the hooks round in circles", (t) => {
+  const box = sandbox(t);
+  box.start();
+  const names = ["src/..", "../repo", ...windows ? ["src\\.."] : []];
+  listed(box, names);
+  for (const [name, call] of everyHook(box)) assert.doesNotThrow(call, name);
+  assert.deepEqual(baselineOf(box, names), names.map(() => "deleted"));
+});
+
+test("a file name that is a network path is not handed to git, which would look for it there", { skip: !windows && "a network path is a Windows notion" }, (t) => {
+  const box = sandbox(t);
+  box.start();
+  listed(box, ["\\\\host.invalid\\share\\x.js", "\\\\host.invalid\\share\\odd\r.js"]);
+  const opened = recordPaths(box);
+  for (const [hook, call] of [...everyHook(box), ["a review", () => box.prepare()]]) {
+    call();
+    assert.deepEqual(opened().filter(({ path }) => path.includes("host.invalid")), [], hook);
+  }
+});
+
+test("a file name that Windows reads as one below a link to a network path does not get the link followed", { skip: !windows && "elsewhere these characters are part of the name" }, (t) => {
+  const { box, lib } = replaced(t);
+  const names = ["lib\\a.js", "lib\\deep\\notes.md", "lib./b.js"];
+  listed(box, names);
   const opened = recordPaths(box, { link: lib });
   for (const [name, call] of everyHook(box)) {
     call();
-    // Git is asked for these names in a commit, not in the worktree.
-    const paths = opened().filter(({ call, path }) => call !== "git" || !names.includes(path));
-    if (name === "a new session") assert.ok(looked(paths, "lib"));
-    assert.deepEqual(followed(paths, ["lib"]), [], name);
+    assert.deepEqual(followed(opened(), ["lib", "lib."]), [], name);
   }
+  assert.deepEqual(baselineOf(box, names), names.map(() => "deleted"));
 });
 
 test("a local link in front of one that leads to a network path does not get it followed either", { skip: !windows && "a network path is a Windows notion" }, (t) => {

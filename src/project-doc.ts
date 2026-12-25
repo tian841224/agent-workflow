@@ -3,7 +3,7 @@
 // block of the architecture document. Lookup can mark the returned documents as seen in this session.
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { git, isWithin, option, output, realPathOf, stateRoot, writeAtomic, type OptionValue } from "./core.js";
+import { git, gitAccepts, isWithin, option, output, realPathOf, stateRoot, writeAtomic, type OptionValue } from "./core.js";
 import { applyIndex, architectureDocs, cardWarnings, checkDocument, docs, indexLines, lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { linkedWithin } from "./path-guard.js";
 import { lookupHistory, withWorktreeState, worktreeRoot } from "./worktree-state.js";
@@ -26,7 +26,7 @@ export function projectDoc(options: Options): number {
   if (!["Lookup", "List", "Stale"].includes(action)) throw new Error(`unsupported project-doc action: ${action || "(none)"}; expected Lookup, Check, List, Stale or Index`);
   const result = docs(root, docRoot);
   if (action === "List") { output(result); return 0; }
-  if (action === "Stale") { output(result.filter((item) => { const rel = relative(root, String(item.path)); const covered = Array.isArray(item.covers) ? item.covers.map(String) : []; const docTime = Number(git(root, ["log", "-1", "--format=%ct", "--", rel]).stdout || 0); const codeTime = covered.length ? Number(git(root, ["log", "-1", "--format=%ct", "--", ...covered]).stdout || 0) : 0; return codeTime > docTime; })); return 0; }
+  if (action === "Stale") { output(result.filter((item) => { const rel = relative(root, String(item.path)); const covered = Array.isArray(item.covers) ? item.covers.map(String).filter((cover) => gitAccepts(cover.replace(/\/$/, ""))) : []; const docTime = Number(git(root, ["log", "-1", "--format=%ct", "--", rel]).stdout || 0); const codeTime = covered.length ? Number(git(root, ["log", "-1", "--format=%ct", "--", ...covered]).stdout || 0) : 0; return codeTime > docTime; })); return 0; }
   const requested = paths(options);
   const found = { ...lookupDocs(root, docRoot, requested, result), ...relatedUnindexed(root, docRoot, requested) };
   // Without a session identity a manual lookup must not silence another editor's hints. Only mark returned

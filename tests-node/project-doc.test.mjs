@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixtureTemp } from "./helpers/temp.mjs";
+import { recordPaths, sandbox } from "./helpers/worktree.mjs";
 import { sourceModule } from "./source-module.mjs";
 
 const cli = join(process.cwd(), "dist", "agent-workflow.mjs");
@@ -511,4 +512,21 @@ test("a card that covers a root-level tool file such as Makefile is routed by Lo
   const root = fixture("covers-makefile", { "docs/modules/build.md": "---\ndescription: 建置與檢查流程\ncovers:\n  - Makefile\n  - .github/workflows/\n---\n\n# Build\n" });
   assert.deepEqual(lookup(root, "Makefile").docs.map((doc) => doc.path.replaceAll("\\", "/").replace(/^.*\/docs\//, "docs/")), ["docs/modules/build.md"]);
   assert.equal(lookup(root, ".github/workflows/ci.yml").docs.length, 1);
+});
+
+test("Stale compares a document with the files it covers, and does not look for a path that leads out of the repository", (t) => {
+  const box = sandbox(t);
+  const card = (covers) => "---\ndoc_type: module\ncovers:\n" + covers.map((path) => "  - " + JSON.stringify(path) + "\n").join("") + "---\n\n# Module\n";
+  // The last one is a network path on Windows, where git would connect to its host.
+  const outside = ["../outside.js", ".git/config", "//host.invalid/share/x.js"];
+  outside.forEach((path, index) => box.write("docs/modules/outside" + index + ".md", card([path, "src/"])));
+  box.write("docs/modules/fresh.md", card(["check.js"]));
+  const commit = (date) => { box.env.GIT_COMMITTER_DATE = date; box.git("add", "-A"); box.git("commit", "-qm", date); };
+  commit("2031-01-01T00:00:00Z");
+  box.write("src/app.js", "export const value = 2;\n");
+  commit("2032-01-01T00:00:00Z");
+  const opened = recordPaths(box);
+  const listed = box.cli(["project-doc", "--action", "Stale", "--repo-root", box.repo]).json.map(({ path }) => path.split(/[\\/]/).at(-1));
+  assert.deepEqual(listed.filter((name) => name !== "app.md").sort(), ["outside0.md", "outside1.md", "outside2.md"]);
+  assert.deepEqual(opened().filter(({ path }) => outside.includes(path)), []);
 });

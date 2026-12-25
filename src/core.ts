@@ -225,14 +225,26 @@ export function namedPath(cwd: string, path: string, entryOnly = false): { path:
   return undefined;
 }
 
-// The full path of one in the worktree, or undefined when a link on the way to it leads to another network share, so that it is
-// not to be opened. It is not replaced by the place its links lead to: a link made on a file server names a drive of the server.
-// Hardly any path has a link, so only those that do are walked.
+// Whether git lets a file have this name. A commit can hold others (`../x`, `src/..`, `.git/config`, a network path on Windows):
+// git does not check them out, but still lists them as deleted. Such a name leads out of the worktree or into git's own directory,
+// and one of them can end a git query for many files without an answer, so it is neither opened nor handed to git. The name alone
+// decides, as it does for git, not where it would lead. Only Windows gives a backslash, a colon, or a dot or space at the end of a
+// part another meaning. Git refuses a few more names there (`aux.js`, `a*b`), which lead nowhere.
+const GIT_DIRECTORY = /^(?:\.git|git~1)[. ]*$/i;
+export function gitAccepts(path: string): boolean {
+  const windows = process.platform === "win32";
+  if (windows && /[\\:\r\n]/.test(path)) return false;
+  return path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && !GIT_DIRECTORY.test(part) && !(windows && /[. ]$/.test(part)));
+}
+
+// The full path of a file in the worktree, or undefined when it is not to be opened: git does not accept its name, or a link on the
+// way to it leads to another network share. The path is not replaced by the place its links lead to: a link made on a file server
+// names a drive of the server. Hardly any path has a link, so only those that do are walked.
 export function safeToOpen(repo: string, path: string): string | undefined {
+  if (!gitAccepts(path)) return undefined;
   const written = join(repo, path);
   let at = repo;
-  // Split as the system does: on Windows git may list a name with a backslash in it, which opens as a directory and a file.
-  for (const part of relative(repo, dirname(written)).split(sep)) {
+  for (const part of path.split("/").slice(0, -1)) {
     at = join(at, part);
     if (isLink(at)) return namedPath(repo, written, true)?.opened ? written : undefined;
   }

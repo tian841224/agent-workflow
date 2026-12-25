@@ -288,6 +288,28 @@ test("digestsAtCommit answers every path after one with a line break, and reads 
   assert.equal(digests.get("z.txt"), "761d1fb145ca8c7130231412276df60f34dd34554c4d174b973a45e3222475a9");
 });
 
+test("digestsAtCommit and baselineCopies answer for every file and submodule also when asked for names that git does not check out", async (t) => {
+  const box = sandbox(t);
+  const { baselineCopies, digestsAtCommit, DELETED } = await sourceModule("src/worktree-state.ts");
+  const blob = box.git("rev-parse", "HEAD:src/app.js");
+  const entries = [`100644 blob ${blob}\ta.js`, `160000 commit ${"1".repeat(40)}\tsub`, ""];
+  const made = spawnSync("git", ["-C", box.repo, "mktree", "-z"], { encoding: "utf8", input: entries.join("\0") });
+  assert.equal(made.status, 0, made.stderr);
+  const commit = box.git("commit-tree", made.stdout.trim(), "-m", "names");
+  const absent = ["../outside.js", "../repo/a.js", "src/../../repo/a.js", "src/..", ".git/config", ":(x)a.js", "none\n.js", ...process.platform === "win32" ? ["..\\repo\\a.js", "C:x.js", "éé:x.js", "\\\\host.invalid\\share\\x.js"] : ["/outside.js"]];
+  // Each on its own, since one such name can hide what another does.
+  for (const name of absent) {
+    const digests = digestsAtCommit(box.repo, commit, [name, "a.js", "sub"]);
+    assert.equal(digests.get(name), DELETED, name);
+    // sha256 of "export const value = 1;\n", and of "gitlink:<commit>:" followed by the sha256 of nothing
+    assert.equal(digests.get("a.js"), "5d8f65d2774e206bc9f7a7a4ad39ca2dc563b5c31e46ab57ef4874961237ce29", name);
+    assert.equal(digests.get("sub"), "c6afc9ae4b8069e43fbe4719245b929f5d62eaa9232b4a531db90967a9d1accd", name);
+    const copies = baselineCopies(box.state, box.repo, commit, [name, "a.js"]);
+    assert.deepEqual([...copies.keys()], ["a.js"], name);
+    assert.equal(readFileSync(copies.get("a.js"), "utf8"), "export const value = 1;\n", name);
+  }
+});
+
 test("a document that only mentions the changed path is listed in the brief, and the stop-check block does not carry it", (t) => {
   const box = sandbox(t);
   box.write("docs/design/03-party.md", "# 03 Party\n\nOwner of internal/party/ package.\n");

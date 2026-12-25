@@ -85,7 +85,7 @@ export function sandbox(t) {
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
   const hook = (command, payload = {}, platform = "Claude") => {
-    const result = spawnSync(process.execPath, [hookBundle, command, "--platform", platform, "--state-root", state], { encoding: "utf8", env, input: JSON.stringify({ cwd: repo, session_id: "s1", ...payload }) });
+    const result = spawnSync(process.execPath, [hookBundle, command, "--platform", platform, "--state-root", state], { encoding: "utf8", env, input: JSON.stringify({ cwd: repo, session_id: "s1", ...payload }), timeout: 60000 });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim() ? JSON.parse(result.stdout.trim().split("\n").pop()) : {};
   };
