@@ -5,8 +5,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { JsonObject, git, hookSessionId, normal, now, readJson, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { JsonObject, git, hookSessionId, normal, now, readJson, safeToOpen, sha256, stableId, stateRoot, withFileLock, writeAtomic, writeJson } from "./core.js";
 import type { DocRef, RoleRun } from "./review-brief.js";
 import { lookupDocs, relatedUnindexed } from "./doc-index.js";
 import { isCiFile, isTestFile, isTestSource } from "./test-plan.js";
@@ -127,13 +127,15 @@ export function skillDirectories(paths: Iterable<string>): Set<string> {
 
 function insideSkill(repo: string, path: string, knownSkills: Set<string>): boolean {
   for (let directory = posix.dirname(path); ; directory = posix.dirname(directory)) {
-    if (knownSkills.has(directory) || hasSkillFile(join(repo, directory))) return true;
+    if (knownSkills.has(directory) || hasSkillFile(repo, directory)) return true;
     if (directory === "." || directory === "/") return false;
   }
 }
 // A skill file under any spelling of SKILL.md, also on a case-sensitive filesystem.
-function hasSkillFile(directory: string): boolean {
-  try { return readdirSync(directory, { withFileTypes: true }).some((item) => item.isFile() && item.name.toLowerCase() === "skill.md"); } catch { return false; }
+function hasSkillFile(repo: string, directory: string): boolean {
+  const file = safeToOpen(repo, join(directory, "SKILL.md"));
+  if (!file) return false;
+  try { return readdirSync(dirname(file), { withFileTypes: true }).some((item) => item.isFile() && item.name.toLowerCase() === "skill.md"); } catch { return false; }
 }
 
 export function worktreeRoot(cwd: string): string | undefined {
@@ -183,8 +185,10 @@ const missing = (error: unknown): boolean => ["ENOENT", "ENOTDIR"].includes(Stri
 
 // A file that cannot be read (EACCES, EPERM, too large for one buffer) still gets a stable digest
 // from its metadata, so one such file cannot make every evaluation throw and the stop fail open.
+// A file below a link that leads to another network share counts as deleted, as git sees it below any symbolic link.
 function readContent(repo: string, path: string): { digest: string; content?: Buffer } {
-  const absolute = join(repo, path);
+  const absolute = safeToOpen(repo, path);
+  if (!absolute) return { digest: DELETED };
   let stat;
   try { stat = lstatSync(absolute); }
   catch (error) { return { digest: missing(error) ? DELETED : `unreadable:${String((error as NodeJS.ErrnoException).code || "error")}` }; }

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { flag, git, inClaudeSession, now, option, output, readText, runShell, sha256, stateRoot, writeAtomic, type JsonObject, type OptionValue } from "./core.js";
+import { flag, git, inClaudeSession, now, option, output, readText, runShell, safeToOpen, sha256, stateRoot, writeAtomic, type JsonObject, type OptionValue } from "./core.js";
 import { BriefContext, ScopeFile, buildRoleRun, countLevels, namesOpenLevel, readChecklist } from "./review-brief.js";
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_CARRY, USAGE_CARRY_RESULT, USAGE_FAIL, USAGE_FAIL_SECURITY, USAGE_FINAL, USAGE_PREPARE, USAGE_RECONFIRMED, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
@@ -179,7 +179,7 @@ function buildReviewPatch(root: string, repo: string, fp12: string, role: Review
         appendIfFits(`# ${safePath}: 找不到比對副本，請直接讀目前檔案\n`, "");
         continue;
       }
-      const rightAbs = join(repo, file.path);
+      const rightAbs = safeToOpen(repo, file.path) ?? join(tempDir, "missing");
       let rightIsEmpty = false;
       let rightIsSymlink = false;
       try {

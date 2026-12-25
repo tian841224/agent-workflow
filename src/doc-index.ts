@@ -4,7 +4,7 @@
 // in to the workflow's section format.
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
-import { JsonObject, isWithin, normalizeRepoPath } from "./core.js";
+import { JsonObject, isWithin, normalizeRepoPath, safeToOpen } from "./core.js";
 
 // Repo-wide overviews are candidates, not implicit reads: Lookup lists them without matching covers.
 export const OVERVIEW_TYPES = ["architecture", "glossary"];
@@ -200,7 +200,7 @@ function unindexedKeys(root: string, requested: string[]): string[][] {
   for (const raw of requested) {
     const path = posix.normalize(raw.replaceAll("\\", "/").replace(/^\.\//, ""));
     let isDirectory = raw.endsWith("/") || raw.endsWith("\\");
-    if (!isDirectory) try { isDirectory = lstatSync(join(root, path)).isDirectory(); } catch { /* a path that no longer exists is a file */ }
+    if (!isDirectory) try { const at = safeToOpen(root, path); isDirectory = at !== undefined && lstatSync(at).isDirectory(); } catch { /* a path that no longer exists is a file */ }
     const directory = isDirectory ? path.replace(/\/+$/, "") : posix.dirname(path);
     if (directory === ".") continue;
     if (!isDirectory) tiers[0].push(path);

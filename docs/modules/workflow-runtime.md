@@ -25,6 +25,7 @@ covers:
   - tests-node/worktree-security-review.test.mjs
   - tests-node/worktree-sessions.test.mjs
   - tests-node/worktree-stop.test.mjs
+  - tests-node/tool-paths.test.mjs
   - tests-node/helpers/worktree.mjs
   - tests-node/review-brief.test.mjs
   - tests-node/review-history.test.mjs
@@ -130,6 +131,7 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 - **檔案分類**以檔案類型判斷，不需要專案設定：`.md`、`.mdx`、`.txt`、`.rst`、`.adoc` 是文件；`.gitignore`、`.gitattributes`、`.editorconfig`、`.vscode/`、`.idea/`、編輯器工作區檔與圖片不追蹤；其餘都是程式。下列視同程式（檔名不分大小寫）：`AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`CLAUDE.local.md`、`GEMINI.md`、`SKILL.md`；上層目錄含有 `SKILL.md`（任何大小寫）的 `.md`；路徑中有 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 的 `.md`；建置或依賴宣告的 `.txt`（`CMakeLists.txt`、`requirements*.txt`、`constraints*.txt`，以及直接位於 `requirements/` 目錄內的 `.txt`）。`.agent/` 是 Antigravity 的 workspace rules／workflows 位置，未經官方文件查證；算成程式只會讓檢查更嚴格。git 忽略的檔案不算變更。
 - **submodule**：`git status` 列出的 gitlink 路徑，digest 由該 submodule 的 `HEAD` 與它自己的未提交變更（路徑加內容 digest）算出，所以 submodule 已經是 dirty 時，之後在裡面的修改仍算得到。`git status` 一律帶 `--ignore-submodules=none`，`.gitmodules` 的 `ignore=dirty|all` 或 `diff.ignoreSubmodules` 不會讓 submodule 內的修改消失。沒有註冊成 submodule 的巢狀 repo 在 `git status` 只是一個未追蹤目錄，不算變更，裡面的修改不追蹤。
+- **變成連結的目錄**：工作樹內的目錄換成連結後，連到本機或同一個共用位置時照常讀取底下的檔案。連到其他網路共用位置（Windows）時不經過它讀檔，因為 hook 執行時使用者還沒核准任何操作，底下的檔案視為已刪除，和 git 的看法相同。`review-mark --prepare` 產生 diff 時也是如此。`docs/` 本身連到其他網路共用位置時，編輯提示不查文件，但 `review-mark --prepare` 與 `project-doc` 這兩個指令仍會讀取。
 - **讀不到的檔案**（EACCES、EPERM、超過單一 buffer 上限等）以 `unreadable:<大小>:<mtimeMs>` 當 digest，`lstat` 也失敗時用 `unreadable:<錯誤碼>`：仍算變更，而且不會讓整個檢查失敗而放行。這類檔案沒有內容副本，內容改了但大小與 mtime 都沒變時看不出來。
 - **兩個指紋**：檢查指紋只算程式變更，改文件不會讓檢查失效；review 指紋涵蓋程式與文件。指紋一律由 runtime 依目前工作樹重算，不接受外部輸入。
 - **基準遺失**：CLI、Stop 或壓縮對話時的 SessionStart（`source: compact`）首次建立狀態或重建損壞的狀態時，若已有程式變更，將相關路徑列為待核對。無法判定這些修改是否屬於本次工作，先保留現況作為暫時基準，繼續追蹤後續變更。Stop 會擋下並提示核對範圍，可用 `pause` 暫停，連續擋下上限照常適用。下一次正常 SessionStart 提醒核對範圍後解除此限制，後續未通過的變更仍須完成檢查。

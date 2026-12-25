@@ -5,11 +5,11 @@
 // Not a security boundary: a commit made by a script or another program is not seen, Codex commands are judged by their text,
 // and a reviewer that the main agent did not start as one of these two agent types is never matched. A reviewer's commands are
 // split on spaces without parsing shell syntax. Only a single rg search pattern may be quoted.
-import { existsSync, lstatSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
-import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
+import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, namedPath, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
 import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback, receiveLastMessage } from "./review-brief.js";
 import { DOC_ROOT, ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 import { commitRefusal } from "./worktree-hooks.js";
@@ -203,51 +203,6 @@ function recordHandback(payload: JsonObject, root: string): void {
   if (payload.tool_name !== "SubagentHandback") return;
   const input = payload.tool_input;
   recordReport(payload, root, input && typeof input === "object" && !Array.isArray(input) ? input.message : undefined, receiveHandback);
-}
-
-// `\\host\share` and its device spellings, but not a local drive or volume spelled that way (`\\?\C:\`).
-const NETWORK_ROOT = /^[\\/]{2}(?![?.][\\/](?:[a-z]:|volume\{))/i;
-// As many as Windows follows in one path, the most of the supported systems.
-const MAX_LINKS = 63;
-
-// Whether a path is on a network share other than the one `from` is on, so that opening it would connect to its host.
-function onOtherShare(path: string, from: string): boolean {
-  const { root } = parse(path);
-  return NETWORK_ROOT.test(root) && normal(root) !== normal(parse(from).root);
-}
-
-// The real path of one that a tool call names. The hook may run before the user approves the call, so each part is checked for
-// a link before anything below it is opened, and a path on another share is not opened but returned as written. With entryOnly
-// the last part is left alone, so removing a link checks its entry, not its destination. Undefined when no system would follow
-// that many links. The path alone does not tell whether it was opened: a drive the user mapped to a share is, and becomes one.
-function namedPath(cwd: string, path: string, entryOnly = false): { path: string; opened: boolean } | undefined {
-  const windows = process.platform === "win32";
-  // Windows drops `alias/..` before it looks at the disk. Elsewhere the alias is followed first, so `..` has to stay.
-  const against = (from: string, to: string): string => windows ? resolve(from, to) : isAbsolute(to) ? to : from + sep + to;
-  let written = against(cwd, path);
-  for (let links = 0; links <= MAX_LINKS; links += 1) {
-    if (onOtherShare(written, cwd)) return { path: resolve(written), opened: false };
-    let at = parse(written).root, target: string | undefined;
-    // Names are read without the dots and spaces they end in, since Windows may drop them: `link.` can open `link`.
-    let rest = written.slice(at.length).split(sep).map((part) => windows ? part.replace(/[. ]+$/, "") : part).filter((part) => part && part !== ".");
-    while (target === undefined && rest.length > (entryOnly ? 1 : 0)) {
-      const [part, ...after] = rest;
-      if (part === "..") at = dirname(at);
-      else {
-        try { target = readlinkSync(join(at, part)); }
-        catch (error) {
-          // EINVAL: it is there and not a link. A part that is missing or cannot be looked at ends the walk.
-          if ((error as NodeJS.ErrnoException).code !== "EINVAL") break;
-          at = join(at, part);
-        }
-      }
-      rest = after;
-    }
-    // No link is left on the way to `at`, so this only settles its spelling (letter case, Windows short names).
-    if (target === undefined) return { path: join(realPathOf(at), ...rest), opened: true };
-    written = [against(at, target), ...rest].join(sep);
-  }
-  return undefined;
 }
 
 function editedTargetPaths(payload: JsonObject, platform: string): string[] {

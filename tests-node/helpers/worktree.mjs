@@ -44,11 +44,12 @@ process.exit(Number(process.env.CHECK_EXIT || 0));
 `;
 
 // From here on, the hooks of this box write down every path they open; returns those recorded since the last call.
-export function recordPaths(box, { link, mapped } = {}) {
+export function recordPaths(box, { link, target, mapped } = {}) {
   const log = join(box.base, "paths.log");
   box.env.NODE_OPTIONS = `--require "${join(import.meta.dirname, "path-recorder.cjs").replaceAll("\\", "/")}"`;
   box.env.PATH_RECORDER_LOG = log;
   if (link) box.env.PATH_RECORDER_LINK = link;
+  if (target) box.env.PATH_RECORDER_TARGET = target;
   if (mapped) box.env.PATH_RECORDER_MAPPED = mapped;
   return () => {
     const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => line.split("\t"));
