@@ -6,18 +6,20 @@
 const fs = require("node:fs");
 const child = require("node:child_process");
 const { syncBuiltinESMExports } = require("node:module");
-const { resolve } = require("node:path");
+const { basename, dirname, join, resolve } = require("node:path");
 
 const { appendFileSync } = fs;
 const NETWORK = /host\.invalid/i;
 const { PATH_RECORDER_LINK: link, PATH_RECORDER_TARGET: target = "\\\\host.invalid\\share", PATH_RECORDER_MAPPED: mapped } = process.env;
+// Git names a directory by its long name, also when the test reached it by a short one (`RUNNER~1`), so the link goes by both.
+const links = link ? [resolve(link), join(fs.realpathSync.native(dirname(link)), basename(link))].map((path) => path.toLowerCase()) : [];
 const note = (call, path) => appendFileSync(process.env.PATH_RECORDER_LOG, `${call}\t${path}\n`);
 
 function recorded(call, original) {
   return function (path, ...rest) {
     if (typeof path !== "string") return original.call(this, path, ...rest);
     note(call, path);
-    if (call === "readlinkSync" && link && resolve(path).toLowerCase() === resolve(link).toLowerCase()) return target;
+    if (call === "readlinkSync" && links.includes(resolve(path).toLowerCase())) return target;
     if (!NETWORK.test(path)) {
       const result = original.call(this, path, ...rest);
       return call === "realpathSync.native" && mapped && result.toLowerCase().startsWith(mapped.toLowerCase()) ? `\\\\host.invalid\\share${result.slice(mapped.length)}` : result;
