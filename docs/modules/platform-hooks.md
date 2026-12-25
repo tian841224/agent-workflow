@@ -9,6 +9,7 @@ covers:
   - src/locale-hooks.ts
   - src/review-guard.ts
   - tests-node/adapters/
+  - tests-node/commit-check.test.mjs
   - tests-node/commit-context.test.mjs
   - tests-node/locale-hooks.test.mjs
   - tests-node/review-guard.test.mjs
@@ -19,7 +20,7 @@ covers:
 
 ## Responsibility
 
-平台 hook templates 把 runtime 接到三個平台：session 開始時由單一 `session-start` 行程建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另合併注入其他平台的原生記憶）；agent 結束時由 `stop-check` 檢查是否可以結束（三個平台都註冊，唯一會擋下結束的 hook）；Claude 與 Codex 的 `UserPromptSubmit` 則由單一 `prompt-context` 行程注入其他平台的原生記憶，並依 Git 請求注入 `git-commit` 規範或簡短提示。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）擋下 reviewer subagent 的非唯讀呼叫（並略過已知編輯者的 `shell_probe` 追蹤），在 Claude 把主 agent 派 reviewer 的 prompt 換成系統產生的 brief，並在 Codex 主 agent 第一次編輯某個程式檔案時放行並附上相關文件；`security-boundary`（Claude 的 `PostToolUse` 與 `SubagentStop`）記下派出的 reviewer，並讀取以文字返回或結束時留下的報告；`lookup-context`（Claude 的 `PostToolUse`）在 Claude 主 agent 第一次編輯某個程式檔案時，於工具結果旁附上相關文件；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
+平台 hook templates 把 runtime 接到三個平台：session 開始時由單一 `session-start` 行程建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另合併注入其他平台的原生記憶）；agent 結束時由 `stop-check` 檢查是否可以結束（三個平台都註冊，唯一會擋下結束的 hook）；Claude 與 Codex 的 `UserPromptSubmit` 則由單一 `prompt-context` 行程注入其他平台的原生記憶，並依 Git 請求注入 `git-commit` 規範或簡短提示。`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊；`review-guard`（Claude 與 Codex 的 `PreToolUse`）擋下 reviewer subagent 的非唯讀呼叫（並略過已知編輯者的 `shell_probe` 追蹤），在 agent（含一般 subagent）執行 `git commit` 前檢查審查與最後檢查是否完成，在 Claude 把主 agent 派 reviewer 的 prompt 換成系統產生的 brief，並在 Codex 主 agent 第一次編輯某個程式檔案時放行並附上相關文件；`security-boundary`（Claude 的 `PostToolUse` 與 `SubagentStop`）記下派出的 reviewer，並讀取以文字返回或結束時留下的報告；`lookup-context`（Claude 的 `PostToolUse`）在 Claude 主 agent 第一次編輯某個程式檔案時，於工具結果旁附上相關文件；其餘只注入 context。這些指令的行為見 [workflow runtime](workflow-runtime.md)。
 
 `review-guard` 讓 `code-reviewer` 與 `security-reviewer` 兩種 subagent 唯讀。reviewer 的唯讀判斷只看 payload，不讀狀態檔、不取鎖、不跑 git；只有 Claude 的 reviewer 呼叫 `SubagentHandback` 時，另讀寫狀態檔記錄報告的最後一行，失敗也不擋交回。非 reviewer 呼叫會定位工作樹、讀取現有狀態以結算 shell 變更，另依工具處理派工與編輯提示。`agent_type` 不是這兩種（含缺少）、輸入讀不到或解析不了、其他平台，一律不對 reviewer 做限制。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob` 與交回報告用的 `SubagentHandback`，其餘工具輸出 `permissionDecision: "deny"`。Codex 的 reviewer 擋下 `apply_patch`、`mcp__*`、`spawn_agent`，`Bash` 只放行唯讀白名單（`git --no-pager` 加 `diff`、`show`、`log`、`blame`、`status`、`ls-files`，以及 `Get-Content -LiteralPath`、`cat`、`ls`、`rg`、`grep`、`head`、`tail`、`wc`、`sed -n`、`find`），其他工具（例如 `view_image`）放行。reviewer 的 agent 定義檔與安裝見 [managed skill installation](managed-skill-installation.md)。
 
@@ -31,7 +32,11 @@ Claude 和 Codex 的 `PreToolUse` 收到明確的編輯目標時，依 `git work
 
 Shell 工具提供 `tool_input.workdir` 或 `tool_input.cwd` 時，依該目錄所屬的已登記工作樹追蹤變更。Stop 若在另一個工作樹觸發，只核對有本對話明確修改紀錄或同一對話 Shell 指紋改變的工作樹。發現未完成項目時列出每一個工作樹的分支與路徑，沿用五次交接規則。暫停只涵蓋記錄它的工作樹：目前工作樹的暫停不放行其他工作樹，其他工作樹的有效暫停在這裡採用。該處已由自審完成、review 進行中，或 review 已齊而 Claude 的 `final-check` 在背景執行時也不擋。放行時附說明，暫停與自審的理由對每個 session 只顯示一次。若 HEAD 已移動，依該工作樹重建基準時仍須追蹤的程式檔判斷，捨棄舊的審查紀錄與等待中的 review，保留暫停。Shell 在執行前將程式變更的逐檔摘要存入 `shell_probe.file_digests`，部分提交後只比對留下的檔案。只有其他工作樹未完成時，提示的 `pause` 指令要以 `--cwd` 指定該工作樹，不提示在目前目錄執行。若目前工作樹沒有本對話的明確修改紀錄（僅有 `*` 也不算），跨工作樹提醒不列出該修改者的檔案或暫停理由，也不使用其暫停。只讀其他工作樹的紀錄，不改動其暫停、不推進其基準。未提供對話 ID、只有 `*`、目錄未登記或指令自行切換目錄且工具沒有提供實際路徑時，無法據此認定跨工作樹修改。
 
-Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，不註冊 Git guard hook。Claude 另由安裝器把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，由平台跳出確認。
+Claude 的 `Bash`、`PowerShell` 與 Codex 的 shell 呼叫含有 `git commit` 時，`review-guard` 找出要 commit 的工作樹，用和 `stop-check` 相同的條件判斷，未完成就輸出 `permissionDecision: "deny"`，列出缺少的項目與補救指令（條件見 [workflow runtime](workflow-runtime.md)）。辨識方式是切出指令文字中的每個簡單指令：引號內的文字、heredoc 與 PowerShell here-string 的內容不算指令。目錄依 `tool_input.workdir`／`cwd`、同一指令中先前的 `cd` 類指令與 `git -C` 決定，能讀懂同一指令內設定的變數與環境變數，離開括號或 `popd` 時還原。要由 shell 執行後才知道的目錄（例如 `mktemp -d`、`cd -`）多半是暫時的 repo，不檢查。
+
+這時使用者還沒核准指令，所以只依路徑文字往上找有狀態檔的工作樹（`recordedWorktree`），找不到就不檢查，也不開啟該目錄。中間有連結、目錄還不存在，或另有自己的 `.git` 時，不算上層工作樹的一部分。工作樹以真實路徑記錄，用別名、連結或 Windows 短檔名指到的目錄因此不檢查；對話所在的目錄會先解析成真實路徑，不受影響。判斷出錯時放行，以 `systemMessage` 顯示原因。
+
+Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，commit 前檢查只看工作是否完成，不判斷授權，也不另外註冊 Git guard hook。Claude 另由安裝器把破壞性 Git 指令（強制 push、`reset --hard`、`clean -f`、`branch -D` 等，Bash 與 PowerShell）寫進 `permissions.ask`，由平台跳出確認。
 
 ## Entrypoints
 
@@ -66,13 +71,14 @@ Git 操作的使用者授權由 [AGENTS.md](../../AGENTS.md) 的規則管理，�
 - 若首次建立工作樹狀態的是 Stop、CLI 或其他非正常啟動事件，當時已有的程式變更可能包含使用者的工作。Stop 會擋下並列出待核對的路徑。先確認修改範圍，必要時以 `pause` 暫停，向使用者說明無法驗證的部分。下一次正常 SessionStart 會提醒核對並解除基準警示，壓縮對話不會解除。暫存基準之後的新修改仍須通過 review 與最後檢查。只有文件變更時不擋，連續擋下的上限照常適用。
 
 - 安裝器以 runtime 的 bundle 路徑與 hook 子指令辨識自有 handler；Antigravity 另以 `agent-workflow-` 開頭的頂層 key 辨識。升級時舊版的 handler（`git-guard`、`locale-lint`、`locale-reminder`、`skill-guard`、已改名的 `review-capture`，以及 v7 的 session 起點、清理與提醒 hook）一併移除，再寫入目前的註冊。 <!-- contract-lint:allow=retired-name -->
+- commit 前檢查擋不到腳本或其他程式間接執行的 `git commit`，也看不到同一個指令中先改檔再 commit 的修改。目標工作樹沒有狀態檔時不檢查。Codex 的 `PreToolUse` 輸出接受 `systemMessage` 是依 openai/codex 原始碼的 `codex-rs/hooks/src/schema.rs`，未在實機確認。
 - templates 以反斜線連接 runtime 目錄與 bundle 名稱。POSIX 的 shell 在雙引號內保留反斜線，Node 會把它當成檔名的一部分，所以 `renderHook` 在 POSIX 改用 `/`，Windows 維持 `\`。
 - Codex 只在原有群組與 handler 位置更新相符的 hook，缺少的才追加，保留使用者 hook 的位置供 Codex 對應信任狀態。Codex 對新增或變更的 hook 要在 `/hooks` 重新核准後才會執行，install 在 hooks 有變化時、verify 在已安裝 Codex 時都輸出這則提醒。重裝時 Node 仍是 `managed-runtime.json` 記錄的同一個路徑（Windows 不分大小寫）就沿用記錄的寫法，避免只因大小寫不同而要重新核准。
 - Windows 的 Codex 安裝另產生 `commandWindows`，以編碼參數保留 Node 的絕對路徑與 stdin。
 - Antigravity 的 `Stop` 在取消、錯誤與預算耗盡時也會觸發，`stop-check` 只在 `terminationReason` 為 `NO_TOOL_CALL` 時檢查，其餘直接放行並重設連續擋下計數；非 0 exit code 與逾時都會放行。已查證的 Stop 輸出只有 `{"decision":"continue","reason"}` 與 `{"decision":"stop"}`，放行時能否帶訊息未知，所以要給 agent 的訊息改在下一次 `session-start`（`injectSteps`）或擋下時顯示。
 - Codex 的 Stop 逾時較短，逾時視為放行。三個平台都在同一問題連續第 5 次擋下時要求停止重試並回報使用者。Antigravity 在允許結束時無法帶出訊息，因此要在第 5 次擋下時就送出交接指示。
 - `permissions.ask` 以規則字串比對指令：`git -C <dir> reset --hard`、經 wrapper 或變數組出的指令不保證被比對到；行為邊界由 AGENTS.md 的硬護欄約束。
-- `review-guard` 的限制：只對 Claude 以 `code-reviewer`／`security-reviewer` agent 類型、Codex 以同名 agent 派出的 subagent 生效；主 agent 不用這兩種類型派 reviewer 時 hook 不套用。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob` 與 `SubagentHandback`：Claude Code 只在 auto mode 提供 `SubagentHandback`，有這個工具的 reviewer 靠它交回報告，擋下它會讓審完的報告送不到主對話。Claude 的 matcher 用 `*`，由 hook 自己放行非 reviewer 的呼叫，因為沒有確認負向 matcher 的語法一定受支援。
+- `review-guard` 對 reviewer 的限制：只對 Claude 以 `code-reviewer`／`security-reviewer` agent 類型、Codex 以同名 agent 派出的 subagent 生效；主 agent 不用這兩種類型派 reviewer 時 hook 不套用。Claude 的 reviewer 只放行 `Read`、`Grep`、`Glob` 與 `SubagentHandback`：Claude Code 只在 auto mode 提供 `SubagentHandback`，有這個工具的 reviewer 靠它交回報告，擋下它會讓審完的報告送不到主對話。Claude 的 matcher 用 `*`，由 hook 自己放行非 reviewer 的呼叫，因為沒有確認負向 matcher 的語法一定受支援。
 - `review-guard` 在 Claude 的另一個行為：非 reviewer 的呼叫端以 `Agent` 或 `Task` 派 `code-reviewer`／`security-reviewer` 時，讀工作樹狀態並輸出 `permissionDecision: "allow"` 與 `updatedInput`：保留原 `tool_input` 的欄位，`run_in_background` 設為 `false`，`prompt` 換成該角色的 brief（重派得到同一份）。完整指紋在狀態鎖之外計算，鎖內只比對指紋。沒有對應目前指紋的 `review-mark --prepare`（或 prepare 後程式又改過）、或沒有該角色的 brief 時改為 `deny` 並說明；狀態檔讀不到、鎖等了 5 秒仍被占用或發生其他例外時同樣改為 `deny` 並要求重試，不放行主 agent 自己寫的 prompt。只有 cwd 不在任何工作樹內時只設 `run_in_background`（沒有 review 可保護）。Agent 工具沒有指定時預設背景執行，所以要求前景，讓主 agent 在原地等結果；同一則回應派出的多個前景 subagent 仍同時執行，不失去平行。`run_in_background: false` 只是要求前景：desktop app 仍在背景執行 reviewer，主 agent 要等到完成通知才能記錄結果；等待期間結束回合時，`stop-check` 判為 review 進行中而放行（見 [workflow runtime](workflow-runtime.md)）。其他 subagent 類型與其他工具不輸出；Codex 沒有對應參數，不做。`allow` 會讓這次 Agent 呼叫略過權限詢問；Agent 工具原本通常不需要確認，但 Claude Code 對 hook allow 與使用者 `permissions.ask`／`deny` 規則的優先順序未查證，照實記錄。
 - Claude 讀回 reviewer 報告的三個時機：`PostToolUse`（`security-boundary`，matcher `Agent|Task`）取得 `tool_response` 的 agent id 與前景返回的文字；reviewer 自己呼叫 `SubagentHandback` 時（`PreToolUse`，`review-guard`）讀 `tool_input.message`；reviewer 結束時（`SubagentStop`，`security-boundary`）讀 `last_assistant_message`。沒有 `SubagentHandback` 的背景 reviewer（例如 `bypassPermissions`）直接以文字結束，報告只在最後一個時機讀得到。交回報告之後的 `last_assistant_message` 可能只剩一句收尾，所以已用 `SubagentHandback` 交回的 reviewer 不再讀它。三者以 agent id 對應到同一份 brief，`tool_input.prompt` 必須與該 brief 逐字相同才算這次派工。讀取與採用規則見 [workflow runtime](workflow-runtime.md)。Codex 與 Antigravity 沒有對應的 hook，由主 agent 照回報填寫判斷。
 - 保留使用者同名 agent 檔時，hook 仍依 `agent_type` 套用：使用者自己的 `code-reviewer`／`security-reviewer`（包含專案層 `.claude/agents/`、`.codex/agents/` 內的同名檔）也會被限制為唯讀。安裝器遇到這種檔案時在 `notices` 明講，使用者要避免就改用別的名稱。

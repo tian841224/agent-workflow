@@ -7,12 +7,14 @@ import { fixtureTemp } from "./helpers/temp.mjs";
 
 const ROLES = ["code-reviewer", "security-reviewer"];
 
+// The default state root under home counts as a real install, so without a CLI directory of its own the fixture would
+// overwrite the user's global agent-workflow command.
 function fixture(label, homeState = false) {
   const root = fixtureTemp(`agent-workflow-reviewer-agents-${label}-`);
   const paths = { root, state: homeState ? join(root, "home", ".agent-workflow") : join(root, "state"), claude: join(root, "claude"), codex: join(root, "codex"), gemini: join(root, "gemini") };
   const run = (action, extra = []) => spawnSync(process.execPath, [join(process.cwd(), "dist", "agent-workflow.mjs"), action, "--non-interactive", "--state-root", paths.state,
     "--claude-target", paths.claude, "--codex-target", paths.codex, "--antigravity-target", paths.gemini, ...extra],
-  { cwd: process.cwd(), encoding: "utf8", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home") } });
+  { cwd: process.cwd(), encoding: "utf8", env: { ...process.env, HOME: join(root, "home"), USERPROFILE: join(root, "home"), AGENT_WORKFLOW_CLI_DIR: join(root, "bin") } });
   const ok = (action, extra) => { const result = run(action, extra); assert.equal(result.status, 0, result.stdout + result.stderr); return result; };
   const claudeAgent = (role) => join(paths.claude, "agents", `${role}.md`);
   const codexAgent = (role) => join(paths.codex, "agents", `${role}.toml`);

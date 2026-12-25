@@ -37,7 +37,7 @@
 
 - **唯讀派工**：讀取量大到會擠滿主對話，而主對話只需要結論與位置。
 - **平行實作**：兩件以上互不相依、各自要讀寫多個檔案的工作，同一次派出，寫入範圍不重疊。
-- **複審**：需要不受主對話推論影響的獨立判斷，用 `code-reviewer`、`security-reviewer` 兩種唯讀 agent 類型派 subagent。平台未提供這些類型時依 [review](.agents/skills/workflow/review.md) 處理。
+- **複審**：需要不受主對話推論影響的獨立判斷，用 `code-reviewer`、`security-reviewer` 兩種唯讀 agent 類型派 subagent。平台未提供這些類型時依 [review](.agents/skills/workflow/review.md) 處理。實作前審規格依 [spec](.agents/skills/spec/SKILL.md#獨立規格審查)。
 
 派工遵守使用者指定的模型與推理檔位；未指定且平台允許選擇時，每次派工依級別明確指定模型。不指定時平台多半沿用主對話的模型，等於每次都付最高成本；拿不準時選中階。
 

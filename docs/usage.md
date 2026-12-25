@@ -21,13 +21,15 @@
  |                 小修改或非程式修改：主對話自審，用 --skip-reason 留下紀錄
  |                 有要修的 finding：--result fail --summary "<待修問題>" --security-boundary yes|no，修正（只跑改到的部分）-> 依修正內容決定誰審，只審 delta
  |                 沒有：review-mark --result pass --summary "<結論>" --security-boundary yes|no（兩種結果在 Claude hook 已讀到判斷時皆可省略）
- |                 code reviewer 判斷涉及資安邊界：結束前再一次 security review
+ |                 規格已標明資安邊界：第一輪同時做 security review；否則由 code reviewer 判斷，涉及時結束前再做一次
  |
  +-- 最後的檢查 -- review 全部通過後 agent-workflow final-check，只跑一次
  |                 agent 用 --command 給專案完整的檢查（含整合測試），系統執行並記錄
  |                 失敗：修正後先審這次修正（delta review），再重跑 final-check
  |
  +-- 結束回報 ---- 改了什麼、檢查與結果、review 結果、驗證缺口；暫停時加上暫停原因
+ |
+ +-- commit ------ 使用者授權後執行；Claude 與 Codex 先核對審查、檢查與暫停狀態
  |
  +-- 結束 -------- stop-check：核對審查、檢查與暫停狀態
 ```
@@ -42,7 +44,7 @@
 
 agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改了文件或沒有改東西時直接放行；改過程式（含 `AGENTS.md`、`SKILL.md` 這類 agent 指令文件）時，要符合下列其一：
 
-- **開發完畢**：有 `pass` 的 review 紀錄（或主對話自審的紀錄），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；code reviewer 判斷涉及資安邊界時，另有 security review 的 `pass`。
+- **開發完畢**：有 `pass` 的 review 紀錄（或主對話自審的紀錄），review 通過後以目前的程式執行的 `agent-workflow final-check` 通過（`final-check` 以使用者的權限執行 agent 給的指令，clone 他人的 repo 時要先看過要跑的目標或腳本）；涉及資安邊界時，另有 security review 的 `pass`。
 - **暫停**：agent 執行過 `agent-workflow pause --reason "<理由>"`。程式沒有再改就持續有效，理由只顯示一次；程式再修改，或重新執行 review、最後檢查後失效。
 
 review 已經 `review-mark --prepare`、還沒記錄結果，或 Claude 的背景 subagent、背景 `final-check` 還在執行時，hook 先放行，讓 agent 結束回合等通知；這不算完成。
@@ -54,6 +56,12 @@ review 已經 `review-mark --prepare`、還沒記錄結果，或 Claude 的背�
 若首次建立基準時已錯過 SessionStart 且工作樹已有程式變更，Stop 會要求核對範圍並提示如何暫停及重新開始 session。
 
 基準在 session 開始時建立；前一個 session 留下未完成的變更時沿用舊基準，所以中斷或暫停的工作不會被當成新的起點。使用者 commit、切換分支或 pull 後，以新的 HEAD 重建基準，不要求替這些 commit 補檢查；工作樹裡還沒 review 的修改繼續追蹤，已被 commit 的才不再追蹤，下一次結束時提示一次。
+
+### commit 之前
+
+Claude Code 與 Codex 的 agent 執行 `git commit` 前，hook 用同一組條件檢查。還沒審查、檢查沒過，或審查還在進行時擋下，列出缺少的項目，因為 commit 之後就無法補審。全部通過後拆成幾個 commit 都放行。
+
+你要 agent 先 commit 半成品，或代為 commit 你自己改的程式時，agent 會先記錄暫停並寫明原因。你自己在終端機或 Git 軟體 commit 不受影響。Antigravity 沒有這項檢查。
 
 ## 使用者會被詢問的時機
 
@@ -72,7 +80,15 @@ Claude 與 Codex 的編輯 hook 依程式檔實際路徑提示相關文件。同
 
 reviewer 只接收 `review-mark --prepare` 產生的 brief。Claude 的 hook 換入 brief、記錄派工，並讀回報告最後一行的判斷；沒有派工就記錄結果會被拒絕。Codex 與 Antigravity 可交付任務檔識別碼與路徑或原樣傳遞全文，由主 agent 依 reviewer 的判斷填寫 `--security-boundary yes|no`，系統無法驗證這個值。
 
-觸及資安邊界時，code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。review 或 `final-check` 未通過時，輸出的 `next` 會列出這次可用的做法與指令。每個角色只從自己上次審查的版本開始比對。
+涉及對外契約、資料結構、資安、權限、金流或不可逆操作的規格，在請使用者確認前先由唯讀 subagent 審一次，找出矛盾、漏掉的規則與其他解讀，見 [spec](../.agents/skills/spec/SKILL.md#獨立規格審查)。
+
+finding 分為 Critical、High、Medium、Low、Suggestion 五級，前三級未處理時不通過，定義見 [review-checklists](../.agents/skills/workflow/review-checklists.md#等級定義)。修正若需要新增產品檔案、模組、依賴或規格沒提到的檢查機制，agent 會先說明影響與代價，等使用者決定。
+
+審查時看到修改前就存在、又不影響這次功能的問題，會記錄在 `docs/known-issues.md`，結束時提一次，不影響通過。之後再看到同一個問題就略過，修好後從文件刪除。repo 公開或無法確認時，資安漏洞只在對話告知，不寫進文件。
+
+每次審查結果都會附加到 `~/.agent-workflow/review-history/`，每個工作樹一個檔案，可用來統計輪數與各等級的 finding 數量。
+
+規格已標明觸及資安邊界時，第一輪同時做 code review 與 security review。其他情況由 code reviewer 判斷，觸及時在 code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。review 或 `final-check` 未通過時，輸出的 `next` 會列出這次可用的做法與指令。每個角色只從自己上次審查的版本開始比對。
 
 ## 記憶
 

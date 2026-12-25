@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: 資安邊界的唯讀 reviewer；code reviewer 判斷資安邊界為「是」（變更碰到檢查表列出的觸及點）時，review 流程派工使用。只能讀取，不能修改檔案或執行指令。
+description: 資安邊界的唯讀 reviewer；規格已標明或 code reviewer 判斷變更碰到資安邊界（檢查表列出的觸及點）時，review 流程派工使用。只能讀取，不能修改檔案或執行指令。
 tools: Read, Grep, Glob
 model: inherit
 ---

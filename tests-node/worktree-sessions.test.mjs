@@ -295,7 +295,7 @@ test("a review under way in a linked worktree lets the stop of the launch direct
   const waiting = box.stop();
   assert.equal(blocked(waiting), false);
   assert.match(waiting.systemMessage, /feature branch.*code review 進行中.*不要宣告完成/);
-  assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "F1"], { cwd }).status, 0);
+  assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "[High] F1"], { cwd }).status, 0);
   assert.match(box.stop().reason ?? "", /feature branch/);
 });
 
@@ -349,7 +349,7 @@ test("a partial commit cannot revive a previous pass in a linked worktree", (t) 
   writeFileSync(join(cwd, "src/app.js"), "feature\n");
   const review = result => {
     assert.equal(box.cli(["review-mark", "--prepare", "--spec", box.specFile], { cwd }).status, 0);
-    assert.equal(box.cli(["review-mark", "--result", result, "--security-boundary", "no", "--summary", "reviewed"], { cwd }).status, 0);
+    assert.equal(box.cli(["review-mark", "--result", result, "--security-boundary", "no", "--summary", "[High] reviewed"], { cwd }).status, 0);
   };
   review("pass");
   assert.equal(box.cli(["final-check", "--command", "node check.js"], { cwd }).status, 0);
