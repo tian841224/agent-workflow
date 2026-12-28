@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { UNINDEXED_PATH_LIMIT } from "./doc-index.js";
 import { JsonObject, LockBusyError, hookCwd, hookSessionId, isWithin, namedPath, normal, normalizeRepoPath, now, output, realPathOf, stateRoot } from "./core.js";
 import { RoleRun, briefIdOf, receiveDispatchResult, receiveHandback, receiveLastMessage } from "./review-brief.js";
-import { DOC_ROOT, ReviewRole, WorktreeState, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, prepareHint, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
+import { DOC_ROOT, ReviewRole, WorktreeState, awaitingReview, classify, shellSnapshot, displayText, evaluate, lookupHistory, peekWorktreeState, prepareHint, ANY_SESSION, recordEditorSession, registeredWorktrees, relatedDocs, remedyCommand, resolveShellProbe, statePath, withWorktreeState, worktreeRoot } from "./worktree-state.js";
 import { commitRefusal } from "./worktree-hooks.js";
 
 const REVIEWER_TYPES = new Set(["code-reviewer", "security-reviewer"]);
@@ -125,16 +125,17 @@ function reviewerDispatch(payload: JsonObject, root: string): { deny: string } |
   if (!base) return undefined;
   const type = base.subagent_type as keyof typeof ROLE_OF_TYPE;
   const role = ROLE_OF_TYPE[type];
+  let peeked: WorktreeState | undefined;
   const prepare = (state?: WorktreeState): string => role === "code" ? prepareHint(root, state)
     : `${state?.review_spec ? "" : `${prepareHint(root, state)} 與 `}${remedyCommand(root, "review-mark", "--prepare --role security")}`;
   const hold = (detail: string, state: WorktreeState): { deny: string } => ({ deny: `${detail}。reviewer 收到的 brief 由系統產生，不必自己寫派工內容；先執行 ${prepare(state)}，再派 ${type}。` });
-  const retry = (detail: string): { deny: string } => ({ deny: `${detail}，這次沒有派出 ${type}（reviewer 的 brief 必須由系統換入，不能放行自己寫的派工內容）。稍後重試同一個派工；持續失敗時先執行 ${prepare()}。` });
+  const retry = (detail: string): { deny: string } => ({ deny: `${detail}，這次沒有派出 ${type}（reviewer 的 brief 必須由系統換入，不能放行自己寫的派工內容）。稍後重試同一個派工；持續失敗時先執行 ${prepare(peeked)}。` });
   let repo: string | undefined;
   try { repo = worktreeRoot(realPathOf(hookCwd(payload))); } catch { repo = undefined; }
   if (!repo) return { input: base };
   const worktree = repo;
   try {
-    const peeked = peekWorktreeState(root, worktree);
+    peeked = peekWorktreeState(root, worktree);
     const fingerprint = peeked ? evaluate(root, worktree, peeked).reviewFingerprint : undefined;
     return withWorktreeState(root, worktree, (state) => {
       const prepared = state.prepared;
@@ -142,6 +143,8 @@ function reviewerDispatch(payload: JsonObject, root: string): { deny: string } |
       if (prepared.fingerprint !== fingerprint) return hold("程式或文件在最近一次 review-mark --prepare 之後又改過", state);
       const run = prepared.roles?.[role];
       if (!run) return hold(role === "security" ? "還沒有 security 的 brief（code review 已準備或已通過才能 --prepare --role security）" : `最近一次 review-mark --prepare 沒有產生 ${role} 的 brief`, state);
+      // review-mark --result takes one result per brief, so a second review of this one could not be recorded.
+      if (!awaitingReview(state, role, prepared.fingerprint)) return hold(`這份 ${role} brief 的結果已經記錄過，每份只審查一次`, state);
       run.dispatched_at = now();
       return { input: { ...base, prompt: run.text } };
     }, { waitMs: DISPATCH_WAIT_MS });

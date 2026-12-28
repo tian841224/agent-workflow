@@ -23,8 +23,8 @@ function context(values: Options): { root: string; cwd: string; repo: string | u
   return { root: option(values, "state-root", stateRoot()), cwd, repo: worktreeRoot(cwd) };
 }
 
-function refuse(message: string): number {
-  output({ valid: false, errors: [message] });
+function refuse(message: string, details: JsonObject = {}): number {
+  output({ valid: false, errors: [message], ...details });
   return 1;
 }
 
@@ -34,6 +34,9 @@ function refuseUsage(message: string, usage: string): number {
 }
 
 const LIST_LIMIT = 20;
+
+// The failed versions an answer asks the agent to judge, from the version on that starts asking.
+const roundsToJudge = (state: WorktreeState): { failed_rounds?: FailedRound[] } => failedVersions(state) >= REMIND_ROUNDS ? { failed_rounds: failedRounds(state) } : {};
 
 // Paths whose content differs between two evaluations against the same baseline.
 function rewritten(before: Change[], after: Change[]): string[] {
@@ -59,13 +62,14 @@ export function finalCheck(values: Options): number {
   if (given === undefined || declared.some((command) => !command)) return refuseUsage("final-check: 用 --command 給要執行的指令，每個都不能是空的；給專案完整的檢查（CI 或專案文件寫的那一組），包含整合測試，多個指令就重複 --command，依序執行", USAGE_FINAL);
   const reviewMissing = (missing: string[], state: WorktreeState): string => `final-check: review 還沒有全部通過，缺少：${missing.join("、")}。final-check 只在 review 通過後執行；${prepareHint(root, state)} 取得 brief 並完成 review 後再執行（修正後要先做 delta review）`;
   // The baseline has to exist before the commands run, or their own effects would become the baseline.
-  const start = withWorktreeState(root, repo, (state): { refused: string } | { ciFiles: string[]; before: Change[] } => {
+  const start = withWorktreeState(root, repo, (state): { refused: string; rounds: JsonObject } | { ciFiles: string[]; before: Change[] } => {
     const evaluation = evaluate(root, repo, state);
-    if (evaluation.missingReviewRoles.length) return { refused: redesignDue(state) ? `final-check: ${redesignNotice(root, state, evaluation.reviewFingerprint)}` : reviewMissing(evaluation.missingReviewRoles, state) };
+    if (evaluation.missingReviewRoles.length) return redesignDue(state) ? { refused: `final-check: ${redesignNotice(root, state, evaluation.reviewFingerprint)}`, rounds: roundsToJudge(state) }
+      : { refused: reviewMissing(evaluation.missingReviewRoles, state), rounds: {} };
     state.pause = null;
     return { ciFiles: ciOnlyFiles(evaluation.code.map((change) => change.path)), before: [...evaluation.code, ...evaluation.docs] };
   });
-  if ("refused" in start) return refuse(start.refused);
+  if ("refused" in start) return refuse(start.refused, start.rounds);
   const { ciFiles, before } = start;
   const commands: { command: string; exit_code: number }[] = [];
   const errors: string[] = [];
@@ -87,14 +91,14 @@ export function finalCheck(values: Options): number {
     const evaluation = evaluate(root, repo, state);
     const fingerprint = evaluation.checkFingerprint;
     const changed = rewritten(before, [...evaluation.code, ...evaluation.docs]);
-    const next = !passed && state.reviews.some((record) => record.kind === "review") ? fixSteps(root, state, evaluation) : undefined;
-    if (changed.length) return { fingerprint, stable: false, changed, next };
+    const guidance = !passed && state.reviews.some((record) => record.kind === "review") ? { ...roundsToJudge(state), next: fixSteps(root, state, evaluation) } : {};
+    if (changed.length) return { fingerprint, stable: false, changed, guidance };
     state.final_check = { fingerprint, passed, commands, ci_only_files: ciFiles, at: now() };
-    return { fingerprint, stable: true, changed, next };
+    return { fingerprint, stable: true, changed, guidance };
   });
   const listed = `${recorded.changed.slice(0, LIST_LIMIT).map(displayText).join(", ")}${recorded.changed.length > LIST_LIMIT ? ` and ${recorded.changed.length - LIST_LIMIT} more` : ""}`;
   if (!recorded.stable) errors.push(`final-check: 執行期間程式被改寫，這次結果不記錄。文件被改寫也算（結果只在執行前後的工作樹相同時記錄）。執行期間被改寫的檔案：${listed}。formatter 或 generator 再執行一次同樣的指令就會穩定；若符合略過審查條件且改寫只動空白、換行、引號或 import 排序，可用 ${remedyCommand(root, "review-mark", "--skip-reason \"<理由>\"")} 記錄，改到邏輯（例如 lint --fix）時先做 delta review；每次執行都會改寫的產出檔（coverage、junit 報告、log）永遠不會穩定，要加進 .gitignore，或告知使用者`);
-  output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}), ...(recorded.next ? { next: recorded.next } : {}) });
+  output({ valid: passed && recorded.stable, passed, recorded: recorded.stable, fingerprint: recorded.fingerprint, commands, ci_only_files: ciFiles, ...(errors.length ? { errors } : {}), ...recorded.guidance });
   if (passed && recorded.stable) return 0;
   return commands.find((entry) => entry.exit_code !== 0)?.exit_code || 1;
 }
@@ -518,7 +522,7 @@ export function reviewMark(values: Options): number {
       baseline_at: state.baseline.created_at, version: evaluation.reviewFingerprint.slice(0, 12), file_count: reviewed.length,
       ...(result ? { kind: "review", role, round: reviewsOf(state, role).length, result, levels: countLevels(summary), summary, ...(boundary ? { security_boundary: boundary } : {}), ...(evidence ? { evidence } : {}) } : { kind: "skip", summary: skipReason })
     };
-    return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, history, ...(evidence ? { evidence: EVIDENCE_LABEL[evidence] } : {}), ...(boundary ? { security_boundary: boundary } : {}), ...(result === "fail" && failedVersions(state) >= REMIND_ROUNDS ? { failed_rounds: failedRounds(state) } : {}), ...(next ? { next } : {}) };
+    return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, history, ...(evidence ? { evidence: EVIDENCE_LABEL[evidence] } : {}), ...(boundary ? { security_boundary: boundary } : {}), ...(result && failedAt(state, evaluation.reviewFingerprint) ? roundsToJudge(state) : {}), ...(next ? { next } : {}) };
   });
   if ("refused" in recorded) return refuse(recorded.refused);
   const { warnings, history, ...rest } = recorded;

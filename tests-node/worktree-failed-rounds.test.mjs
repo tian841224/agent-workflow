@@ -133,6 +133,33 @@ test("a reviewer still at work is heard before the stop, and its result is recor
   assert.match(second.next, /5 個版本未通過.*停止修補/);
 });
 
+test("every answer that asks to judge the cause carries the failed versions: a failed or refused final check, and the other role's pass", (t) => {
+  const summaries = (result) => result.json.failed_rounds?.map((item) => item.summary);
+  const broken = (box) => box.cli(["final-check", "--command", 'node -e "process.exit(3)"']);
+  for (const [count, expected] of [[2, undefined], [3, ["[High] 起因 1", "[High] 起因 2", "[High] 起因 3"]]]) {
+    const { box } = failed(t, count);
+    edit(box, 9);
+    ok(prepare(box));
+    assert.equal(summaries(ok(record(box, "pass", "code", "ok"))), undefined, "a version that passed has nothing to judge");
+    const check = broken(box);
+    assert.equal(check.status, 3);
+    assert.deepEqual(summaries(check), expected, `${count} versions`);
+    assert.equal(/先依歷次摘要判斷起因/.test(check.json.next), expected !== undefined);
+    assert.equal(summaries(ok(box.pass())), undefined, "a check that passed has nothing to judge");
+  }
+  const stopped = failed(t, 5).box.pass();
+  refused(stopped, STOP);
+  assert.deepEqual(summaries(stopped), ["[High] 起因 1", "[High] 起因 2", "[High] 起因 3", "[High] 起因 4", "[High] 起因 5"]);
+  const { box } = failed(t, 2, "yes");
+  edit(box, 3);
+  ok(prepare(box));
+  ok(prepare(box, undefined, "--role", "security"));
+  ok(record(box, "fail", "code", "[High] 起因 3", "yes"));
+  const other = ok(record(box, "pass", "security", "ok"));
+  assert.match(other.json.next, /先依歷次摘要判斷起因/);
+  assert.deepEqual(summaries(other), ["[High] 起因 1", "[High] 起因 2", "[High] 起因 3"]);
+});
+
 test("a self review is no way to finish while a security review is missing, and the user's decision leads to both reviews", (t) => {
   const { box, last } = failed(t, 5, "yes");
   assert.match(last.next, STOP);

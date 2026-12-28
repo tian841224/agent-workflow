@@ -381,6 +381,21 @@ test("a reviewer dispatch is held until a prepare matches the current code, and 
   assert.match(stale.hookSpecificOutput.permissionDecisionReason, /--prepare/);
 });
 
+test("a brief whose result is recorded is not handed out again until the next prepare, and the other role's brief still is", (t) => {
+  const box = fixture(t);
+  editForReview(box);
+  box.prepare();
+  box.prepare(["--role", "security"]);
+  assert.match(box.ask("code-reviewer", reply()).split("\n")[0], /^review-brief: [0-9a-f]{12}-code$/, "preparing security keeps the code brief of the same code");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok"]).status, 0);
+  const again = box.dispatch("code-reviewer");
+  assert.equal(again.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(again.hookSpecificOutput.permissionDecisionReason, /已經記錄過.*review-mark --prepare/);
+  assert.ok(dispatched(box.dispatch("security-reviewer")));
+  assert.equal(box.cli(["review-mark", "--prepare"]).status, 0);
+  assert.ok(dispatched(box.dispatch("code-reviewer")));
+});
+
 test("other Agent calls and other tools pass the review dispatch hook untouched, and a Claude edit is not held", (t) => {
   const box = fixture(t);
   editForReview(box);
@@ -405,14 +420,14 @@ test("a dispatch is denied, not passed through, when the state cannot be read or
   mkdirSync(file);
   const unreadable = box.dispatch("code-reviewer", "my own prompt");
   assert.equal(unreadable.hookSpecificOutput.permissionDecision, "deny", JSON.stringify(unreadable));
-  assert.match(unreadable.hookSpecificOutput.permissionDecisionReason, /重試/);
+  assert.match(unreadable.hookSpecificOutput.permissionDecisionReason, /重試.*review-mark --prepare --spec/);
   rmSync(file, { recursive: true });
   writeFileSync(file, original);
   mkdirSync(lock);
   writeFileSync(join(lock, "owner"), JSON.stringify({ token: "live", pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() }));
   const busy = box.dispatch("code-reviewer", "my own prompt");
   assert.equal(busy.hookSpecificOutput.permissionDecision, "deny", JSON.stringify(busy));
-  assert.match(busy.hookSpecificOutput.permissionDecisionReason, /占用|重試/);
+  assert.match(busy.hookSpecificOutput.permissionDecisionReason, /占用.*重試.*review-mark --prepare（規格有改才加 --spec/);
   assert.equal(busy.hookSpecificOutput.updatedInput, undefined);
   rmSync(lock, { recursive: true });
   assert.ok(dispatched(box.dispatch("code-reviewer", "my own prompt")), "once readable and free the dispatch gets its brief");
@@ -1014,7 +1029,7 @@ test("a security brief never comes before a code brief, is independent of the co
   assert.ok(!brief.text.includes("已處理 F1"), "nor its summary");
   assert.ok(!brief.text.includes("資安邊界：是／否"), "the closing line is the code reviewer's");
   assert.equal(dispatched(box.dispatch("security-reviewer")).prompt, brief.text);
-  assert.equal(dispatched(box.dispatch("code-reviewer")).prompt.split("\n")[0].endsWith("-code"), true, "preparing security keeps the code brief of the same code");
+  assert.match(box.stateJson().prepared.roles.code.text.split("\n")[0], /^review-brief: [0-9a-f]{12}-code$/, "preparing security keeps the code brief of the same code");
 });
 
 test("prepare generates a unified diff patch file in blobs, scopes delta rounds, caps huge diffs, and removes the patch after recording result", (t) => {
