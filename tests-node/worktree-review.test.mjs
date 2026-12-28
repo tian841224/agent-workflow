@@ -118,16 +118,16 @@ test("review-mark --result needs a --prepare taken at the current code and docum
 // One round of review that found something to fix, on a new version of the code.
 const failedRound = (box, n) => { box.write("src/app.js", `export const value = ${n};\n`); const prepared = box.cli(["review-mark", "--prepare", "--spec", box.specFile]); assert.equal(prepared.status, 0, prepared.stdout); return box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", `[High] finding ${n}`]); };
 
-test("after three failed rounds the next review needs a spec the user has confirmed again", (t) => {
+test("after five failed rounds the next review needs a spec the user has confirmed again", (t) => {
   const box = sandbox(t);
   box.start();
-  assert.doesNotMatch(failedRound(box, 2).json.next ?? "", /停止修補/);
-  assert.doesNotMatch(failedRound(box, 3).json.next ?? "", /停止修補/);
-  assert.match(failedRound(box, 4).json.next, /3 次.*停止修補.*使用者/);
+  for (const n of [2, 3, 4]) assert.doesNotMatch(failedRound(box, n).json.next ?? "", /停止修補/);
+  assert.doesNotMatch(failedRound(box, 5).json.next ?? "", /停止修補/);
+  assert.match(failedRound(box, 6).json.next, /5 個版本.*停止修補.*使用者/);
   const held = box.stop().reason;
   assert.match(held, /停止修補/);
   assert.match(held, /pause/);
-  box.write("src/app.js", "export const value = 5;\n");
+  box.write("src/app.js", "export const value = 7;\n");
   assert.match(box.stop().reason, /停止修補/, "another fix changes nothing");
   const redesigned = join(box.base, "redesigned.md");
   writeFileSync(redesigned, "使用者重新確認的規格\n");
@@ -149,8 +149,8 @@ test("after three failed rounds the next review needs a spec the user has confir
   assert.match(accepted.json.briefs[0].text, /使用者重新確認的規格/);
   assert.equal(box.cli(["review-mark", "--result", "fail", "--security-boundary", "no", "--summary", "[High] f1"]).status, 0);
   writeFileSync(box.specFile, "使用者重新確認的規格\n");
-  failedRound(box, 6);
-  assert.match(failedRound(box, 7).json.next, /停止修補/, "the count started over");
+  for (const n of [8, 9, 10]) assert.doesNotMatch(failedRound(box, n).json.next, /停止修補/, "the count started over");
+  assert.match(failedRound(box, 11).json.next, /停止修補/);
   assert.notEqual(box.cli(["review-mark", "--prepare"]).status, 0);
 });
 
@@ -160,27 +160,27 @@ test("two reviewers that fail the same version count as one round, and a passed 
   box.write("src/app.js", "export const value = 2;\n");
   assert.equal(box.review("ok", "pass", "yes").status, 0);
   assert.equal(box.securityReview("[High] hole", "fail").status, 0);
-  for (const n of [3, 4]) {
+  for (const n of [3, 4, 5, 6]) {
     box.write("src/app.js", `export const value = ${n};\n`);
     assert.equal(box.prepare().status, 0);
     assert.equal(box.prepare(["--role", "security"]).status, 0);
     const code = box.cli(["review-mark", "--result", "fail", "--security-boundary", "yes", "--summary", "[High] f"]);
     const security = box.cli(["review-mark", "--result", "fail", "--role", "security", "--summary", "[High] s"]);
     for (const result of [code, security]) assert.equal(result.status, 0, result.stdout);
-    assert.equal(/停止修補/.test(code.json.next ?? ""), n === 4, `version ${n}`);
+    assert.equal(/停止修補/.test(security.json.next ?? ""), n === 6, `version ${n}`);
   }
 });
 
-test("after three failed rounds a fix of documents or tests alone can still be reviewed by the main agent", (t) => {
+test("after five failed rounds a fix of documents or tests alone can still be reviewed by the main agent", (t) => {
   const box = sandbox(t);
   box.start();
-  for (const n of [2, 3, 4]) failedRound(box, n);
+  for (const n of [2, 3, 4, 5, 6]) failedRound(box, n);
   assert.match(box.pass().stdout, /停止修補/);
-  box.write("src/app.js", "export const value = 5;\n");
+  box.write("src/app.js", "export const value = 7;\n");
   const program = box.cli(["review-mark", "--skip-reason", "改好了"]);
   assert.notEqual(program.status, 0);
   assert.match(program.stdout, /停止修補/);
-  box.write("src/app.js", "export const value = 4;\n");
+  box.write("src/app.js", "export const value = 6;\n");
   box.write("tests/app.test.js", "// covers the boundary\n");
   assert.equal(box.cli(["review-mark", "--skip-reason", "只補測試"]).status, 0);
   assert.equal(box.pass().status, 0);
@@ -193,7 +193,7 @@ test("--reconfirmed is refused before three rounds have failed, and outside --pr
   box.write("src/app.js", "export const value = 2;\n");
   const early = box.cli(["review-mark", "--prepare", "--spec", box.specFile, "--reconfirmed", "使用者同意"]);
   assert.notEqual(early.status, 0);
-  assert.match(early.stdout, /還沒有累計 3 次/);
+  assert.match(early.stdout, /還沒有 3 個版本未通過/);
   assert.match(box.cli(["review-mark", "--skip-reason", "x", "--reconfirmed", "使用者同意"]).stdout, /只用於 --prepare/);
 });
 

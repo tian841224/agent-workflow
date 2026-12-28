@@ -9,7 +9,7 @@ import { BriefContext, ScopeFile, buildRoleRun, countLevels, namesOpenLevel, rea
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_CARRY, USAGE_CARRY_RESULT, USAGE_FAIL, USAGE_FAIL_SECURITY, USAGE_FINAL, USAGE_PREPARE, USAGE_RECONFIRMED, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, unanswered, captureBlobs, changedSinceReview, classify, codeSettlement, displayText, evaluate, failedAt, fixSteps, passedOver, programUnchanged, protectedPath, MAX_FAILED_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, withSelfReview, workflowDirectory, withWorktreeState, worktreeKey, worktreeRoot
+  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, unanswered, captureBlobs, changedSinceReview, classify, codeSettlement, currentReviews, displayText, evaluate, failedAt, failedRounds, failedVersions, FailedRound, fixSteps, passedOver, prepareHint, programUnchanged, protectedPath, REMIND_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, specBody, specUnreviewed, withSelfReview, workflowDirectory, withWorktreeState, worktreeKey, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -57,11 +57,11 @@ export function finalCheck(values: Options): number {
   const given = values.get("command");
   const declared = (Array.isArray(given) ? given : [given]).map((command) => (typeof command === "string" ? command.trim() : ""));
   if (given === undefined || declared.some((command) => !command)) return refuseUsage("final-check: 用 --command 給要執行的指令，每個都不能是空的；給專案完整的檢查（CI 或專案文件寫的那一組），包含整合測試，多個指令就重複 --command，依序執行", USAGE_FINAL);
-  const reviewMissing = (missing: string[]): string => `final-check: review 還沒有全部通過，缺少：${missing.join("、")}。final-check 只在 review 通過後執行；${remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>")} 取得 brief 並完成 review 後再執行（修正後要先做 delta review）`;
+  const reviewMissing = (missing: string[], state: WorktreeState): string => `final-check: review 還沒有全部通過，缺少：${missing.join("、")}。final-check 只在 review 通過後執行；${prepareHint(root, state)} 取得 brief 並完成 review 後再執行（修正後要先做 delta review）`;
   // The baseline has to exist before the commands run, or their own effects would become the baseline.
   const start = withWorktreeState(root, repo, (state): { refused: string } | { ciFiles: string[]; before: Change[] } => {
     const evaluation = evaluate(root, repo, state);
-    if (evaluation.missingReviewRoles.length) return { refused: redesignDue(state) ? `final-check: ${redesignNotice(root)}` : reviewMissing(evaluation.missingReviewRoles) };
+    if (evaluation.missingReviewRoles.length) return { refused: redesignDue(state) ? `final-check: ${redesignNotice(root, state, evaluation.reviewFingerprint)}` : reviewMissing(evaluation.missingReviewRoles, state) };
     state.pause = null;
     return { ciFiles: ciOnlyFiles(evaluation.code.map((change) => change.path)), before: [...evaluation.code, ...evaluation.docs] };
   });
@@ -87,7 +87,7 @@ export function finalCheck(values: Options): number {
     const evaluation = evaluate(root, repo, state);
     const fingerprint = evaluation.checkFingerprint;
     const changed = rewritten(before, [...evaluation.code, ...evaluation.docs]);
-    const next = !passed && state.reviews.some((record) => record.kind === "review") ? fixSteps(root, state, evaluation.requiredReviewPath) : undefined;
+    const next = !passed && state.reviews.some((record) => record.kind === "review") ? fixSteps(root, state, evaluation) : undefined;
     if (changed.length) return { fingerprint, stable: false, changed, next };
     state.final_check = { fingerprint, passed, commands, ci_only_files: ciFiles, at: now() };
     return { fingerprint, stable: true, changed, next };
@@ -102,7 +102,7 @@ export function finalCheck(values: Options): number {
 type FileEntry = ScopeFile;
 
 const DIFF_HINT = "patch 只有檔名時在 base_dir 下。base／since 為 absent 表示當時不存在，unavailable／HEAD 表示無副本，請核對現有檔案。";
-const SPEC_HELP = "--spec <檔案或文字>：一句需求目標加規格文件的路徑與章節（規格還沒寫成文件時，才寫確認過的規格與具體例子）；同一個基準下第一次 --prepare 必須帶，之後沿用，帶了新的就更新";
+const SPEC_HELP = "--spec <檔案或文字>：目前完整的需求、規格與具體例子，不能只寫路徑與章節；同一個基準下第一次 --prepare 必須帶，之後沿用，規格有改才重送";
 const MAX_PATCH_BYTES = 128 * 1024;
 const portable = (path: string): string => path.replaceAll("\\", "/");
 
@@ -212,13 +212,14 @@ function buildReviewPatch(root: string, repo: string, fp12: string, role: Review
   return portable(patchPath);
 }
 
-// --spec names a file whose content is the spec, or is the spec itself when it is not an existing file.
-function specText(cwd: string, value: string): string {
+// --spec names a file whose content is the spec, or is the spec itself when it is not an existing file. One line that ends in
+// a document's extension is meant as a path: taken for the spec, a mistyped one would void every review that passed.
+function specText(cwd: string, value: string): { text: string } | { missing: string } {
+  const path = resolve(cwd, value.trim());
   try {
-    const path = resolve(cwd, value);
-    if (existsSync(path) && statSync(path).isFile()) return readText(path);
+    if (existsSync(path) && statSync(path).isFile()) return { text: readText(path) };
   } catch { /* a value that cannot be a path (too long, a NUL) is the text */ }
-  return value;
+  return /^[^\r\n]+\.(?:md|txt)$/i.test(value.trim()) ? { missing: displayText(portable(path)) } : { text: value };
 }
 
 // A new spec can produce a different brief for the same worktree fingerprint.
@@ -250,13 +251,13 @@ function deliverBrief(mode: string, root: string, repo: string, role: ReviewRole
 function securityPrepareRefusal(root: string, state: WorktreeState, evaluation: Evaluation, carry: string | undefined): string | undefined {
   const prepareCode = remedyCommand(root, "review-mark", "--prepare");
   const both = `先後執行 ${prepareCode} 與 ${remedyCommand(root, "review-mark", "--prepare --role security")}，再同時派兩個 reviewer`;
-  const reviewed = reviewsOf(state, "security").length > 0;
+  const reviewed = currentReviews(state, "security").length > 0;
   const fingerprint = evaluation.reviewFingerprint;
   if (carry === undefined) {
     if (evaluation.codeSettled || awaitingReview(state, "code", fingerprint) || (reviewed && state.prepared?.fingerprint === fingerprint && !state.prepared.baseline_rebuilt && state.prepared.roles?.code)) return undefined;
     return `review-mark --prepare --role security: code review 還沒有通過，目前的版本也沒有準備中的 code review。${reviewed ? `這次是 security review 之後的修正：兩類問題都碰到時${both}；只改漏洞本身時加 --carry-code "<理由>" 沿用先前的 code review` : `規格已標明碰到資安邊界時${both}；否則先完成 code review，再 --prepare --role security`}`;
   }
-  if (!reviewed) return "review-mark --carry-code: 只用於 security review 之後的修正；第一次 security review 改用不帶 --carry-code 的 --prepare --role security";
+  if (!reviewed) return "review-mark --carry-code: 只用於 security review 之後的修正；第一次與規格改變後的第一次 security review 改用不帶 --carry-code 的 --prepare --role security";
   if (unanswered(state, "code")) return `review-mark --carry-code: 準備過的 code review 還沒有記錄結果，不能沿用先前的審查；${awaitingReview(state, "code", fingerprint) ? "等它的結果，security 改用不帶 --carry-code 的 --prepare --role security" : both}`;
   if (!codeSettlement(state, state.reviews.filter((record) => record.kind === "review").at(-1)!.fingerprint)) return `review-mark --carry-code: 最近一次審查時 code review 沒有通過，不能沿用；先做 code review：${prepareCode}`;
   const required = protectedPath(state, changedSinceReview(state, evaluation) ?? []);
@@ -275,13 +276,13 @@ function selfReviewRefusal(root: string, state: WorktreeState, evaluation: Evalu
     return `review-mark --skip-reason：${waiting}-reviewer 的結果還沒有記錄，不能以自審代替。等它回報後先記錄再修正；程式或文件已經改過就重新準備並派 reviewer：${remedyCommand(root, "review-mark", "--prepare")}${ways}`;
   }
   if (codeSettlement(recorded, fingerprint)) return undefined;
-  return `review-mark --skip-reason：這次不能自審。security-reviewer 判斷需要一般審查，或涉及資安邊界而 code review 或 security review 沒有通過（後者只有純文件與測試的修正能自審）。請執行 ${remedyCommand(root, "review-mark", "--prepare")} 派 code-reviewer；security review 之後只改漏洞本身時，改用 ${remedyCommand(root, "review-mark", '--prepare --role security --carry-code "<理由>"')} 派 security-reviewer`;
+  return `review-mark --skip-reason：這次不能自審。規格改變後還沒有重新審查，security-reviewer 判斷需要一般審查，或涉及資安邊界而 code review 或 security review 沒有通過（後者只有純文件與測試的修正能自審）。請執行 ${remedyCommand(root, "review-mark", "--prepare")} 派 code-reviewer；security review 之後只改漏洞本身時，改用 ${remedyCommand(root, "review-mark", '--prepare --role security --carry-code "<理由>"')} 派 security-reviewer`;
 }
 
 // --prepare lists what the reviewer must read and remembers the full fingerprint it listed; a later
 // --result is refused unless the worktree still matches it, so a pass cannot cover code or documents
-// the reviewer never saw. Round 1 lists every change against the baseline; later rounds list only
-// what changed since the last review of that role. It builds the brief (review-brief.ts) from the stored spec and keeps
+// the reviewer never saw. Round 1 and the first round under a changed spec list every change against the baseline; the
+// others list only what changed since the last review of that role. It builds the brief (review-brief.ts) from the stored spec and keeps
 // it in the state, where the Claude hooks find it. When a security brief may be prepared is securityPrepareRefusal's call.
 // base/since name the comparison point: "absent", a content-copy path, "unavailable" when the file was too
 // large to copy, or "HEAD" when a file clean at baseline has no readable blob (a submodule, a failed git).
@@ -291,22 +292,27 @@ function selfReviewRefusal(root: string, state: WorktreeState, evaluation: Evalu
 function prepareReview(values: Options, root: string, cwd: string, repo: string, role: ReviewRole, carry: string | undefined): number {
   let spec: string | undefined;
   if (values.has("spec")) {
-    spec = specText(cwd, option(values, "spec"));
-    if (!spec.trim()) return refuseUsage(`review-mark --prepare: --spec 是空的；${SPEC_HELP}`, USAGE_PREPARE);
+    const given = specText(cwd, option(values, "spec"));
+    if ("missing" in given) return refuseUsage(`review-mark --prepare: --spec 找不到檔案 ${given.missing}，原規格與審查紀錄不變；${SPEC_HELP}`, USAGE_PREPARE);
+    spec = given.text;
+    if (!specBody(spec)) return refuseUsage(`review-mark --prepare: --spec 是空的，或除了 UI 驗證紀錄沒有其他內容；${SPEC_HELP}`, USAGE_PREPARE);
   }
   const reconfirmed = values.has("reconfirmed") ? option(values, "reconfirmed").trim() : undefined;
-  if (reconfirmed !== undefined && (!reconfirmed || spec === undefined)) return refuseUsage("review-mark --reconfirmed: 寫明使用者確認了什麼，並以 --spec 附上重新確認的規格", USAGE_RECONFIRMED);
+  if (reconfirmed !== undefined && (!reconfirmed || spec === undefined)) return refuseUsage("review-mark --reconfirmed: 寫明使用者的決定，並以 --spec 附上寫入決定的完整規格", USAGE_RECONFIRMED);
   const directory = workflowDirectory(root, repo);
   const first = withWorktreeState(root, repo, (state) => {
-    const due = redesignDue(state);
-    if (due && reconfirmed === undefined) return `review-mark --prepare: ${redesignNotice(root)}`;
-    if (due && spec === state.review_spec?.text) return "review-mark --reconfirmed: --spec 和未通過時的規格相同；附上使用者重新確認後的規格";
-    if (!due && reconfirmed !== undefined) return `review-mark --reconfirmed: 這份修改的 review 還沒有累計 ${MAX_FAILED_ROUNDS} 次未通過，不需要；拿掉這個選項再執行`;
     if (spec === undefined && !state.review_spec) return `review-mark --prepare 缺少 --spec：這個基準下還沒有需求與規格。${SPEC_HELP}\n用法範例：${USAGE_PREPARE}`;
+    const kept = state.review_spec;
+    const changed = spec !== undefined && kept !== undefined && specBody(spec) !== specBody(kept.text);
     const evaluation = evaluate(root, repo, state);
+    if (reconfirmed === undefined && redesignDue(state)) return `review-mark --prepare: ${redesignNotice(root, state, evaluation.reviewFingerprint)}`;
+    if (reconfirmed !== undefined && failedVersions(state) < REMIND_ROUNDS) return `review-mark --reconfirmed: 上次重新確認之後還沒有 ${REMIND_ROUNDS} 個版本未通過，不需要；拿掉這個選項再執行`;
+    if (reconfirmed !== undefined && !changed) return "review-mark --reconfirmed: --spec 和目前的規格相同（UI 驗證紀錄與行尾空白不算）；把使用者的決定寫入規格再送審，維持原方案也一樣";
+    if (role === "security" && changed) return `review-mark --prepare --role security: --spec 和目前的規格不同。規格改變後全部重審，先以 ${remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>")} 準備 code review，再執行不帶 --spec 的 --prepare --role security；原規格與審查紀錄不變`;
     const refusal = role === "security" ? securityPrepareRefusal(root, state, evaluation, carry) : undefined;
     if (refusal) return refusal;
-    if (spec !== undefined) state.review_spec = { text: spec, at: now() };
+    const changes = [...(kept?.changes ?? []), ...(changed ? [state.reviews.length] : [])];
+    if (spec !== undefined) state.review_spec = { text: spec, at: now(), ...(changes.length ? { changes } : {}) };
     if (reconfirmed !== undefined) state.reconfirmed = { text: reconfirmed, at: now() };
     state.pause = null;
     const previous = state.prepared;
@@ -314,9 +320,10 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     state.prepared = { fingerprint: evaluation.reviewFingerprint, at: preparedAt };
     const reviewed = [...evaluation.code, ...evaluation.docs].sort((left, right) => left.path.localeCompare(right.path));
     const copy = (digest: string): string => digest === DELETED ? "absent" : portable(blobPath(root, repo, digest) ?? "unavailable");
-    const own = reviewsOf(state, role);
+    const own = currentReviews(state, role);
     // A security review that carried the code review over stands for one here too, so the next code review starts after it.
-    const last = state.reviews.filter((record): record is ReviewEntry => record.kind === "review" && (own.includes(record) || (role === "code" && record.carried_code?.needed === "no"))).at(-1);
+    const carriedOver = role === "code" ? currentReviews(state, "security").filter((record) => record.carried_code?.needed === "no") : [];
+    const last = state.reviews.filter((record): record is ReviewEntry => record.kind === "review" && (own.includes(record) || carriedOver.includes(record))).at(-1);
     // Files clean at baseline have no recorded copy; their baseline content comes from the commit, one git call for all of them.
     const cleanPaths = [...new Set([...reviewed.map((change) => change.path), ...Object.keys(last?.file_digests ?? {})])].filter((path) => state.baseline.file_digests[path] === undefined);
     const committed = baselineCopies(root, repo, state.baseline.head_sha, cleanPaths);
@@ -344,10 +351,12 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
       preparedAt,
       previous: previous && { fingerprint: previous.fingerprint, roles: previous.roles },
       spec: state.review_spec!.text,
+      respecified: changed,
+      spec_changed: specUnreviewed(state, role),
       base_commit: state.baseline.head_sha,
       files,
       scope_paths: new Set(reviewed.map((change) => change.path)),
-      round: own.length + 1,
+      round: reviewsOf(state, role).length + 1,
       scope: last ? "delta" as const : "full" as const,
       // Only a round that failed leaves something to carry; the pass of an earlier round has nothing to fix.
       lastFail: own.at(-1)?.result === "fail" ? own.at(-1)!.summary : undefined,
@@ -363,6 +372,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     role, fp12, spec: first.spec, base_commit: first.base_commit, round: first.round, scope: first.scope, diff_hint: DIFF_HINT, risk_checklist: displayText(portable(resolve(directory, "risk-checklist.md"))),
     ...(patch ? { patch } : {}),
     files: first.files, docs: relatedDocs(repo, first.lookup_paths, expand).filter((doc) => !first.scope_paths.has(doc.path)), checklist: checklist.checklist, ...(checklist.missing ? { checklist_missing: checklist.missing } : {}),
+    ...(first.spec_changed ? { spec_changed: true as const } : {}),
     ...(first.lastFail === undefined ? {} : { previous: first.lastFail }),
     ...(carry === undefined ? {} : { carried_code: true as const })
   };
@@ -370,8 +380,9 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
   const kept = withWorktreeState(root, repo, (state) => {
     // A prepare that ran in between owns the state; this one's brief is stale.
     if (!state.prepared || state.prepared.baseline_rebuilt || state.prepared.at !== first.preparedAt || state.prepared.fingerprint !== first.fingerprint) return;
-    const old = first.previous?.fingerprint === first.fingerprint ? first.previous.roles ?? {} : {};
-    // The same prepare repeated keeps what the hook read from the reviewer's reply; the other role's brief of the same code stays too.
+    const old = !first.respecified && first.previous?.fingerprint === first.fingerprint ? first.previous.roles ?? {} : {};
+    // The same prepare repeated keeps what the hook read from the reviewer's reply; the other role's brief of the same code
+    // stays too, unless it was written for an earlier spec.
     const run = { ...(old[role]?.text === built.text ? old[role]! : built), prepared_at: first.preparedAt, ...(carry === undefined ? {} : { carry_code: carry }) };
     state.prepared.roles = { ...old, [role]: run };
     state.review_prepared_at = { ...state.review_prepared_at, [role]: first.preparedAt };
@@ -384,6 +395,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     valid: true,
     round: first.round,
     scope: first.scope,
+    ...(first.spec_changed ? { spec_changed: true } : {}),
     base_commit: first.base_commit,
     briefs: [kept]
   });
@@ -439,13 +451,13 @@ export function reviewMark(values: Options): number {
   if (values.has("reconfirmed") && !prepare) return refuseUsage("review-mark: --reconfirmed 只用於 --prepare", USAGE_RECONFIRMED);
   const flagged = rawBoundary as SecurityAnswer | undefined;
   if (prepare) return prepareReview(values, root, cwd, repo, role, carry);
-  const recorded = withWorktreeState(root, repo, (state): { refused: string } | { fingerprint: string; round: number; file_count: number; warnings: string[]; history: JsonObject; evidence?: string; security_boundary?: SecurityAnswer; next?: string } => {
+  const recorded = withWorktreeState(root, repo, (state): { refused: string } | { fingerprint: string; round: number; file_count: number; warnings: string[]; history: JsonObject; evidence?: string; security_boundary?: SecurityAnswer; failed_rounds?: FailedRound[]; next?: string } => {
     const evaluation = evaluate(root, repo, state);
     const unchanged = skipMode && programUnchanged(repo, state, evaluation);
     // A protected file taken back to its baseline content after a review is no longer among the changes, yet it changed.
     const required = evaluation.requiredReviewPath ?? protectedPath(state, changedSinceReview(state, evaluation) ?? []);
     if (skipMode && required && !unchanged) {
-      return { refused: `review-mark --skip-reason：${displayText(required)} 不可略過審查${state.reviews.some((record) => record.kind === "review") ? "（上次 review 之後只改了文件或測試才能自審）" : ""}，請執行 ${remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>")}` };
+      return { refused: `review-mark --skip-reason：${displayText(required)} 不可略過審查${state.reviews.some((record) => record.kind === "review") ? "（上次 review 之後只改了文件或測試才能自審）" : ""}，請執行 ${prepareHint(root, state)}` };
     }
     const reviewed = [...evaluation.code, ...evaluation.docs];
     const warnings: string[] = [];
@@ -457,18 +469,19 @@ export function reviewMark(values: Options): number {
       if (!prepared) return { refused: "review-mark --result: run review-mark --prepare first; the result is recorded against the scope --prepare listed" };
       if (prepared.baseline_rebuilt) return { refused: "review-mark --result: the baseline was rebuilt after the last review-mark --prepare (HEAD moved, a new session started on passed changes, or the last round passed), so that scope no longer applies; run review-mark --prepare again and review the new scope before recording a result" };
       const run = prepared.roles?.[role];
-      if (role === "security" && result === "pass" && !run) return { refused: "review-mark --result pass --role security: 沒有 security 的 brief；先執行 review-mark --prepare --role security，派 security-reviewer" };
+      if (!run) return { refused: `review-mark --result: 沒有 ${role} 的 brief；先執行 review-mark --prepare${role === "security" ? " --role security" : ""}，派 ${role}-reviewer` };
       if (prepared.fingerprint !== evaluation.reviewFingerprint) return { refused: "review-mark --result: code or documents changed after the last review-mark --prepare, so the reviewer did not see them; run review-mark --prepare again and review the new scope before recording a result" };
-      if (inClaudeSession() && !run?.dispatched_at) return { refused: `review-mark --result: 沒有派出 ${role}-reviewer 的紀錄（或那次派工的結果已經記錄過），不能記錄審查結果。用 Agent 派 ${role}-reviewer，等它回報後再記錄` };
-      evidence = run?.reported ? "report" : run?.dispatched_at ? "dispatched" : "unverified";
+      if (!awaitingReview(state, role, evaluation.reviewFingerprint)) return { refused: `review-mark --result: 這份 ${role} brief 的結果已經記錄過，每份只記錄一次。要再審查就重新 --prepare 並派全新的 ${role}-reviewer` };
+      if (inClaudeSession() && !run.dispatched_at) return { refused: `review-mark --result: 沒有派出 ${role}-reviewer 的紀錄，不能記錄審查結果。用 Agent 派 ${role}-reviewer，等它回報後再記錄` };
+      evidence = run.reported ? "report" : run.dispatched_at ? "dispatched" : "unverified";
       if (role === "code") {
         // What the hook read from the reviewer's reply wins over what the main agent says, since the flag is only as honest as its giver.
-        const read = run?.security_boundary?.answer;
+        const read = run.security_boundary?.answer;
         boundary = read ?? flagged;
         if (read && flagged && read !== flagged) warnings.push(`--security-boundary ${flagged} 與 hook 從 code-reviewer 回報讀到的「資安邊界：${read === "yes" ? "是" : "否"}」不同，以 hook 讀到的為準`);
         if (!boundary) return { refused: `review-mark --result ${result}: 還沒有 code reviewer 的資安邊界判斷。Claude 的 hook 會從 code-reviewer 回報的最後一行「資安邊界：是／否＋依據」讀取；hook 沒讀到，或在 Codex、Antigravity 上，照 reviewer 回報的判斷加 --security-boundary yes|no（要照實填，系統無法驗證）\n用法範例：${result === "fail" ? USAGE_FAIL : USAGE_RESULT}` };
       }
-      if (run?.carry_code !== undefined && role === "security") {
+      if (run.carry_code !== undefined && role === "security") {
         const read = run.code_review?.answer;
         const needed = read ?? rawNeeded as SecurityAnswer | undefined;
         if (read && rawNeeded && read !== rawNeeded) warnings.push(`--code-review ${rawNeeded} 與 hook 從 security-reviewer 回報讀到的「需要一般審查：${read === "yes" ? "是" : "否"}」不同，以 hook 讀到的為準`);
@@ -478,14 +491,12 @@ export function reviewMark(values: Options): number {
       // The reviewed content is kept so the next round can be reviewed as a delta against it.
       captureBlobs(root, repo, reviewed.filter((change) => change.digest !== DELETED).map((change) => change.path));
       rmSync(join(blobDirectory(root, repo), patchFileName(prepared.fingerprint.slice(0, 12), role)), { force: true });
-      if (run) {
-        rmSync(briefPath(root, repo, run.text), { force: true });
-        prepared.roles![role] = { context: run.context, text: run.text, prepared_at: run.prepared_at };
-      }
+      rmSync(briefPath(root, repo, run.text), { force: true });
+      prepared.roles![role] = { context: run.context, text: run.text, prepared_at: run.prepared_at };
       state.reviews.push({ kind: "review", result: result as ReviewResult, role, summary, fingerprint: evaluation.reviewFingerprint, file_digests: Object.fromEntries(reviewed.map((change) => [change.path, change.digest])), ...(boundary ? { security_boundary: boundary } : {}), check_fingerprint: evaluation.checkFingerprint, evidence, ...(carried ? { carried_code: carried } : {}), at: now() });
     } else {
       const refusal = redesignDue(state) && !unchanged
-        ? `review-mark --skip-reason：這次改了產品程式，不能以自審代替。${redesignNotice(root)}`
+        ? `review-mark --skip-reason：這次改了產品程式，不能以自審代替。${redesignNotice(root, state, evaluation.reviewFingerprint)}`
         : selfReviewRefusal(root, state, evaluation, unchanged);
       if (refusal) return { refused: refusal };
       state.reviews.push({ kind: "skip", reason: skipReason, fingerprint: evaluation.reviewFingerprint, paths: reviewed.map((change) => change.path), check_fingerprint: evaluation.checkFingerprint, program_unchanged: unchanged, at: now() });
@@ -496,7 +507,7 @@ export function reviewMark(values: Options): number {
     let next: string | undefined;
     const other: ReviewRole = role === "code" ? "security" : "code";
     // A fix made before the other reviewer answers would leave that report pointing at code that is gone.
-    if (result && failedAt(state, evaluation.reviewFingerprint)) next = !redesignDue(state) && awaitingReview(state, other, evaluation.reviewFingerprint) ? `等 ${other}-reviewer 回報並記錄結果後再修正` : fixSteps(root, state, evaluation.requiredReviewPath);
+    if (result && failedAt(state, evaluation.reviewFingerprint)) next = awaitingReview(state, other, evaluation.reviewFingerprint) ? `等 ${other}-reviewer 回報並記錄結果後再修正` : fixSteps(root, state, evaluation);
     else if (role === "code" && result !== "fail" && (boundary === "yes" || evaluation.securityReviewRequired) && !securitySettled(state, evaluation.reviewFingerprint)) {
       const message = boundary === "yes"
         ? "本輪審查判定涉及資安邊界，仍須完成 Security Review。"
@@ -507,7 +518,7 @@ export function reviewMark(values: Options): number {
       baseline_at: state.baseline.created_at, version: evaluation.reviewFingerprint.slice(0, 12), file_count: reviewed.length,
       ...(result ? { kind: "review", role, round: reviewsOf(state, role).length, result, levels: countLevels(summary), summary, ...(boundary ? { security_boundary: boundary } : {}), ...(evidence ? { evidence } : {}) } : { kind: "skip", summary: skipReason })
     };
-    return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, history, ...(evidence ? { evidence: EVIDENCE_LABEL[evidence] } : {}), ...(boundary ? { security_boundary: boundary } : {}), ...(next ? { next } : {}) };
+    return { fingerprint: evaluation.reviewFingerprint, round: state.reviews.filter((record) => record.kind === "review").length, file_count: reviewed.length, warnings, history, ...(evidence ? { evidence: EVIDENCE_LABEL[evidence] } : {}), ...(boundary ? { security_boundary: boundary } : {}), ...(result === "fail" && failedVersions(state) >= REMIND_ROUNDS ? { failed_rounds: failedRounds(state) } : {}), ...(next ? { next } : {}) };
   });
   if ("refused" in recorded) return refuse(recorded.refused);
   const { warnings, history, ...rest } = recorded;

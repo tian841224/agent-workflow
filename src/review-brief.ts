@@ -31,7 +31,9 @@ export type BriefContext = {
   docs: DocRef[];
   checklist: string;
   checklist_missing?: string;
-  // The summary of this role's last round when that round was a fail.
+  // The spec changed and this role has not reported on it yet, so the round covers the whole change.
+  spec_changed?: true;
+  // The summary of this role's last round under this spec when that round was a fail.
   previous?: string;
   // A security review that stands in for the code review of the same fix.
   carried_code?: true;
@@ -142,6 +144,8 @@ const READ_INSTRUCTION = "讀完 patch 的 diff（沒有或被略過的檔案用
 
 const UI_FILE_DIR = /(?:^|\/)(?:ui|components|pages|views|styles)\//i;
 
+const SPEC_CHANGED = "規格在這次修改期間改過：files 是目前基準以來的全部修改，不論最近有沒有再動，都依目前的規格逐一核對，找出仍照舊規格運作的部分。";
+
 function needsUiChecklist(context: BriefContext): boolean {
   return context.role === "code" && (
     context.files.some((file) => UI_FILE_EXT.test(file.path) || UI_FILE_DIR.test(file.path))
@@ -182,6 +186,7 @@ export function renderBrief(context: BriefContext): string {
     "## 範圍",
     `base_commit: ${context.base_commit}`,
     `round: ${context.round}（scope: ${context.scope}）`,
+    ...(context.spec_changed ? ["spec_changed: true"] : []),
     `diff_hint: ${context.diff_hint}`,
     `risk_checklist: ${context.risk_checklist}`,
     ...(alternative ? [alternative] : []),
@@ -191,6 +196,7 @@ export function renderBrief(context: BriefContext): string {
     "",
     "## 審查方式",
     READ_INSTRUCTION,
+    ...(context.spec_changed ? [SPEC_CHANGED] : []),
     ...(context.carried_code ? [CARRIED_SCOPE] : []),
     ...(context.docs.length ? ["", "## 相關文件", ...context.docs.map(docLine)] : []),
     ...(context.previous === undefined ? [] : ["", "## 上一輪（fail）的 summary", displayText(context.previous), "確認上一輪要修的項目是否已修正，並沿改動從入口走完整條流程，確認歷次修正累積後仍符合原始需求；偏離時列為 finding，指出應回到哪個起因修正。"]),

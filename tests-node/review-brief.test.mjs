@@ -948,7 +948,7 @@ test("after a security review, a version that lacks one answer and failed none i
     }
     const held = round.held();
     assert.deepEqual(steps(held), [], missing);
-    assert.match(held, missing === "security" ? /--prepare --role security 後派 security-reviewer/ : /--prepare --spec [^；]*派 reviewer/);
+    assert.match(held, missing === "security" ? /--prepare --role security 後派 security-reviewer/ : /review-mark --prepare（規格有改才加 --spec [^；]*派 reviewer/);
   }
 });
 

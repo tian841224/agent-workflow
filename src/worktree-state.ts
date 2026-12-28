@@ -62,10 +62,11 @@ export type WorktreeState = {
   // against a baseline that has since been rebuilt, which no result can use any more.
   // roles holds the briefs of this --prepare and the code reviewer's security-boundary answer (see review-brief.ts).
   prepared: { fingerprint: string; at: string; baseline_rebuilt?: true; roles?: Partial<Record<ReviewRole, RoleRun>> } | null;
-  // The user's original request and confirmed spec, copied verbatim into every reviewer brief; kept for the
-  // lifetime of the baseline, so only the first --prepare against a baseline has to supply it.
-  review_spec?: { text: string; at: string };
-  // The user confirmed a new plan after MAX_FAILED_ROUNDS failed rounds; the count starts over from here.
+  // The full spec with its examples, copied verbatim into every reviewer brief; kept for the lifetime of the baseline, so only
+  // the first --prepare against a baseline has to supply it. changes: how many records `reviews` held at each change of its
+  // content (see specBody); the reviews before the last one were made against an earlier spec.
+  review_spec?: { text: string; at: string; changes?: number[] };
+  // The user decided how to go on after REMIND_ROUNDS failed versions or more; the count starts over from here.
   reconfirmed?: { text: string; at: string };
   // One-shot messages for the next stop-check, e.g. that a HEAD move absorbed unpassed changes.
   notices: string[];
@@ -317,15 +318,58 @@ export const reviewsOf = (state: WorktreeState, role: ReviewRole): ReviewEntry[]
 
 const roleOf = (record: ReviewEntry): ReviewRole => record.role ?? "code";
 
-export const MAX_FAILED_ROUNDS = 3;
-// Whether patching has to stop: the review of this change failed that many times since the user last confirmed a plan for it.
-// Two reviewers that fail the same version are one round.
-export function redesignDue(state: WorktreeState): boolean {
-  const since = state.reconfirmed?.at ?? "";
-  return new Set(state.reviews.filter(isReview).filter((record) => record.result === "fail" && record.at > since).map((record) => record.fingerprint)).size >= MAX_FAILED_ROUNDS;
+// The part of a spec that a review answers for: without the UI verification record, which runs from its `## ` heading to the
+// next heading of that level or above, and without the line endings and trailing blanks that differ between tools. A `#` in a
+// code block is no heading. A block that is never closed is read as text, so it cannot hide the sections after it.
+export function specBody(text: string): string {
+  const lines = text.split(/\r\n|\r|\n/).map((line) => line.trimEnd());
+  const kept: string[] = [];
+  let inRecord = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const fence = /^\s*(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(lines[index]);
+    const mark = fence?.[1] ?? fence?.[2];
+    const close = mark === undefined ? -1 : lines.findIndex((line, at) => at > index && new RegExp(`^\\s*${mark[0]}{${mark.length},}$`).test(line));
+    if (close < 0 && /^ {0,3}#{1,2}(?:\s|$)/.test(lines[index])) inRecord = /^ {0,3}##\s+UI 驗證紀錄$/.test(lines[index]);
+    const block = lines.slice(index, Math.max(close, index) + 1);
+    if (!inRecord) kept.push(...block);
+    index += block.length - 1;
+  }
+  return kept.join("\n").trimEnd();
 }
-export function redesignNotice(root: string): string {
-  return `review 已累計 ${MAX_FAILED_ROUNDS} 次未通過，停止修補。先執行 ${remedyCommand(root, "pause", '--reason "<共同原因與待決定的方案>"')}，向使用者說明共同原因、可選方案與建議。使用者確認新方案後才能再送審：${remedyCommand(root, "review-mark", '--prepare --spec <重新確認的規格> --reconfirmed "<使用者確認的內容>"')}`;
+
+// Where the records made under the current spec start: a change of the spec voids every review before it.
+const specStart = (state: WorktreeState): number => state.review_spec?.changes?.at(-1) ?? 0;
+// The reviews that answer for the current spec. What the earlier ones asked for (a security review) and how often they failed
+// is still read from all of them.
+export const currentReviews = (state: WorktreeState, role: ReviewRole): ReviewEntry[] => reviewsOf({ ...state, reviews: state.reviews.slice(specStart(state)) }, role);
+// The spec changed and this role has not reported on it yet.
+export const specUnreviewed = (state: WorktreeState, role: ReviewRole): boolean => !!state.review_spec?.changes?.length && !currentReviews(state, role).length;
+
+// From REMIND_ROUNDS failed versions on, the agent is asked whether they share a cause; at MAX_FAILED_ROUNDS patching stops
+// whatever it answers, since it could call every failure a new cause.
+export const REMIND_ROUNDS = 3;
+export const MAX_FAILED_ROUNDS = 5;
+export type FailedRound = { role: ReviewRole; version: string; summary: string };
+// The failed reviews since the user last decided how to go on. A version is the worktree together with the spec it was reviewed
+// against: two reviewers that fail the same one count once, and the same code failing under a changed spec counts again.
+export function failedRounds(state: WorktreeState): FailedRound[] {
+  const since = state.reconfirmed?.at ?? "";
+  const specAt = (index: number): number => (state.review_spec?.changes ?? []).filter((start) => start <= index).length + 1;
+  return state.reviews.flatMap((record, index) => isReview(record) && record.result === "fail" && record.at > since
+    ? [{ role: roleOf(record), version: `${record.fingerprint.slice(0, 12)}-spec${specAt(index)}`, summary: record.summary }] : []);
+}
+export const failedVersions = (state: WorktreeState): number => new Set(failedRounds(state).map((round) => round.version)).size;
+export const redesignDue = (state: WorktreeState): boolean => failedVersions(state) >= MAX_FAILED_ROUNDS;
+
+const pauseCommand = (root: string): string => remedyCommand(root, "pause", '--reason "<共同原因與待決定的方案>"');
+const reconfirmCommand = (root: string): string => remedyCommand(root, "review-mark", '--prepare --spec <寫入決定的完整規格> --reconfirmed "<使用者的決定>"');
+
+// What is left to do once patching has to stop. A reviewer still at work on this version is heard first.
+export function redesignNotice(root: string, state: WorktreeState, fingerprint: string): string {
+  const waiting = (["code", "security"] as const).filter((role) => awaitingReview(state, role, fingerprint));
+  const documents = selfReviewCloses(state) ? `只剩文件或測試要改時不必詢問，修正後自審並執行 ${remedyCommand(root, "review-mark", '--skip-reason "<各 finding 怎麼處理與測試結果>"')}`
+    : waiting.length ? "" : "還缺必要的 code 或 security review，自審不能代替，只改文件或測試也要先詢問";
+  return `${waiting.length ? `先等 ${waiting.map((role) => `${role}-reviewer`).join("、")} 回報並記錄結果。` : ""}review 已有 ${failedVersions(state)} 個版本未通過，停止修補。先執行 ${pauseCommand(root)}，向使用者說明共同原因、可選方案與建議。使用者決定後，維持原方案也要把決定寫入規格再送審：${reconfirmCommand(root)}${documents && `。${documents}`}`;
 }
 
 // The role was prepared at this fingerprint and nothing recorded since answers it.
@@ -355,18 +399,19 @@ export const unanswered = (state: WorktreeState, role: ReviewRole): boolean => {
 // security reviewer asked for, nor, in a change that needs a security review, for a code review that was still open unless
 // it had answered and only documents and tests changed since, nor for a product change after a failed security review. A
 // carried pass does not outrun one that failed. Where none of them was made, the version before decides if only documents
-// changed since.
+// changed since. Only records made under the current spec count, and a self review never answers for a changed one.
 export function codeSettlement(state: WorktreeState, fingerprint: string): ReviewRecord | undefined {
   return unanswered(state, "code") ? undefined : settlingRecord(state, fingerprint);
 }
 
 function settlingRecord(state: WorktreeState, fingerprint: string): ReviewRecord | undefined {
+  const start = specStart(state);
   const speaksForCode = (record: ReviewEntry): boolean => roleOf(record) === "code" || !!record.carried_code;
-  const index = state.reviews.findLastIndex((record) => record.fingerprint === fingerprint && (record.kind === "skip" || speaksForCode(record)));
+  const index = state.reviews.findLastIndex((record, at) => at >= start && record.fingerprint === fingerprint && (record.kind === "skip" || speaksForCode(record)));
   const record = state.reviews[index];
   if (!record) {
-    const first = state.reviews.findIndex((item) => item.fingerprint === fingerprint);
-    const before = state.reviews[first - 1];
+    const first = state.reviews.findIndex((item, at) => at >= start && item.fingerprint === fingerprint);
+    const before = first > start ? state.reviews[first - 1] : undefined;
     if (!before?.check_fingerprint || before.check_fingerprint !== state.reviews[first].check_fingerprint) return undefined;
     return settlingRecord({ ...state, reviews: state.reviews.slice(0, first) }, before.fingerprint);
   }
@@ -374,36 +419,38 @@ function settlingRecord(state: WorktreeState, fingerprint: string): ReviewRecord
     // What the self review had to answer for is judged as of its own time: a security review asked for later does not undo it.
     const asked = state.review_prepared_at?.security;
     const earlier = { ...state, reviews: state.reviews.slice(0, index), review_prepared_at: asked && asked <= record.at ? { security: asked } : undefined };
-    const reviews = earlier.reviews.filter(isReview);
+    const reviews = earlier.reviews.slice(start).filter(isReview);
+    if (specUnreviewed(earlier, "code")) return undefined;
     if (reviews.filter(speaksForCode).at(-1)?.carried_code?.needed === "yes") return undefined;
     if (!needsSecurity(earlier)) return record;
-    if (reviewsOf(earlier, "security").at(-1)?.result === "fail" && !record.program_unchanged) return undefined;
+    if (currentReviews(earlier, "security").at(-1)?.result === "fail" && !record.program_unchanged) return undefined;
     const at = (reviews.at(-1) ?? earlier.reviews.at(-1))?.fingerprint;
     if (at === undefined) return undefined;
     const answered = record.program_unchanged && reviews.some((item) => item.fingerprint === at && speaksForCode(item));
     return answered || settlingRecord(earlier, at) ? record : undefined;
   }
   if (record.carried_code) {
-    const failed = reviewsOf(state, "code").filter((item) => item.fingerprint === fingerprint).at(-1)?.result === "fail";
+    const failed = currentReviews(state, "code").filter((item) => item.fingerprint === fingerprint).at(-1)?.result === "fail";
     return record.carried_code.needed === "no" && !failed ? record : undefined;
   }
   return record.result === "pass" ? record : undefined;
 }
 
 // The security review holds at a fingerprint: the one last prepared has its result, and it passed there or an earlier outcome
-// still stands.
+// under the current spec still stands.
 // - After a self review: the last review before it already held, or it was the security review itself and only documents
 //   and tests changed since, so what that review found was corrected without touching the product.
 // - After code reviews: the last security review passed, every code review since judged the change to miss the security
 //   boundary, and no file that always needs a reviewer's eyes changed in between.
 export function securitySettled(state: WorktreeState, fingerprint: string): boolean {
   if (unanswered(state, "security")) return false;
-  const here = reviewsOf(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1);
+  const here = currentReviews(state, "security").filter((record) => record.fingerprint === fingerprint).at(-1);
   if (here) return here.result === "pass";
-  const index = state.reviews.findLastIndex((record) => record.fingerprint === fingerprint);
+  const start = specStart(state);
+  const index = state.reviews.findLastIndex((record, position) => position >= start && record.fingerprint === fingerprint);
   const record = state.reviews[index];
   const earlier = state.reviews.slice(0, Math.max(index, 0));
-  const at = earlier.findLastIndex((item) => isReview(item) && roleOf(item) === "security");
+  const at = earlier.findLastIndex((item, position) => position >= start && isReview(item) && roleOf(item) === "security");
   const security = earlier[at] as ReviewEntry | undefined;
   if (!record || !security) return false;
   if (record.kind === "skip") {
@@ -488,9 +535,14 @@ export function shellSnapshot(repo: string, state: WorktreeState) {
   return { fingerprint: fingerprint(code), file_digests: Object.fromEntries(code.map(change => [change.path, change.digest])) };
 }
 
+// How to prepare the next review. The spec is kept once given, so it is named again only when its content changed.
+export function prepareHint(root: string, state: WorktreeState | undefined): string {
+  return state?.review_spec ? `${remedyCommand(root, "review-mark", "--prepare")}（規格有改才加 --spec <完整規格>）` : remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>");
+}
+
 // Whether the last answer of either reviewer on this version is a fail.
 export function failedAt(state: WorktreeState, fingerprint: string): boolean {
-  return (["code", "security"] as const).some((role) => reviewsOf(state, role).filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "fail");
+  return (["code", "security"] as const).some((role) => currentReviews(state, role).filter((record) => record.fingerprint === fingerprint).at(-1)?.result === "fail");
 }
 
 // The state as a self review recorded at this fingerprint would leave it, to ask what it would settle.
@@ -504,29 +556,35 @@ export function passedOver(state: WorktreeState, recorded: WorktreeState, finger
   return awaitingReview(state, "security", state.prepared?.fingerprint ?? "") && securitySettled({ ...recorded, review_prepared_at: undefined }, fingerprint) ? "security" : undefined;
 }
 
+// Whether a self review of a fix in documents and tests alone would leave no review open.
+function selfReviewCloses(state: WorktreeState): boolean {
+  const recorded = withSelfReview(state, "", true);
+  return !passedOver(state, recorded, "") && !!codeSettlement(recorded, "") && (!needsSecurity(state) || securitySettled(recorded, ""));
+}
+
 // Who reviews the fix that follows a failed review or final check: the first line that fits it. Which line fits is the
 // agent's to judge; a line the records rule out is not listed, by the same settlement rules that would refuse it.
-export function fixSteps(root: string, state: WorktreeState, requiredReviewPath: string | undefined): string {
-  if (redesignDue(state)) return redesignNotice(root);
+export function fixSteps(root: string, state: WorktreeState, evaluation: Pick<Evaluation, "requiredReviewPath" | "reviewFingerprint">): string {
+  if (redesignDue(state)) return redesignNotice(root, state, evaluation.reviewFingerprint);
+  const failed = failedVersions(state);
+  const reminder = failed < REMIND_ROUNDS ? "" : `review 已有 ${failed} 個版本未通過，先依歷次摘要判斷起因。還要改產品程式，而同一起因累計出現在 ${REMIND_ROUNDS} 個版本時，先執行 ${pauseCommand(root)}，說明共同原因與選項並詢問使用者，把決定寫入規格後執行 ${reconfirmCommand(root)}。未達門檻就說明理由後繼續。`;
   const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
   const selfReview = (unchanged: boolean): boolean => { const recorded = withSelfReview(state, "", unchanged); return !passedOver(state, recorded, "") && !!codeSettlement(recorded, ""); };
   const last = state.reviews.filter(isReview).at(-1);
-  const security = reviewsOf(state, "security").at(-1);
+  const security = currentReviews(state, "security").at(-1);
   const prepareCode = `執行 ${mark("--prepare")} 派 code-reviewer`;
   const steps: string[] = [];
-  if (selfReview(true)) steps.push(`只改${!requiredReviewPath && selfReview(false) ? "文件、測試、註解、文案或 log 文字" : "文件或測試"}：自審後執行 ${mark('--skip-reason "<各 finding 怎麼處理與測試結果>"')}`);
+  if (selfReview(true)) steps.push(`只改${!evaluation.requiredReviewPath && selfReview(false) ? "文件、測試、註解、文案或 log 文字" : "文件或測試"}：自審後執行 ${mark('--skip-reason "<各 finding 怎麼處理與測試結果>"')}${reminder && !selfReviewCloses(state) ? "，之後仍要完成 security review" : ""}`);
   if (!security) steps.push(`其他：${prepareCode}`);
   else {
     if (codeSettlement(state, last!.fingerprint)) steps.push(`只改漏洞本身，沒動到介面、資料結構、共用函式、SQL、migration、設定檔或 CI：執行 ${mark('--prepare --role security --carry-code "<為什麼只影響漏洞本身>"')} 派 security-reviewer`);
     if (security.result === "pass" && !unanswered(state, "security")) steps.push(`沒碰到資安邊界，也沒改 SQL、migration、設定檔或 CI：${prepareCode}`);
     steps.push(`${steps.length ? "其他" : "所有修正"}：先後執行 ${mark("--prepare")} 與 ${mark("--prepare --role security")}，在同一則回應派 code-reviewer 與 security-reviewer`);
   }
-  return `修正並驗證後，依第一個符合的方式審查：${steps.map((step, index) => `（${index + 1}）${step}`).join("；")}`;
+  return `${reminder}修正並驗證後，依第一個符合的方式審查：${steps.map((step, index) => `（${index + 1}）${step}`).join("；")}`;
 }
 
 export const PRIOR_SECURITY_REVIEW = "本輪審查判定未涉及新的資安變更，但這次任務先前已列為需要資安審查，仍須完成 Security Review。";
-
-const REVIEW_REMEDY_PREPARE = "--prepare --spec <規格檔或文字>";
 
 export const UI_FILE_EXT = /\.(?:html|css|scss|sass|less|jsx|tsx|vue|svelte|astro)$/i;
 
@@ -581,29 +639,31 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
   const settlement = code.length ? settlementAt(judgedAt) : undefined;
   const missingReviewRoles: ReviewRole[] = [];
   if (code.length) {
-    const current = state.reviews.filter((record) => record.fingerprint === judgedAt);
+    const current = state.reviews.slice(specStart(state)).filter((record) => record.fingerprint === judgedAt);
     const latestOf = (role: ReviewRole): ReviewEntry | undefined => current.filter(isReview).filter((record) => roleOf(record) === role).at(-1);
     const codeReview = latestOf("code"), securityReview = latestOf("security");
     if (!settlement) missingReviewRoles.push("code");
     if (securityRequired && !securitySettled(state, judgedAt)) missingReviewRoles.push("security");
     const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
     // After a security review, a version that failed or a fix nobody reviewed has more than one way to go on.
-    const fix = reviewsOf(state, "security").length && (missingReviewRoles.length === 2 || failedAt(state, judgedAt))
-      ? `${fixSteps(root, state, requiredReviewPath)}。每份結果用 --result pass|fail 記錄` : undefined;
+    const fix = currentReviews(state, "security").length && (missingReviewRoles.length === 2 || failedAt(state, judgedAt))
+      ? `${fixSteps(root, state, { requiredReviewPath, reviewFingerprint })}。每份結果用 --result pass|fail 記錄` : undefined;
     if (!settlement) {
       const codeUnanswered = unanswered(state, "code");
-      const selfReview = codeUnanswered ? "" : state.reviews.some(isReview)
+      const respec = specUnreviewed(state, "code");
+      const selfReview = codeUnanswered || respec ? "" : state.reviews.some(isReview)
         ? '。只改文件或測試的修正可由主對話自審，用 --skip-reason "<自審結論>" 記錄'
         : requiredReviewPath ? "" : '。小修改或非程式修改可以自審，用 --skip-reason "<自審結論>" 記錄';
       missing.push({
         item: "review",
         detail: codeUnanswered ? "最近一次準備的 code review 還沒有記錄結果"
+          : respec ? "規格改變後還沒有重新審查"
           : requiredReviewPath && current.at(-1)?.kind === "skip" ? `${displayText(requiredReviewPath)} 不可略過 review，舊紀錄無效`
           : codeReview ? "目前的變更最近一次 review 結果是 fail，修正後要再 review"
           : securityReview?.carried_code?.needed === "yes" ? "security-reviewer 判斷這次修正需要一般審查，缺少 code review"
           : state.reviews.length ? "上次 review 之後程式或文件又改過" : "目前的變更沒有 review 紀錄",
-        remedy: redesignDue(state) ? `${redesignNotice(root)}${selfReview}`
-          : fix ?? `${mark(REVIEW_REMEDY_PREPARE)} 取得 brief，派 reviewer 後用 ${mark('--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${selfReview}`
+        remedy: redesignDue(state) ? redesignNotice(root, state, reviewFingerprint)
+          : fix ?? `${prepareHint(root, state)} 取得 brief，派 reviewer 後用 ${mark('--result pass --summary "<摘要>" --security-boundary yes|no')} 記錄，有待修項目用 --result fail${selfReview}`
       });
     } else if (missingReviewRoles.length) {
       missing.push({
@@ -611,7 +671,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
         detail: securityReview ? unanswered(state, "security") ? "最近一次準備的 security review 還沒有記錄結果" : "目前的變更最近一次 security review 結果是 fail，修正後要再審查"
           : codeReview?.security_boundary === "no" ? PRIOR_SECURITY_REVIEW
           : `${reviewsOf(state, "code").some((item) => item.security_boundary === "yes") ? "code reviewer 判斷這次改動涉及資安邊界" : "這次任務已列為需要資安審查"}，缺少 security-reviewer（--role security）的審查紀錄`,
-        remedy: redesignDue(state) ? redesignNotice(root) : fix ?? `${mark("--prepare --role security")} 後派 security-reviewer，執行 ${mark('--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後依修正內容派 reviewer`
+        remedy: redesignDue(state) ? redesignNotice(root, state, reviewFingerprint) : fix ?? `${mark("--prepare --role security")} 後派 security-reviewer，執行 ${mark('--result pass --role security --summary "<摘要>"')}，有待修項目用 --result fail，修正後依修正內容派 reviewer`
       });
     }
   }
@@ -790,7 +850,7 @@ export function pendingElsewhere(root: string, repo: string, state: WorktreeStat
     const { editors, remaining } = changesAcrossHead(root, repo, state);
     if (!editors.has(session)) return undefined;
     // The next command run there rebuilds the baseline, which drops these records and keeps the pause.
-    const rebuilt = { ...state, reviews: [], prepared: null, final_check: undefined };
+    const rebuilt = { ...state, reviews: [], review_spec: undefined, prepared: null, final_check: undefined };
     return { state: rebuilt, evaluation: evaluateChanges(root, rebuilt, remaining) };
   }
   const pending = evaluate(root, repo, state);

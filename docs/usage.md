@@ -49,7 +49,7 @@ agent 要結束工作時，結束 hook 比對工作樹與基準快照。只改�
 
 review 已經 `review-mark --prepare`、還沒記錄結果，或 Claude 的背景 subagent、背景 `final-check` 還在執行時，hook 先放行，讓 agent 結束回合等通知；這不算完成。
 
-同一份修改的 review 累計 3 次未通過時，agent 停止修補，向你說明共同原因、可選方案與建議。你確認新方案後，agent 附上重新確認的規格才能再送審。
+同一個起因讓 3 個版本的 review 未通過，或全部累計 5 個版本未通過時，agent 停止修補，向你說明共同原因、可選方案與建議。你決定後，agent 把決定寫進規格再送審，次數重新計算。只剩文件或測試要改時，agent 直接修正並自審，不會先詢問。
 
 其他都不符合的情況，hook 擋下 agent，顯示分支、缺少的項目與補救指令。審查已完成但檢查失敗時，顯示審查狀態、失敗指令與退出碼。同一對話、同一工作樹的相同問題跨回合累計。第 5 次擋下時停止自動重試，向使用者回報問題、已嘗試的處理、未完成事項與需要的協助，等待人工處理。交接後仍須完成原有檢查。並行開發時，每個主對話和它的 subagent 使用各自的分支與工作樹，新增的工作樹放在主專案已忽略的 `.worktrees/<名稱>/`。若仍有多個 session 共用同一個工作樹，只有編輯過程式檔的 session 會被擋，沒有編輯過的 session 結束時會放行並提示未修改。
 
@@ -88,7 +88,7 @@ finding 分為 Critical、High、Medium、Low、Suggestion 五級，前三級未
 
 每次審查結果都會附加到 `~/.agent-workflow/review-history/`，每個工作樹一個檔案，可用來統計輪數與各等級的 finding 數量。
 
-規格已標明觸及資安邊界時，第一輪同時做 code review 與 security review。其他情況由 code reviewer 判斷，觸及時在 code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。review 或 `final-check` 未通過時，輸出的 `next` 會列出這次可用的做法與指令。每個角色只從自己上次審查的版本開始比對。
+規格已標明觸及資安邊界時，第一輪同時做 code review 與 security review。其他情況由 code reviewer 判斷，觸及時在 code review 通過後再做 security review。之後的修正依內容分工：只改文件或測試由主對話自審，只改漏洞本身只派 `security-reviewer`，沒碰到資安的一般修正只派 `code-reviewer`，兩者都碰到就同時派。review 或 `final-check` 未通過時，輸出的 `next` 會列出這次可用的做法與指令。每個角色只從自己上次審查的版本開始比對。規格改變時先前的審查全部失效，所有必要的角色都重審全部修改。
 
 ## 記憶
 
