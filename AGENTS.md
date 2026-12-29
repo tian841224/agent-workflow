@@ -8,7 +8,7 @@
 
 長時間任務開始時簡述方向，遇到重要發現、改變做法或完成主要階段時向使用者簡短回報。等待期間沒有新進展就略過。
 
-修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下 review 紀錄與通過的 `agent-workflow final-check`，或執行暫停。純文件與唯讀分析直接處理。
+修改程式、測試、設定或 agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`SKILL.md`（檔名不分大小寫）與 skill 目錄內的 `.md`，以及 `.claude/`、`.codex/`、`.gemini/`、`.agents/`、`.agent/` 底下的 `.md`）時，載入 [workflow](.agents/skills/workflow/SKILL.md)：改過程式就要在結束前留下 review 紀錄與通過的 `agent-workflow final-check`，或執行暫停。唯讀分析與整批只有純文件的修改直接處理：文件只跑專案規定的文件檢查，不執行 `review-mark`、`final-check` 或 `pause`。程式會讀取的文件檔（例如 prompt 範本、測試資料）按程式修改處理。
 
 **小修改**同時符合：只改既有檔案的局部邏輯，不新增模組、依賴或對外介面，也不新增測試以外的檔案；不碰資安、權限、金流、資料結構或 migration；一句話就能說清楚修改意圖且沒有歧義（例：修正文案、調整常數、修一個條件判斷、補 log；反例：新增 API 欄位、改共用 helper 的簽章、調整權限檢查）。小修改省略正式規格、設計檢查與事前文件評估，保留測試。小修改與非程式修改可依 workflow 由主對話自審，並留下紀錄。
 

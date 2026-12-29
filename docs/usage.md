@@ -9,6 +9,8 @@
 ```text
 需求
  |
+ +-- 純文件 ------ 整批只有純文件：直接修改並跑專案規定的文件檢查，不走以下步驟
+ |
  +-- 規格確認 ---- 小修改且意圖明確：直接做；有歧義時一句話確認
  |                 非小修改：依 spec 列出規格與例子後直接實作
  |                 涉及契約、資料、資安、權限、金流、不可逆操作或有歧義：先確認，已確認的沿用
@@ -18,13 +20,13 @@
  +-- 文件同步 ---- 更新涵蓋改動路徑的 docs/
  |
  +-- review ------ review-mark --prepare --spec <需求與規格> -> 系統產生 brief -> 獨立 reviewer 回報 findings
- |                 小修改或非程式修改：主對話自審，用 --skip-reason 留下紀錄
+ |                 小修改或不改變行為的修改：主對話自審，用 --skip-reason 留下紀錄
  |                 有要修的 finding：--result fail --summary "<待修問題>" --security-boundary yes|no，修正（只跑改到的部分）-> 依修正內容決定誰審，只審 delta
  |                 沒有：review-mark --result pass --summary "<結論>" --security-boundary yes|no（兩種結果在 Claude hook 已讀到判斷時皆可省略）
  |                 規格已標明資安邊界：第一輪同時做 security review；否則由 code reviewer 判斷，涉及時結束前再做一次
  |
  +-- 最後的檢查 -- review 全部通過後 agent-workflow final-check，只跑一次
- |                 agent 用 --command 給專案完整的檢查（含整合測試），系統執行並記錄
+ |                 agent 依整批修改選輕量或完整檢查，用 --command 給指令，系統執行並記錄
  |                 失敗：修正後先審這次修正（delta review），再重跑 final-check
  |
  +-- 結束回報 ---- 改了什麼、檢查與結果、review 結果、驗證缺口；暫停時加上暫停原因
@@ -34,11 +36,11 @@
  +-- 結束 -------- stop-check：核對審查、檢查與暫停狀態
 ```
 
-「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與動手前的文件評估，並可由主對話依檢查表自審，用 `review-mark --skip-reason` 留下紀錄；文件、測試、註解、文案這類不改產品行為的修改亦同。結束時會顯示「自審，未經獨立 reviewer」與理由。其他修改，以及含 SQL、migration、設定檔、CI 或觸及資安邊界的修改，仍須獨立 review。
+「小修改」的定義與例子在 [AGENTS.md](../AGENTS.md)。小修改省去正式規格、設計檢查與動手前的文件評估，並可由主對話依檢查表自審，用 `review-mark --skip-reason` 留下紀錄；測試、註解、文案這類不改產品行為的修改，以及和它們一起改的文件亦同。整批只有純文件時不需要紀錄。結束時會顯示「自審，未經獨立 reviewer」與理由。其他修改，以及含 SQL、migration、設定檔、CI 或觸及資安邊界的修改，仍須獨立 review。
 
 ## 最後的檢查怎麼決定
 
-要跑哪些指令由 agent 判斷：它讀專案的 CI 設定、README、`Makefile` 或 `package.json`，用 `final-check --command "<指令>"` 給出專案完整的檢查，包含整合測試，多個指令就重複 `--command`。系統負責實際執行、判定結果並連同程式碼指紋記錄，所以「檢查通過」是系統產生的證據，不是 agent 的自我回報；結束回報會列出跑了哪些指令。專案不需要任何框架專屬的設定檔。細節見 [testing](../.agents/skills/testing/SKILL.md)。CI 設定會列在結束回報裡，說明沒有在 CI 實跑。
+要跑哪些指令由 agent 判斷。整批只改註解、文案、log 文字、格式或 agent 指令文件時跑輕量檢查，其他修改或無法確定時跑專案完整的檢查，包含整合測試。一起改的純文件不影響範圍，另加專案規定的文件檢查。agent 讀專案的 CI 設定、README、`Makefile` 或 `package.json` 找出指令，用 `final-check --command "<指令>"` 執行，多個指令就重複 `--command`。系統負責實際執行、判定結果並連同程式碼指紋記錄，所以「檢查通過」是系統產生的證據，不是 agent 的自我回報；結束回報會列出跑了哪些指令。專案不需要任何框架專屬的設定檔。範圍的判斷方式見 [testing](../.agents/skills/testing/SKILL.md#選擇範圍)。CI 設定會列在結束回報裡，說明沒有在 CI 實跑。
 
 ## 結束 hook 會檢查什麼
 

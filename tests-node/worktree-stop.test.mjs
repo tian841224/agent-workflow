@@ -19,6 +19,8 @@ test("condition A needs a passing final-check at the current code, after the rev
   assert.equal(result.decision, "block", "a review without the final check must not pass");
   assert.match(result.reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/);
   assert.match(result.reason, /補救：.*review 通過後執行 agent-workflow final-check/);
+  assert.match(result.reason, /依 testing skill/, "the remedy leaves the scope to the skill");
+  assert.doesNotMatch(result.reason, /完整的?檢查/, "a comment-only change does not need the full check");
   assert.doesNotMatch(result.reason, /- review：/);
   const final = box.pass();
   assert.equal(final.status, 0, final.stdout + final.stderr);
@@ -222,6 +224,8 @@ test("without --command final-check is refused with its usage, before the review
     assert.equal(refused.json.valid, false);
     assert.match(refused.json.errors[0], /--command/);
     assert.match(refused.json.errors[0], /用法範例：agent-workflow final-check --command "<指令>"/);
+    assert.match(refused.json.errors[0], /依 testing skill/);
+    assert.doesNotMatch(refused.json.errors[0], /完整的?檢查/);
   }
   assert.equal(existsSync(join(box.repo, "ran.txt")), false, "nothing ran");
   assert.match(box.stop().reason, /- 檢查：目前的程式碼沒有 final-check 紀錄/);

@@ -620,7 +620,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
         detail: failed ? `final-check 失敗（exit ${last?.exit_code ?? 1}）：${displayText(last?.command ?? "")}` : !record ? "目前的程式碼沒有 final-check 紀錄" : "目前的程式碼沒有通過的 final-check 紀錄（程式在上次檢查後又改過）",
         remedy: failed
           ? `程式沒改就直接重跑 ${remedyCommand(root, "final-check", '--command "<同一組指令>"')}，改了程式先做 delta review 再跑 final-check`
-          : `review 通過後執行 ${remedyCommand(root, "final-check", '--command "<專案完整檢查的指令>"')}`
+          : `review 通過後執行 ${remedyCommand(root, "final-check", '--command "<依 testing skill 選定範圍的檢查指令>"')}`
       });
     }
   }

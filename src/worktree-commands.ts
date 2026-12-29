@@ -45,8 +45,8 @@ function rewritten(before: Change[], after: Change[]): string[] {
   return [...new Set([...then.keys(), ...current.keys()])].filter((path) => then.get(path) !== current.get(path)).sort();
 }
 
-// The last check before the work is handed back. The agent names the commands, the project's full check with its integration
-// tests (choosing them takes reading the project, see test-plan.ts); the system runs them itself, through the platform shell
+// The last check before the work is handed back. The agent names the commands, at the scope the testing skill sets for the
+// whole change (choosing them takes reading the project, see test-plan.ts); the system runs them itself, through the platform shell
 // from the repository root, once the review has passed, and records the result against the code, so a pass is evidence it
 // produced rather than the agent's word. The commands are settled first, so a call without one is told so before any review
 // is asked for. The whole plan is printed before the first command, so the person watching sees what is about to run with
@@ -59,7 +59,7 @@ export function finalCheck(values: Options): number {
   if (!repo) return refuse(`final-check: ${cwd} is not inside a git work tree`);
   const given = values.get("command");
   const declared = (Array.isArray(given) ? given : [given]).map((command) => (typeof command === "string" ? command.trim() : ""));
-  if (given === undefined || declared.some((command) => !command)) return refuseUsage("final-check: 用 --command 給要執行的指令，每個都不能是空的；給專案完整的檢查（CI 或專案文件寫的那一組），包含整合測試，多個指令就重複 --command，依序執行", USAGE_FINAL);
+  if (given === undefined || declared.some((command) => !command)) return refuseUsage("final-check: 用 --command 給要執行的指令，每個都不能是空的；範圍依 testing skill 選擇，多個指令就重複 --command，依序執行", USAGE_FINAL);
   const reviewMissing = (missing: string[], state: WorktreeState): string => `final-check: review 還沒有全部通過，缺少：${missing.join("、")}。final-check 只在 review 通過後執行；${prepareHint(root, state)} 取得 brief 並完成 review 後再執行（修正後要先做 delta review）`;
   // The baseline has to exist before the commands run, or their own effects would become the baseline.
   const start = withWorktreeState(root, repo, (state): { refused: string; rounds: JsonObject } | { ciFiles: string[]; before: Change[] } => {

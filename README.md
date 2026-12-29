@@ -18,7 +18,9 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 ```mermaid
 flowchart TD
-    A["提出需求"] --> B{"小修改且意圖明確？"}
+    A["提出需求"] --> A1{"唯讀分析或整批只有純文件？"}
+    A1 -- 是 --> A2["直接處理，跑專案規定的文件檢查"]
+    A1 -- 否 --> B{"小修改且意圖明確？"}
     B -- 是 --> E["實作與開發中驗證"]
     B -- 否 --> C["列出規格與具體例子"]
     C --> D{"涉及高影響修改或有歧義？"}
@@ -35,7 +37,7 @@ flowchart TD
     K -- 不需要 --> N{"必要 review 通過？"}
     L --> N
     M --> N
-    I --> O["agent-workflow final-check"]
+    I --> O["依整批修改選輕量或完整範圍，執行 final-check"]
     N -- 否，有 finding --> P["修正後依範圍審查 delta"]
     P --> J
     N -- 是 --> O
