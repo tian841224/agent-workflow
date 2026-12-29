@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { blocked, sandbox } from "./helpers/worktree.mjs";
@@ -88,12 +88,48 @@ test("a spec that names a missing file or holds only the UI verification record 
   ok(box.pass());
   refused(prepare(box, "docs/typo-spec.md"), /找不到.*docs[\\/]+typo-spec\.md/);
   refused(prepare(box, " ../notes/SPEC.TXT "), /找不到/);
+  refused(prepare(box, "./my typo spec.md"), /找不到/);
+  refused(prepare(box, "/missing dir/spec.md"), /找不到/);
+  refused(prepare(box, "C:\\missing dir\\spec.md"), /找不到/);
   refused(prepare(box, "## UI 驗證紀錄\n開啟首頁，正常"), /UI 驗證紀錄/);
   ok(box.pass(), "the pass under the kept spec still holds");
   const kept = ok(prepare(box));
   assert.deepEqual(marked(kept), [false, false]);
   assert.match(brief(kept), /只有房主能改/);
+  const existing = join(box.base, "my spec.md");
+  writeFileSync(existing, "含空白路徑的規格\n");
+  assert.match(brief(ok(prepare(box, existing))), /含空白路徑的規格/, "an existing path with spaces is still read");
+  assert.match(brief(ok(prepare(box, "修正索引規則，同步更新 README.md"))), /同步更新 README\.md/, "a single-line sentence ending in .md is inline spec text");
+  assert.match(brief(ok(prepare(box, "同步更新，見README.md"))), /見README\.md/, "a single-line sentence with punctuation and no spaces is inline spec text");
+  assert.match(brief(ok(prepare(box, "更新 README.md"))), /更新 README\.md/, "a short sentence naming a .md file is inline spec text");
+  for (const text of ["同步更新,見README.md", "規格:README.txt"]) {
+    assert.ok(brief(ok(prepare(box, text))).includes(text), text);
+  }
   assert.match(brief(ok(prepare(box, "規格見下\n細節在 docs/typo-spec.md"))), /細節在 docs\/typo-spec\.md/, "a text of several lines is never a path");
+});
+
+test("a file that cannot be read never replaces the approved spec with its name", (t) => {
+  const box = started(t);
+  box.write("my spec.md", "新規格\n");
+  bothPassed(box, "只有房主能改");
+  ok(box.pass());
+  // Simulate a sharing violation after stat succeeds, including on systems where chmod cannot deny a read.
+  const locked = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      if (path === process.env.LOCKED_SPEC) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `;
+  const env = { LOCKED_SPEC: join(realpathSync.native(box.repo), "my spec.md"), NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(locked)}` };
+  const before = readFileSync(box.stateFile(), "utf8");
+  refused(box.cli(["review-mark", "--prepare", "--spec", "my spec.md"], { env }), /無法讀取.*my spec\.md/);
+  assert.equal(readFileSync(box.stateFile(), "utf8"), before);
+  ok(box.pass());
+  assert.match(brief(ok(prepare(box))), /只有房主能改/);
 });
 
 test("a new spec while both reviewers are at work voids both briefs, and both new briefs say so until they are answered", (t) => {

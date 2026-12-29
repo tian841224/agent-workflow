@@ -222,14 +222,18 @@ function buildReviewPatch(root: string, repo: string, fp12: string, role: Review
   return portable(patchPath);
 }
 
-// --spec names a file whose content is the spec, or is the spec itself when it is not an existing file. One line that ends in
-// a document's extension is meant as a path: taken for the spec, a mistyped one would void every review that passed.
-function specText(cwd: string, value: string): { text: string } | { missing: string } {
-  const path = resolve(cwd, value.trim());
+// Only a missing file needs the path/text heuristic. A drive prefix can include a colon, and explicit paths can contain spaces.
+const MISSING_SPEC_PATH = /^(?:[^\s，。；：、！？「」『』,:;!?]+|(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|[\\/])[^\r\n，。；：、！？「」『』,:;!?]+)\.(?:md|txt)$/i;
+function specText(cwd: string, value: string): { text: string } | { error: string } {
+  const trimmed = value.trim();
+  const path = resolve(cwd, trimmed);
   try {
     if (existsSync(path) && statSync(path).isFile()) return { text: readText(path) };
-  } catch { /* a value that cannot be a path (too long, a NUL) is the text */ }
-  return /^[^\r\n]+\.(?:md|txt)$/i.test(value.trim()) ? { missing: displayText(portable(path)) } : { text: value };
+  } catch {
+    // Treating the filename as new spec text would invalidate earlier reviews.
+    return { error: `無法讀取檔案 ${displayText(portable(path))}` };
+  }
+  return MISSING_SPEC_PATH.test(trimmed) ? { error: `找不到檔案 ${displayText(portable(path))}` } : { text: value };
 }
 
 // A new spec can produce a different brief for the same worktree fingerprint.
@@ -303,7 +307,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
   let spec: string | undefined;
   if (values.has("spec")) {
     const given = specText(cwd, option(values, "spec"));
-    if ("missing" in given) return refuseUsage(`review-mark --prepare: --spec 找不到檔案 ${given.missing}，原規格與審查紀錄不變；${SPEC_HELP}`, USAGE_PREPARE);
+    if ("error" in given) return refuseUsage(`review-mark --prepare: --spec ${given.error}，原規格與審查紀錄不變；${SPEC_HELP}`, USAGE_PREPARE);
     spec = given.text;
     if (!specBody(spec)) return refuseUsage(`review-mark --prepare: --spec 是空的，或除了 UI 驗證紀錄沒有其他內容；${SPEC_HELP}`, USAGE_PREPARE);
   }
