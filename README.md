@@ -18,35 +18,46 @@ Claude Code、Codex 與 Antigravity 共用的 AI 開發工作流框架。以「�
 
 ```mermaid
 flowchart TD
-    A["提出需求"] --> B{"小修改？"}
-    B -- 否 --> C["寫規格與具體例子"]
-    C --> N{"須先確認？"}
-    N -- 否 --> E
-    N -- 是 --> D{"使用者確認？"}
-    D -- 否 --> C
-    D -- 是 --> E
-    B -- 是 --> E["實作與測試：先紅後綠"]
-    E --> F["文件同步"]
-    F --> R{"小修改或非程式修改？"}
-    R -- 是 --> T["自審並留下紀錄"]
-    T --> K
-    R -- 否 --> G["獨立 review：code reviewer"]
-    G --> H{"碰到資安邊界？"}
-    H -- 是 --> I["再加 security review"]
-    H -- 否 --> J
-    I --> J{"review 通過？"}
-    J -- 否 --> E
-    J -- 是 --> K["final-check"]
-    K -- 失敗 --> E
-    K -- 通過 --> L["結束回報"]
-    E -. 缺規格或需使用者決策 .-> P["pause 並說明原因"]
-    P --> Q["回覆使用者"]
-    L --> S["結束 hook 檢查"]
-    S -- 缺 review 或檢查 --> E
-    S -- 齊全 --> Z["完成"]
+    A["提出需求"] --> B{"小修改且意圖明確？"}
+    B -- 是 --> E["實作與開發中驗證"]
+    B -- 否 --> C["列出規格與具體例子"]
+    C --> D{"涉及高影響修改或有歧義？"}
+    D -- 是 --> F["使用者確認規格與例子"]
+    D -- 否 --> E
+    F --> E
+    E --> G["同步受影響文件"]
+    G --> H{"小修改或不改產品行為？"}
+    H -- 是 --> I["主對話自審並記錄"]
+    H -- 否 --> J["準備 brief，派獨立 reviewer"]
+    J --> K{"需要 security review？"}
+    K -- 規格已標明 --> L["code 與 security review"]
+    K -- code reviewer 判定需要 --> M["code review 通過後做 security review"]
+    K -- 不需要 --> N{"必要 review 通過？"}
+    L --> N
+    M --> N
+    I --> O["agent-workflow final-check"]
+    N -- 否，有 finding --> P["修正後依範圍審查 delta"]
+    P --> J
+    N -- 是 --> O
+    O -- 失敗或檢查期間改檔 --> P
+    O -- 通過 --> Q["結束回報"]
+    E -. 需要停下 .-> R["記錄 pause 並說明原因"]
+    R --> S["stop-check 核對暫停狀態"]
+    Q --> T{"要由 agent 執行 commit？"}
+    T -- 是 --> U["取得使用者授權"]
+    U --> V["Claude／Codex commit 前檢查"]
+    V --> W["執行 commit"]
+    T -- 否 --> X["agent 結束"]
+    W --> X
+    X --> Y["stop-check 核對 review、final-check 或 pause"]
+    S --> Z["放行結束回合"]
+    Y -- 缺項 --> E
+    Y -- 完成條件成立 --> Z
 ```
 
-結束 hook 以工作樹基準比對：改過程式卻沒有 review 紀錄與通過的 `final-check`，也沒有 `pause`，就不能結束。純文件與唯讀分析不經過這條流程，直接處理。
+結束 hook 以工作樹基準比對：改過程式時，須有通過的 review（或符合條件的自審紀錄）與通過的 `final-check`；涉及資安邊界時還要有 security review。已記錄且仍有效的 `pause` 也會放行結束回合。程式再修改，或重新執行 review、`final-check` 後，暫停紀錄失效。純文件與唯讀分析不經過這條流程，直接處理。
+
+修正 review finding 或 `final-check` 失敗後，依修正範圍重新 review；若只改文件或測試可由主對話自審。規格改變時，先前 review 失效並須重審。commit、push、rebase、merge 皆須先取得使用者授權；Claude Code 與 Codex 會在 agent 執行 commit 前檢查審查與檢查狀態。
 
 ## 安裝方式
 
