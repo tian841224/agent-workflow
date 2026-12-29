@@ -222,6 +222,31 @@ test("a security review an earlier spec called for stays required when the revie
   refused(box.pass(), /security/);
 });
 
+test("a product self review stays refused after a spec change when the last security review failed", (t) => {
+  const box = started(t);
+  ok(prepare(box, "管理員也能改"));
+  ok(record(box, "pass", "code", "yes"));
+  ok(prepare(box, undefined, "--role", "security"));
+  ok(record(box, "fail", "security"));
+  ok(prepare(box, "只有房主能改"));
+  ok(record(box, "pass", "code", "no"));
+  box.write("src/app.js", "export const value = 3;\n");
+  const denied = box.cli(["review-mark", "--skip-reason", "小修產品程式"]);
+  refused(denied, /不能自審.*--prepare/);
+  assert.doesNotMatch(denied.json.errors[0], /--carry-code/);
+  refused(prepare(box, undefined, "--role", "security"), /code review 還沒有通過/);
+  // Reverted product with a test-only addition can still self-review code, while security stays required.
+  box.write("src/app.js", "export const value = 2;\n");
+  box.write("tests/app.test.js", "// test\n");
+  ok(box.cli(["review-mark", "--skip-reason", "只補測試"]));
+  refused(box.pass(), /security/);
+  ok(prepare(box, undefined, "--role", "security"));
+  ok(record(box, "pass", "security"));
+  box.write("src/app.js", "// 註解\nexport const value = 2;\n");
+  ok(box.cli(["review-mark", "--skip-reason", "安全審查通過後只補註解"]), "once security passes under the new spec, a comment self-review works again");
+  ok(box.pass());
+});
+
 test("passes recorded before the state kept spec changes stay valid until the spec changes", (t) => {
   const box = started(t);
   bothPassed(box, "管理員也能改");

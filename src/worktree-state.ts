@@ -409,7 +409,8 @@ export const unanswered = (state: WorktreeState, role: ReviewRole): boolean => {
 // security reviewer asked for, nor, in a change that needs a security review, for a code review that was still open unless
 // it had answered and only documents and tests changed since, nor for a product change after a failed security review. A
 // carried pass does not outrun one that failed. Where none of them was made, the version before decides if only documents
-// changed since. Only records made under the current spec count, and a self review never answers for a changed one.
+// changed since. Only the current spec can supply a pass. The last security failure in this baseline still bars a
+// product self review across spec changes until a security review passes.
 export function codeSettlement(state: WorktreeState, fingerprint: string): ReviewRecord | undefined {
   return unanswered(state, "code") ? undefined : settlingRecord(state, fingerprint);
 }
@@ -433,7 +434,7 @@ function settlingRecord(state: WorktreeState, fingerprint: string): ReviewRecord
     if (specUnreviewed(earlier, "code")) return undefined;
     if (reviews.filter(speaksForCode).at(-1)?.carried_code?.needed === "yes") return undefined;
     if (!needsSecurity(earlier)) return record;
-    if (currentReviews(earlier, "security").at(-1)?.result === "fail" && !record.program_unchanged) return undefined;
+    if (reviewsOf(earlier, "security").at(-1)?.result === "fail" && !record.program_unchanged) return undefined;
     const at = (reviews.at(-1) ?? earlier.reviews.at(-1))?.fingerprint;
     if (at === undefined) return undefined;
     const answered = record.program_unchanged && reviews.some((item) => item.fingerprint === at && speaksForCode(item));
@@ -482,9 +483,19 @@ export function protectedPath(state: WorktreeState, paths: string[]): string | u
 }
 
 // The paths whose content differs from what the last recorded review saw; undefined when this baseline has no review yet.
-export function changedSinceReview(state: WorktreeState, evaluation: Evaluation): string[] | undefined {
+export function changedSinceReview(state: WorktreeState, evaluation: Pick<Evaluation, "code" | "docs">): string[] | undefined {
   const last = state.reviews.filter(isReview).at(-1);
   return last && changedPaths(last.file_digests, Object.fromEntries([...evaluation.code, ...evaluation.docs].map((change) => [change.path, change.digest])));
+}
+
+// Both --carry-code and the hints that offer it compare protected files to the last review, not the baseline.
+export function carryCodeBlock(state: WorktreeState, evaluation: Pick<Evaluation, "code" | "docs">): "first" | "unanswered" | "failed" | { path: string } | undefined {
+  if (!currentReviews(state, "security").length) return "first";
+  if (unanswered(state, "code")) return "unanswered";
+  const last = state.reviews.filter(isReview).at(-1)!;
+  if (!codeSettlement(state, last.fingerprint)) return "failed";
+  const path = protectedPath(state, changedSinceReview(state, evaluation) ?? []);
+  return path ? { path } : undefined;
 }
 
 // Only documents and tests changed since the last review. A test file that always needs a reviewer (a configuration file
@@ -574,20 +585,19 @@ function selfReviewCloses(state: WorktreeState): boolean {
 
 // Who reviews the fix that follows a failed review or final check: the first line that fits it. Which line fits is the
 // agent's to judge; a line the records rule out is not listed, by the same settlement rules that would refuse it.
-export function fixSteps(root: string, state: WorktreeState, evaluation: Pick<Evaluation, "requiredReviewPath" | "reviewFingerprint">): string {
+export function fixSteps(root: string, state: WorktreeState, evaluation: Pick<Evaluation, "requiredReviewPath" | "reviewFingerprint" | "code" | "docs">): string {
   if (redesignDue(state)) return redesignNotice(root, state, evaluation.reviewFingerprint);
   const failed = failedVersions(state);
   const reminder = failed < REMIND_ROUNDS ? "" : `review 已有 ${failed} 個版本未通過，先依歷次摘要判斷起因。還要改產品程式，而同一起因累計出現在 ${REMIND_ROUNDS} 個版本時，先執行 ${pauseCommand(root)}，再${ASK_USER}。把決定寫入規格後執行 ${reconfirmCommand(root)}。未達門檻就說明理由後繼續。`;
   const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
   const selfReview = (unchanged: boolean): boolean => { const recorded = withSelfReview(state, "", unchanged); return !passedOver(state, recorded, "") && !!codeSettlement(recorded, ""); };
-  const last = state.reviews.filter(isReview).at(-1);
   const security = currentReviews(state, "security").at(-1);
   const prepareCode = `執行 ${mark("--prepare")} 派 code-reviewer`;
   const steps: string[] = [];
   if (selfReview(true)) steps.push(`只改${!evaluation.requiredReviewPath && selfReview(false) ? "文件、測試、註解、文案或 log 文字" : "文件或測試"}：自審後執行 ${mark('--skip-reason "<各 finding 怎麼處理與測試結果>"')}${reminder && !selfReviewCloses(state) ? "，之後仍要完成 security review" : ""}`);
   if (!security) steps.push(`其他：${prepareCode}`);
   else {
-    if (codeSettlement(state, last!.fingerprint)) steps.push(`只改漏洞本身，沒動到介面、資料結構、共用函式、SQL、migration、設定檔或 CI：執行 ${mark('--prepare --role security --carry-code "<為什麼只影響漏洞本身>"')} 派 security-reviewer`);
+    if (!carryCodeBlock(state, evaluation)) steps.push(`只改漏洞本身，沒動到介面、資料結構、共用函式、SQL、migration、設定檔或 CI：執行 ${mark('--prepare --role security --carry-code "<為什麼只影響漏洞本身>"')} 派 security-reviewer`);
     if (security.result === "pass" && !unanswered(state, "security")) steps.push(`沒碰到資安邊界，也沒改 SQL、migration、設定檔或 CI：${prepareCode}`);
     steps.push(`${steps.length ? "其他" : "所有修正"}：先後執行 ${mark("--prepare")} 與 ${mark("--prepare --role security")}，在同一則回應派 code-reviewer 與 security-reviewer`);
   }
@@ -657,7 +667,7 @@ function evaluateChanges(root: string, state: WorktreeState, changes: Change[]):
     const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
     // After a security review, a version that failed or a fix nobody reviewed has more than one way to go on.
     const fix = currentReviews(state, "security").length && (missingReviewRoles.length === 2 || failedAt(state, judgedAt))
-      ? `${fixSteps(root, state, { requiredReviewPath, reviewFingerprint })}。每份結果用 --result pass|fail 記錄` : undefined;
+      ? `${fixSteps(root, state, { requiredReviewPath, reviewFingerprint, code, docs })}。每份結果用 --result pass|fail 記錄` : undefined;
     if (!settlement) {
       const codeUnanswered = unanswered(state, "code");
       const respec = specUnreviewed(state, "code");

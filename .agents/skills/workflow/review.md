@@ -78,7 +78,7 @@ reviewer 依 [判準](review-checklists.md#舊問題) 標出的舊問題不影�
 
 review 或 `final-check` 未通過時，輸出的 `next` 依目前的紀錄列出可用的審查方式與指令，修正後取第一個符合的。是否碰到資安邊界依 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 的觸及點判斷。
 
-規格有改變時，一律用 `--prepare --spec` 先準備 code 再準備 security，重審全部修改。下面沿用與自審的做法只適用規格沒變時。
+規格有改變時，用 `--prepare --spec` 先準備 code，依[資安 review](#資安-review) 判定需要時再準備 security，各自重審全部修改。下面沿用與自審的做法只適用規格沒變時。
 
 取第一個符合的：
 
@@ -91,6 +91,8 @@ review 或 `final-check` 未通過時，輸出的 `next` 依目前的紀錄列�
 
 規格已標明碰到 [code 檢查表](review-checklists.md#code-reviewer-檢查表)「資安邊界」列出的觸及點時，第一輪就先後準備 code 與 security 的 brief，在同一則回應派兩位 reviewer，兩份結果都記錄後再修正。
 
-其餘情況由 code reviewer 判斷：「資安邊界：是」時，code review 通過後、結束前要做 security review；判斷「否」不需要。「是」會留到完成 security review 為止，之後只看修正部分的 code review 回報「否」也不會取消。
+同一基準下，只要任一輪 code reviewer 判斷「資安邊界：是」，或曾準備或記錄 security review，就需要資安審查。後續回報「否」或變更規格都不會取消。規格變更後，舊規格的通過紀錄不能沿用，最近一次資安審查未通過時仍不能自審產品程式的修改。
+
+尚未派 security reviewer 而需要資安審查時，在 code review 通過後、結束前完成。
 
 步驟同 [每一輪](#每一輪)：`--prepare` 與 `--result` 都加 `--role security`，派 `security-reviewer`，不加 `--security-boundary`。

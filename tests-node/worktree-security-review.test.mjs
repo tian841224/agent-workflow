@@ -481,6 +481,7 @@ test("a code review that never reported is not carried over by the security revi
   const refused = box.carry();
   assert.notEqual(refused.status, 0);
   assert.match(refused.json.errors[0], /還沒有記錄結果，不能沿用/);
+  assert.doesNotMatch(box.prepare(["--role", "security"]).json.errors[0], /--carry-code/);
   assert.doesNotMatch(box.stop().reason, /--carry-code/, "a way that would be refused is not listed");
 });
 
@@ -706,6 +707,7 @@ test("a code review is carried over only from a passed one, after a security rev
   assert.equal(failed.code("fail", "no").status, 0);
   failed.write("src/upload.js", "export const unzip = (file) => [file];\n");
   assert.match(failed.carry().json.errors[0], /code review 沒有通過/);
+  assert.doesNotMatch(failed.prepare(["--role", "security"]).json.errors[0], /--carry-code/);
 
   const migration = afterSecurity(t);
   migration.write("src/upload.js", "export const unzip = (file) => [file];\n");
@@ -713,11 +715,26 @@ test("a code review is carried over only from a passed one, after a security rev
   const refused = migration.carry().json.errors[0];
   assert.match(refused, /db\/migrations\/002\.sql/);
   assert.match(refused, /同時派/);
+  assert.doesNotMatch(migration.prepare(["--role", "security"]).json.errors[0], /--carry-code/);
+  assert.doesNotMatch(migration.stop().reason, /--carry-code/);
 
   const both = afterSecurity(t);
   both.write("src/upload.js", "export const unzip = (file) => [file];\n");
   assert.equal(both.prepare().status, 0);
   assert.notEqual(both.carry().status, 0, "a code review of this version is already under way");
+});
+
+test("a reviewed migration does not hide the carry option for a subsequent security-only fix", (t) => {
+  const box = afterSecurity(t);
+  box.write("db/migrations/002.sql", "SELECT 1;\n");
+  assert.equal(box.review("migration ok", "pass", "yes").status, 0);
+  assert.equal(box.securityReview("[High] 仍須限制解壓大小", "fail").status, 0);
+  box.write("src/upload.js", "export const unzip = (file, limit = 10) => file;\n");
+  const denied = box.cli(["review-mark", "--skip-reason", "只修漏洞"]);
+  assert.match(denied.json.errors[0], /不可略過審查.*--carry-code/);
+  assert.match(box.prepare(["--role", "security"]).json.errors[0], /--carry-code/);
+  assert.match(box.stop().reason, /--carry-code/);
+  assert.equal(box.carry().status, 0);
 });
 
 test("after a carried code review the next code review covers only what came later", (t) => {
