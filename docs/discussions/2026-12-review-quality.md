@@ -1,6 +1,12 @@
+---
+status: historical
+---
+
 # 規格提問與審查流程調整
 
-**開發規格修訂版，待使用者確認。** 重點是動手前先釐清會出錯的情況。程式改停修次數、規格改變與送審資料的檢查，不新增 CLI 選項，一批完成。
+**狀態：已於 2026-12-28 實作。** 現行行為以 [workflow runtime](../modules/workflow-runtime.md)、[platform hooks](../modules/platform-hooks.md)、[spec](../../.agents/skills/spec/SKILL.md) 與 [review](../../.agents/skills/workflow/review.md) 為準。
+
+重點是動手前先釐清會出錯的情況。程式改停修次數、規格改變與送審資料的檢查，不新增 CLI 選項，一批完成。
 
 | 調整 | 改哪裡 |
 |---|---|
@@ -225,4 +231,4 @@
 - minimal_change：規則寫進既有段落。程式沿用 `--spec`、`--reconfirmed` 與審查紀錄，只新增一個狀態欄位與兩個輸出欄位（`failed_rounds`、`spec_changed`）。
 - non_goals：見「非目標」。
 
-開始實作、commit 與安裝都另由使用者決定。
+本規格已實作並提交，後續調整以現行文件與規格為準。
