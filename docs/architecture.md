@@ -71,6 +71,7 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 - **Reviewer 的獨立性與資安判斷**：`review-mark` 由主 agent 提交。Claude 上沒有派工紀錄時拒絕記錄結果，Codex 與 Antigravity 沒有派工紀錄，結果標為未驗證。runtime 不檢查 reviewer 回報了什麼或有沒有看完。runtime 保證的是 review 紀錄綁定當下程式與文件的指紋，之後再改就失效；reviewer 的輸入由系統產生（brief）。只讀回報告最後一行的判斷：code reviewer 判斷是否要做 security review，只審資安修正的 security reviewer 判斷是否要補 code review。沒有讀回時改信主 agent 帶的選項，系統無法驗證。犧牲一處：規格沒有標明資安邊界時，漏派 security review 取決於 code reviewer 的判斷。判斷來源與 security finding 後的流程見 [workflow runtime](modules/workflow-runtime.md)。無法派獨立 reviewer 時，依 [review](../.agents/skills/workflow/review.md) 保留未完成狀態。
 - **自審與沿用的理由是否合理**：小修改與非程式修改由主 agent 自審並留下理由，結束時顯示給使用者。SQL、migration、設定檔與 CI 由程式依路徑判定，不能自審。review 之後只改文件或測試，由程式比對檔案摘要確認。是否真的是小修改、是否只改漏洞本身、能不能只跑輕量檢查，由主 agent 判斷。
 - **多次未通過是否同一起因**：同一份修改有 3 個版本的 review 未通過時，runtime 附上歷次摘要並提示 agent 判斷起因，不檢查判斷是否正確。滿 5 個版本時不論起因都拒絕送審，避免 agent 一直把同一個問題當成不同起因。
+- **修正是否超出規格的範圍**：`review-mark --prepare` 列出先前各輪都沒審過的產品檔，讓範圍擴大看得見。是否在規格的 Scope 內由主 agent 判斷，runtime 不擋下送審。
 - **使用者是否決定如何繼續**：停止後要附上寫入決定的規格與 `--reconfirmed` 才能再送審，runtime 不驗證使用者是否真的確認。
 - **暫停理由是否合理**：`pause` 只記錄理由，在程式改變前持續放行，不過濾內容。哪些不算暫停寫在 workflow skill，理由寫進結束回報由使用者判斷。agent 在開發完畢時宣告暫停是已知的漏洞，百分之百的保證要靠提交時的 CI。
 

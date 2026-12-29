@@ -361,7 +361,17 @@ export function failedRounds(state: WorktreeState): FailedRound[] {
 export const failedVersions = (state: WorktreeState): number => new Set(failedRounds(state).map((round) => round.version)).size;
 export const redesignDue = (state: WorktreeState): boolean => failedVersions(state) >= MAX_FAILED_ROUNDS;
 
+// The product files no earlier review covered: a fix that reaches past the spec shows here first. Whether the spec covers
+// them is the agent's to judge. Empty until the first review is recorded.
+export function newlyReviewed(state: WorktreeState, evaluation: Pick<Evaluation, "code">): string[] {
+  const reviews = state.reviews.filter(isReview);
+  if (!reviews.length) return [];
+  const seen = new Set(reviews.flatMap((record) => Object.keys(record.file_digests)));
+  return evaluation.code.map((change) => change.path).filter((path) => !seen.has(path) && !isTestFile(path)).sort();
+}
+
 const pauseCommand = (root: string): string => remedyCommand(root, "pause", '--reason "<共同原因與待決定的方案>"');
+const ASK_USER = "單獨詢問使用者，寫明共同原因、建議，以及各選項的代價與會改到的範圍（選項包含縮小範圍與拆成另一個 PR）";
 const reconfirmCommand = (root: string): string => remedyCommand(root, "review-mark", '--prepare --spec <寫入決定的完整規格> --reconfirmed "<使用者的決定>"');
 
 // What is left to do once patching has to stop. A reviewer still at work on this version is heard first.
@@ -369,7 +379,7 @@ export function redesignNotice(root: string, state: WorktreeState, fingerprint: 
   const waiting = (["code", "security"] as const).filter((role) => awaitingReview(state, role, fingerprint));
   const documents = selfReviewCloses(state) ? `只剩文件或測試要改時不必詢問，修正後自審並執行 ${remedyCommand(root, "review-mark", '--skip-reason "<各 finding 怎麼處理與測試結果>"')}`
     : waiting.length ? "" : "還缺必要的 code 或 security review，自審不能代替，只改文件或測試也要先詢問";
-  return `${waiting.length ? `先等 ${waiting.map((role) => `${role}-reviewer`).join("、")} 回報並記錄結果。` : ""}review 已有 ${failedVersions(state)} 個版本未通過，停止修補。先執行 ${pauseCommand(root)}，向使用者說明共同原因、可選方案與建議。使用者決定後，維持原方案也要把決定寫入規格再送審：${reconfirmCommand(root)}${documents && `。${documents}`}`;
+  return `${waiting.length ? `先等 ${waiting.map((role) => `${role}-reviewer`).join("、")} 回報並記錄結果。` : ""}review 已有 ${failedVersions(state)} 個版本未通過，停止修補。先執行 ${pauseCommand(root)}，再${ASK_USER}。使用者決定後，維持原方案也要把決定寫入規格再送審：${reconfirmCommand(root)}${documents && `。${documents}`}`;
 }
 
 // The role was prepared at this fingerprint and nothing recorded since answers it.
@@ -567,7 +577,7 @@ function selfReviewCloses(state: WorktreeState): boolean {
 export function fixSteps(root: string, state: WorktreeState, evaluation: Pick<Evaluation, "requiredReviewPath" | "reviewFingerprint">): string {
   if (redesignDue(state)) return redesignNotice(root, state, evaluation.reviewFingerprint);
   const failed = failedVersions(state);
-  const reminder = failed < REMIND_ROUNDS ? "" : `review 已有 ${failed} 個版本未通過，先依歷次摘要判斷起因。還要改產品程式，而同一起因累計出現在 ${REMIND_ROUNDS} 個版本時，先執行 ${pauseCommand(root)}，說明共同原因與選項並詢問使用者，把決定寫入規格後執行 ${reconfirmCommand(root)}。未達門檻就說明理由後繼續。`;
+  const reminder = failed < REMIND_ROUNDS ? "" : `review 已有 ${failed} 個版本未通過，先依歷次摘要判斷起因。還要改產品程式，而同一起因累計出現在 ${REMIND_ROUNDS} 個版本時，先執行 ${pauseCommand(root)}，再${ASK_USER}。把決定寫入規格後執行 ${reconfirmCommand(root)}。未達門檻就說明理由後繼續。`;
   const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
   const selfReview = (unchanged: boolean): boolean => { const recorded = withSelfReview(state, "", unchanged); return !passedOver(state, recorded, "") && !!codeSettlement(recorded, ""); };
   const last = state.reviews.filter(isReview).at(-1);

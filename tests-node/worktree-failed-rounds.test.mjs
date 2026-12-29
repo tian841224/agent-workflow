@@ -17,6 +17,8 @@ const started = (t) => { const box = sandbox(t); box.start(); edit(box, 0); ok(p
 const fail = (box, n, boundary) => { edit(box, n); ok(prepare(box)); return ok(record(box, "fail", "code", `[High] 起因 ${n}`, boundary)).json; };
 const failed = (t, count, boundary) => { const box = started(t); let last; for (let n = 1; n <= count; n += 1) last = fail(box, n, boundary); return { box, last }; };
 const STOP = /停止修補/;
+// The question to the user stands alone and names what each option costs and touches.
+const ASKED = /單獨詢問使用者[^。]*共同原因[^。]*代價[^。]*範圍[^。]*拆成另一個 PR/;
 const SELF = /只剩[^；。]*文件或測試[^；。]*--skip-reason/;
 
 test("the first two failed versions name the ways to review a fix, the third adds every summary and asks for a judgement, and none blocks the next review", (t) => {
@@ -30,6 +32,7 @@ test("the first two failed versions name the ways to review a fix, the third add
   assert.deepEqual(third.failed_rounds.map(({ role, summary }) => [role, summary]), [["code", "[High] 起因 1"], ["code", "[High] 起因 2"], ["code", "[High] 起因 3"]]);
   assert.equal(new Set(third.failed_rounds.map((item) => item.version)).size, 3);
   assert.match(third.next, /3 個版本未通過.*同一起因.*3 個版本.*pause.*詢問使用者/);
+  assert.match(third.next, ASKED);
   assert.match(third.next, /--prepare --spec <[^>]+> --reconfirmed/);
   assert.match(third.next, /只改文件、測試、註解、文案或 log 文字：自審後執行.*--skip-reason/);
   assert.match(third.next, /執行 agent-workflow review-mark --prepare[^；]*派 code-reviewer/, "a fix can still be sent on");
@@ -45,6 +48,7 @@ test("from the fifth failed version on, another review and a self review of the 
   const { box, last } = failed(t, 5);
   assert.equal(last.failed_rounds.length, 5);
   assert.match(last.next, /5 個版本未通過.*停止修補.*pause/);
+  assert.match(last.next, ASKED);
   assert.match(last.next, SELF);
   assert.match(box.stop().reason, STOP);
   assert.match(box.pass().stdout, STOP);
@@ -207,4 +211,33 @@ test("a reconfirmed prepare that was cut off is taken up by sending the same spe
   const versions = [ok(record(box, "fail", "code", "[High] 一")).json, fail(box, 11), fail(box, 12)];
   assert.deepEqual(versions.map((item) => item.failed_rounds?.length), [undefined, undefined, 3]);
   assert.deepEqual(versions[2].failed_rounds.map((item) => /-(\w+)$/.exec(item.version)[1]), ["spec2", "spec2", "spec2"], "the spec changed once");
+});
+
+test("a prepare names the product files no earlier review covered, once, and still hands out the brief", (t) => {
+  const box = sandbox(t);
+  box.write("src/shared.js", "export const shared = 1;\n");
+  box.git("add", "-A");
+  box.git("commit", "-q", "-m", "shared");
+  box.start();
+  edit(box, 0);
+  assert.equal(ok(prepare(box, SPEC)).json.next, undefined, "nothing was reviewed before");
+  ok(record(box, "fail", "code", "[High] 起因 1"));
+
+  edit(box, 1);
+  box.write("src/shared.js", "export const shared = 2;\n");
+  box.write("src/lock.js", "export const lock = 1;\n");
+  box.write("tests/lock.test.js", "// 邊界\n");
+  box.write("docs/lock.md", "# 鎖\n");
+  const grown = ok(prepare(box)).json;
+  assert.match(grown.next, /2 個產品檔先前各輪都沒審過：src\/lock\.js、src\/shared\.js。.*Scope.*pause.*詢問使用者/);
+  assert.doesNotMatch(grown.next, /lock\.test\.js|lock\.md|app\.js/);
+  assert.equal(grown.briefs.length, 1);
+  ok(record(box, "fail", "code", "[High] 起因 2"));
+
+  edit(box, 2);
+  assert.equal(ok(prepare(box)).json.next, undefined, "each file is named in one round, app.js too after a round at its baseline content");
+  ok(record(box, "fail", "code", "[High] 起因 3"));
+
+  box.write("src/other.js", "export const other = 1;\n");
+  assert.match(ok(prepare(box, "管理員也能改")).json.next, /1 個產品檔先前各輪都沒審過：src\/other\.js。/, "a changed spec does not hide the growth");
 });

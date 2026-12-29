@@ -9,7 +9,7 @@ import { BriefContext, ScopeFile, buildRoleRun, countLevels, namesOpenLevel, rea
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_CARRY, USAGE_CARRY_RESULT, USAGE_FAIL, USAGE_FAIL_SECURITY, USAGE_FINAL, USAGE_PREPARE, USAGE_RECONFIRMED, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, unanswered, captureBlobs, changedSinceReview, classify, codeSettlement, currentReviews, displayText, evaluate, failedAt, failedRounds, failedVersions, FailedRound, fixSteps, passedOver, prepareHint, programUnchanged, protectedPath, REMIND_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, specBody, specUnreviewed, withSelfReview, workflowDirectory, withWorktreeState, worktreeKey, worktreeRoot
+  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, unanswered, captureBlobs, changedSinceReview, classify, codeSettlement, currentReviews, displayText, evaluate, failedAt, failedRounds, failedVersions, FailedRound, fixSteps, newlyReviewed, passedOver, prepareHint, programUnchanged, protectedPath, REMIND_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, specBody, specUnreviewed, withSelfReview, workflowDirectory, withWorktreeState, worktreeKey, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -104,6 +104,12 @@ export function finalCheck(values: Options): number {
 }
 
 type FileEntry = ScopeFile;
+
+// Told before the reviewers are dispatched, so a fix the user turns down costs no review.
+function scopeCheck(root: string, added: string[]): string {
+  const listed = `${added.slice(0, LIST_LIMIT).map(displayText).join("、")}${added.length > LIST_LIMIT ? " 等" : ""}`;
+  return `有 ${added.length} 個產品檔先前各輪都沒審過：${listed}。規格 Scope 已涵蓋時照常派 reviewer。有改到 Scope 以外的功能或共用模組，而使用者還沒同意時，先不派工，執行 ${remedyCommand(root, "pause", '--reason "<超出範圍的修正與待決定的選項>"')} 後依 review 的「詢問使用者」單獨詢問使用者`;
+}
 
 const DIFF_HINT = "patch 只有檔名時在 base_dir 下。base／since 為 absent 表示當時不存在，unavailable／HEAD 表示無副本，請核對現有檔案。";
 const SPEC_HELP = "--spec <檔案或文字>：目前完整的需求、規格與具體例子，不能只寫路徑與章節；同一個基準下第一次 --prepare 必須帶，之後沿用，規格有改才重送";
@@ -364,6 +370,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
       scope: last ? "delta" as const : "full" as const,
       // Only a round that failed leaves something to carry; the pass of an earlier round has nothing to fix.
       lastFail: own.at(-1)?.result === "fail" ? own.at(-1)!.summary : undefined,
+      added: newlyReviewed(state, evaluation),
       lookup_paths: [...new Set([...evaluation.code.map((change) => change.path), ...files.filter(file => file.class === "code").map(file => file.path)])]
     };
   });
@@ -401,7 +408,8 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     scope: first.scope,
     ...(first.spec_changed ? { spec_changed: true } : {}),
     base_commit: first.base_commit,
-    briefs: [kept]
+    briefs: [kept],
+    ...(first.added.length ? { next: scopeCheck(root, first.added) } : {})
   });
   return 0;
 }
