@@ -47,7 +47,7 @@ description: "管理 YouTrack、GitHub Projects 或本機任務、依賴與進�
 | Draft → Backlog | 已整理出可排程範圍，尚待排入開發。 |
 | Ready | 上述條件都成立，供 [task-execution](../task-execution/SKILL.md) 認領。 |
 | In Progress | 單一執行者認領後，讀回確認負責人與狀態。Review 有明確待修事項時，原負責人重查版本與依賴後才可恢復工作。 |
-| Review | 驗收、獨立 review、最後檢查通過且已取得對應 PR／MR。 |
+| Review | 驗收，以及各 repo 適用的獨立 review 與最後檢查通過，且已取得對應 PR／MR。 |
 | Done | 已確認對應目標分支的所有必要 PR／MR 合併，必要審查、CI 與驗收均通過。`policy.merge: human_review` 要有涵蓋合併版本的人工核准紀錄，機器人或 agent 的 review 無法代替。證據不足時保留未完成狀態。 |
 | Blocked | 依賴、工具、權限或證據缺漏。記錄阻礙及解除條件，解除後重查認領條件。 |
 | Needs Replan | 規格、契約或設計變更影響工作。待新版核准後，更新引用、依賴與驗收條件，再判斷 Ready。 |

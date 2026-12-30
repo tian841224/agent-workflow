@@ -5,7 +5,7 @@ description: "初始化產品與 project.yaml、建立或補齊專案開發規�
 
 # Project Bootstrap
 
-只補開發規範、測試或修正失準文件時，直接走下方流程，不建立產品資源。
+只補開發規範或測試時，直接走下方流程，不建立產品資源。單純修正失準文件依 [project-docs](../project-docs/SKILL.md) 處理，不走下方流程。
 
 建立產品、串聯多個 repo 或補齊平台關聯時，先確認目前平台是否已選裝「AI 驅動的專案生命週期管理系統」。
 
@@ -55,7 +55,7 @@ description: "初始化產品與 project.yaml、建立或補齊專案開發規�
 - 沒有時，用專案既有的工具（例如 package script、Makefile target）把既有檢查串成一條指令。
 - 程式依賴外部服務且環境有 Docker 時，一次建好一次性整合測試環境：由測試指令本身建立與清除，做法依 [testing 測試環境規則](../testing/references/edge-cases.md#測試環境)。沒有 Docker 時以原生工具鏈與本機替代品執行，無法代表真實服務行為的部分在 `AGENTS.md` 標成驗證缺口。
 - 補 Formatter、Linter 或 CI 只在使用者要求且專案確有對應工具時進行。
-- 這些都是程式修改：新增設定檔、腳本或相依套件前，依 [workflow](../workflow/SKILL.md) 把做法寫成規格請使用者確認，之後照一般修改跑檢查與 review。
+- 這些都是程式修改，依 [workflow](../workflow/SKILL.md) 處理，是否先請使用者確認依 `AGENTS.md`。加入專案原本沒有的測試框架或相依套件前，先取得使用者同意。
 
 ## 5. 驗證與交付
 

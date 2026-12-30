@@ -112,7 +112,7 @@ function scopeCheck(root: string, added: string[]): string {
 }
 
 const DIFF_HINT = "patch 只有檔名時在 base_dir 下。base／since 為 absent 表示當時不存在，unavailable／HEAD 表示無副本，請核對現有檔案。";
-const SPEC_HELP = "--spec <檔案或文字>：目前完整的需求、規格與具體例子，不能只寫路徑與章節；同一個基準下第一次 --prepare 必須帶，之後沿用，規格有改才重送";
+const SPEC_HELP = "--spec <檔案或文字>：目前完整的需求、規格與具體例子，不能只寫路徑與章節；同一個基準下第一次 --prepare 必須帶，之後沿用，規格有改或更新 UI 驗證紀錄才重送";
 const MAX_PATCH_BYTES = 128 * 1024;
 const portable = (path: string): string => path.replaceAll("\\", "/");
 
@@ -337,7 +337,8 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     if (spec !== undefined) state.review_spec = { text: spec, at: now(), ...(changes.length ? { changes } : {}) };
     if (reconfirmed !== undefined) state.reconfirmed = { text: reconfirmed, at: now() };
     state.pause = null;
-    const previous = state.prepared;
+    // Briefs made before the baseline was rebuilt answer for a scope that is gone, also when the fingerprint comes out the same.
+    const previous = state.prepared?.baseline_rebuilt ? null : state.prepared;
     const preparedAt = now();
     state.prepared = { fingerprint: evaluation.reviewFingerprint, at: preparedAt };
     const reviewed = [...evaluation.code, ...evaluation.docs].sort((left, right) => left.path.localeCompare(right.path));

@@ -1,6 +1,6 @@
 ---
 doc_type: module
-description: 工作樹狀態、final-check、review-mark、pause、session-start、stop-check、scratch、記憶與專案文件的 Lookup、檢查與索引；改 runtime 程式與其測試前先讀
+description: 工作樹狀態、final-check、review-mark、pause、session-start、stop-check、scratch 與 contract-lint；改 runtime 程式與其測試前先讀
 covers:
   - src/cli.ts
   - src/hook-entry.ts
@@ -14,10 +14,6 @@ covers:
   - tests-node/test-plan.test.mjs
   - src/path-guard.ts
   - src/core.ts
-  - src/memory.ts
-  - src/native-memory.ts
-  - src/project-doc.ts
-  - src/doc-index.ts
   - src/contract-lint.ts
   - tests-node/worktree-baseline.test.mjs
   - tests-node/worktree-lock.test.mjs
@@ -31,9 +27,7 @@ covers:
   - tests-node/helpers/worktree.mjs
   - tests-node/review-brief.test.mjs
   - tests-node/review-history.test.mjs
-  - tests-node/memory.test.mjs
   - tests-node/scratch.test.mjs
-  - tests-node/project-doc.test.mjs
   - tests-node/cli-contract.test.mjs
 ---
 
@@ -41,7 +35,7 @@ covers:
 
 ## Responsibility
 
-runtime 只做能機械判定的事：以工作樹為單位保存基準快照與檢查、review、暫停紀錄，並由結束 hook（`stop-check`）判斷改過程式的工作能不能結束。另外提供專案文件的 Lookup、手動的格式檢查與索引、其他平台原生記憶的讀取與注入，以及驗證文件引用的 `contract-lint`。
+runtime 只做能機械判定的事：以工作樹為單位保存基準快照與檢查、review、暫停紀錄，並由結束 hook（`stop-check`）判斷改過程式的工作能不能結束。另外提供驗證文件引用的 `contract-lint`。同一個 bundle 中，專案文件的查詢、檢查與索引見 [project doc runtime](project-doc-runtime.md)，原生記憶的讀取與注入見 [native memory](native-memory.md)。
 
 規格是否確認、選了哪些檢查、review 的內容是否確實、暫停與自審的理由是否合理，都不由 runtime 判斷，交給 [workflow](../../.agents/skills/workflow/SKILL.md) 的規則、reviewer 與使用者。
 
@@ -74,25 +68,27 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 `--brief-output` 只用於 `--prepare`。預設 `inline` 保留 `briefs[].role` 與 `text`。`hook` 回傳角色、首行識別碼 `id` 和 `delivery: "hook"`，供 Claude 派工 hook 從狀態取回全文。`file` 回傳角色、`id` 和 `path`，檔名含全文 SHA-256，規格更新會換路徑。路徑有空白等不適用唯讀指令的字元或無法交付時回傳全文。讀取端必須核對首行並讀完，無法確認時改用全文。
 
-`review-guard（PreToolUse）> 主 agent 以 Agent／Task 派 code-reviewer／security-reviewer > 在狀態鎖之外讀狀態並算目前的完整指紋，鎖內只比對指紋 > 沒有對應目前指紋的 prepare、沒有該角色的 brief，或那份 brief 已記錄過結果：擋下 | 狀態檔讀不到、鎖等了 5 秒仍被占用或其他例外：擋下並要求重試，不放行主 agent 自己寫的 prompt（只有 cwd 不在工作樹內才原樣放行）| 記下派工時間，把 prompt 換成該角色的 brief，並把 run_in_background 設為 false`
+`review-guard（PreToolUse）> 主 agent 以 Agent／Task 派 code-reviewer／security-reviewer > 在狀態鎖之外讀狀態並算目前的完整指紋，鎖內只比對指紋 > 沒有對應目前指紋的 prepare、沒有該角色的 brief，或那份 brief 已記錄過結果：擋下 | 狀態檔讀不到、鎖等了 5 秒仍被占用或其他例外：擋下並要求重試，不放行主 agent 自己寫的 prompt（只有 cwd 不在工作樹內時保留原 prompt，因為沒有 review 可保護）| 記下派工時間，把 prompt 換成該角色的 brief，並把 run_in_background 設為 false`
 
-讀回報告分三處，都只在 Claude，都不輸出：
+讀回報告分三處，都只在 Claude，都不輸出（各事件的 payload 見 [platform hooks](platform-hooks.md)）：
 
 - `security-boundary（PostToolUse，Agent／Task，兩種 reviewer）> tool_input.prompt 與目前工作樹最近一次 prepare 的 brief 逐字相同才處理 > 記下 tool_response.agentId > 這個 agent 先前交回的報告在此認領；否則 tool_response 的文字含 PASS 或 finding 行時當成報告`。背景派工（`status: async_launched`）的文字不是報告。
 - `review-guard（PreToolUse，reviewer 自己的 SubagentHandback）> 已知 agent_id 屬於某份 brief 的派工：讀取報告 > 還不知道：最後一行暫存在目前工作樹同角色、已派工而未回報的 brief 下，等上一項認領`。前景派工時交回報告早於 Agent 呼叫返回。舊的一輪 reviewer 晚回來時 agent_id 對不上，不會記到目前這一輪。
-- `security-boundary（SubagentStop，兩種 reviewer）> 這個 agent 已用 SubagentHandback 交回，或 last_assistant_message 不含 PASS 或 finding 行：不處理 > 已知 agent_id：讀取報告 > 還不知道：同上一項暫存`。涵蓋沒有 `SubagentHandback`、直接以文字結束的 reviewer。鎖等了 5 秒仍被占用時不記錄，之後由主 agent 填寫判斷；狀態檔損壞時重建基準，要重新 `--prepare`。兩種情況 reviewer 都照常結束。
+- `security-boundary（SubagentStop，兩種 reviewer）> 這個 agent 已用 SubagentHandback 交回，或 last_assistant_message 不含 PASS 或 finding 行：不處理 > 已知 agent_id：讀取報告 > 還不知道：同上一項暫存`。鎖等了 5 秒仍被占用時不記錄，之後由主 agent 填寫判斷；狀態檔損壞時重建基準，要重新 `--prepare`。兩種情況 reviewer 都照常結束。
 
 報告只取最後一個非空行：code 是「資安邊界：是／否」，沿用 code review 的 security 是「需要一般審查：是／否」（「是／否」原樣照抄、「是否涉及…」的不算），以 `{ answer, basis, at }` 存進該角色的 `prepared.roles`，已存的「是」不被「否」覆寫。
 
-`lookup-context（Claude）／review-guard（Codex）> 辨識實際編輯的程式檔與修改者 > 合併查詢該 session 尚未查過的完整檔案路徑 > 在鎖內合併 lookups 的檔案與文件紀錄 > 只輸出未提示的文件與收尾順序`。卡片比對涵蓋整批檔案，超出無卡片搜尋上限的路徑留待下次編輯再查。壓縮清除該 session 的提示紀錄，重建基準清除全部。無法辨識 session 時不跨呼叫省略文件，提示不影響放行。
+`lookup-context（Claude）／review-guard（Codex）> 辨識實際編輯的程式檔與修改者 > 合併查詢該 session 尚未查過的完整檔案路徑，先列 covers 命中的文件，再補沒有卡片但提到該路徑的 > 在鎖內合併 lookups 的檔案與文件紀錄 > 只輸出未提示的文件與收尾順序`。卡片比對涵蓋整批檔案，超出無卡片搜尋上限的路徑留待下次編輯再查。壓縮清除該 session 的提示紀錄，重建基準清除全部。無法辨識 session 時不跨呼叫省略文件，提示不影響放行。
 
 `review-mark --result pass|fail --summary > fail 的 summary 沒有標出 [Critical]、[High] 或 [Medium]：拒絕 > 沒有 --prepare、--prepare 之後基準已重建，或目前的完整指紋與最近一次 --prepare 不同：拒絕（三種情況的訊息不同）> 沒有該角色的 brief，或那份 brief 已記錄過結果：拒絕，提示重新 --prepare > 在 Claude 對話中（CLAUDECODE=1 且沒有 CODEX_THREAD_ID）沒有這份 brief 的派工紀錄：拒絕，提示派工 > code：資安邊界取 hook 讀到的，否則 --security-boundary；兩者不同時以 hook 為準並附警告；兩者都沒有：拒絕。沿用 code review 的 security 對「需要一般審查」與 --code-review 比照辦理 > 保存本輪內容副本與 file_digests（下一輪 delta 的比對點），並刪除該輪的 `.patch` 檔 > 以 review 指紋記錄結果、summary、判斷與 evidence，清除這次派工的紀錄 > next：這一版有未通過的結果時，另一個角色還在審查就等它，否則列出修正後由誰審（fixSteps）；都通過時列出還缺的 review > 放開狀態檔鎖後把這次結果附加到 review-history，寫不進去只附警告`。自審同樣附加一筆。本輪回報 `no` 但仍需要 security review 時，CLI 與 Stop 說明原因。
 
-`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案，若有待核對的程式路徑則列為缺少基準 > 同一對話在其他已登記工作樹有未完成的程式變更時，列出每一個工作樹與分支；該處有有效暫停、review 進行中、`final-check` 在背景執行或已由自審完成就不擋，放行時附說明，暫停與自審的理由對每個 session 只顯示一次（[辨識條件](platform-hooks.md)）> 其餘未通過時，有 session id 且不在非空 `editor_sessions` 裡的 session 放行並提示未修改（不消耗暫停、不計入連續擋下；名單為空或損毀、沒有 session id、Antigravity 照舊擋下；subagent 的編輯記為 `*`，分不出是哪個 session 派的，所以全部照舊擋下；shell 指令沒有編輯工具可記，`review-guard` 先放行 reviewer 唯讀呼叫後，對非 reviewer 且尚未列入 `editor_sessions` 的 session 在呼叫前（Claude 非 reviewer 工具、Codex 的 shell）先結算上一個 shell 指令的 `shell_probe`：程式相對指令前有變就把當時的 session 記進 `editor_sessions`，再為這次 shell 呼叫記下目前的程式指紋；`stop-check` 也先結算，所以最後一個 shell 指令的修改同樣算數）> 通過：有程式變更就推進基準並放行，由自審放行時顯示理由 | 有指紋相符的暫停：放行 | review 進行中，或 Claude 的 `background_tasks` 有執行中的 `final-check` 或 subagent：放行並說明，不計入連續擋下 | 否則擋下，列出目前分支、缺少項目與補救指令。缺 review 時最多列出三個變更路徑，審查完成時顯示通過或略過狀態，省略文件 Lookup`
+`stop-check > Antigravity 只在 terminationReason 為 NO_TOOL_CALL 時檢查，其餘直接放行並重設連續擋下計數 > 取得狀態檔鎖（最多等 5 秒，逾時擋下）> HEAD 移動時重建基準 > 比對工作樹與基準、分類檔案，若有待核對的程式路徑則列為缺少基準 > 同一對話在其他已登記工作樹有未完成的程式變更時，列出每一個工作樹與分支；該處有有效暫停、review 進行中、`final-check` 在背景執行或已由自審完成就不擋，放行時附說明，暫停與自審的理由對每個 session 只顯示一次（[辨識條件](#修改者與其他工作樹)）> 其餘未通過時，有 session id 且不在非空 `editor_sessions` 裡的 session 放行並提示未修改（不消耗暫停、不計入連續擋下；名單為空或損毀、沒有 session id、Antigravity 照舊擋下；名單的來源見[修改者與其他工作樹](#修改者與其他工作樹)）> 通過：有程式變更就推進基準並放行，由自審放行時顯示理由 | 有指紋相符的暫停：放行 | review 進行中，或 Claude 的 `background_tasks` 有執行中的 `final-check` 或 subagent：放行並說明，不計入連續擋下 | 否則擋下，列出目前分支、缺少項目與補救指令。缺 review 時最多列出三個變更路徑，審查完成時顯示通過或略過狀態，省略文件 Lookup`
 
 `review-guard（PreToolUse，reviewer 以外的 agent 的 shell 呼叫含 git commit）> 依路徑文字找出要 commit 的工作樹 > 沒有狀態檔：不開啟該目錄，放行 | 取得狀態檔鎖（最多等 3 秒）> HEAD 移動時重建基準 > 條件 A 成立、有指紋相符的暫停，或這個 session 未修改程式：放行 | 正在完成合併（含 --squash）、cherry-pick 或 revert：放行 | 否則擋下並列出缺少項目`。與 `stop-check` 共用同一個判斷（`judge`），差別是 review 或 `final-check` 進行中不放行。條件 A 成立後拆成多個 commit 時，第一個 commit 重建基準會把其餘已通過的修改當成新的起點，所以都放行。暫停綁定指紋，分次 commit 未完成的修改時每次都要重新暫停。
 
-條件 A（開發完畢）需要同時成立：
+### 開發完畢（條件 A）
+
+需要同時成立：
 
 - 沒有因基準遺失而待核對的程式路徑。
 - 以目前的程式碼指紋，最近一筆 `final-check` 紀錄通過；缺少或過期（程式在上次檢查後又改過）時補救文字是「review 通過後執行 `agent-workflow final-check`」，目前指紋下已失敗時分兩種：程式沒改就直接重跑 `final-check`，改了程式要先對修正做 delta review，通過後再重跑。檢查的範圍與時機由 testing skill 規定。
@@ -112,6 +108,24 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 
 判斷「否」時，這份 security 紀錄也是下一輪 code review 的差異起點。
 
+### 修改者與其他工作樹
+
+編輯工具會把修改者記入 `editor_sessions`，即使沒有新文件可提示也要記錄。subagent 的編輯記為 `*`，分不出是哪個 session 派的，所以對全部 session 照舊擋下。
+
+shell 指令沒有編輯工具可記，改用 `shell_probe` 比對。未列為修改者的 session 執行 shell 前，`review-guard` 記下目前的程式指紋與逐檔摘要（`shell_probe.file_digests`）。下一次非 reviewer 工具呼叫（Codex 限 matcher 涵蓋的工具）或 Stop 若發現程式指紋不同，就把上次執行 shell 的 session 記為修改者，所以最後一個 shell 指令的修改同樣算數。部分提交後只比對留下的檔案。連續 shell 呼叫在同一把鎖內共用當次指紋，Stop 沿用當次檢查的程式指紋，跨次呼叫不沿用掃描結果。
+
+Stop 若在另一個工作樹觸發，只核對有本對話明確修改紀錄或同一對話 shell 指紋改變的工作樹：
+
+- 發現未完成項目時列出每一個工作樹的分支與路徑，沿用五次交接規則。
+- 暫停只涵蓋記錄它的工作樹：目前工作樹的暫停不放行其他工作樹，其他工作樹的有效暫停在這裡採用。
+- 該處已由自審完成、review 進行中，或 review 已齊而 Claude 的 `final-check` 在背景執行時也不擋。
+- 若 HEAD 已移動，依該工作樹重建基準時仍須追蹤的程式檔判斷，捨棄舊的審查紀錄與等待中的 review，保留暫停。
+- 只有其他工作樹未完成時，提示的 `pause` 指令要以 `--cwd` 指定該工作樹，不提示在目前目錄執行。
+- 若目前工作樹沒有本對話的明確修改紀錄（僅有 `*` 也不算），跨工作樹提醒不列出該修改者的檔案或暫停理由，也不使用其暫停。
+- 只讀其他工作樹的紀錄，不改動其暫停、不推進其基準。
+
+未提供對話 ID、只有 `*`、目錄未登記或指令自行切換目錄且工具沒有提供實際路徑時，無法據此認定跨工作樹修改。
+
 ### 暫停（條件 B）
 
 `pause` 記下當時的程式指紋，指紋相同就一直放行，理由對每個 session 只在實際放行時顯示一次（`reasons_told`）。程式改變、`--prepare`、`--result`、`--skip-reason` 或 `final-check` 開始執行後失效。
@@ -125,7 +139,6 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 | `<state-root>/worktrees/<工作樹路徑雜湊>/blobs/<sha256>`（與 `review-<fp12>-<role>.patch`、`review-<sha256>.brief.md`） | 已有未提交修改的檔案在基準當下的內容副本、每輪 review 時的內容、`--prepare` 為基準時乾淨的檔案從基準 commit 取出的內容，以及 `--prepare` 產出的 unified diff `.patch` 檔與選用的 brief 全文 | 同上；`--result` 刪除當輪 `.patch` 和任務檔，條件 A 放行或其他原因重建基準時，刪除不再被基準、review 紀錄或目前 `prepared` 引用的檔案 |
 | `<state-root>/review-history/<工作樹路徑雜湊>.jsonl` | 每次記錄審查結果或自審附加一行：時間、主專案與工作樹路徑、分支、基準時間、版本（完整指紋前 12 碼，同一版的兩個角色相同）、角色與該角色第幾輪、結果、summary 中各等級出現的次數、檔案數、summary、資安邊界判斷與 `evidence`。重建基準或清除狀態檔都不影響，不自動刪除，也不參與放行判斷 | `review-mark` |
 | `<state-root>/scratch/<UUID>` 與 `<UUID>.json` | `final-check` 每個指令的 TEMP 目錄與擁有者紀錄 | `src/scratch.ts` |
-| `os.tmpdir()` 的 `agent-workflow-memory-<hash>.json` | 這個 session 已注入過的記憶 | `memory-context`；壓縮時由 `session-start` 刪除 |
 | `os.tmpdir()` 的 `agent-workflow-locale-<hash>` | 這個 session 已注入過用詞清單 | `locale-context`；壓縮時由 `session-start` 刪除 |
 | `os.tmpdir()` 的 `agent-workflow-commit-<hash>.json` | 這個 session 已注入過的 git-commit 檔案 | `commit-context`；壓縮時由 `session-start` 刪除 |
 
@@ -137,14 +150,14 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - **變成連結的目錄**：工作樹內的目錄換成連結後，連到本機或同一個共用位置時照常讀取底下的檔案。連到其他網路共用位置（Windows）時不經過它讀檔，因為 hook 執行時使用者還沒核准任何操作，底下的檔案視為已刪除，和 git 的看法相同。`review-mark --prepare` 產生 diff 時也是如此。`docs/` 本身連到其他網路共用位置時，編輯提示不查文件，但 `review-mark --prepare` 與 `project-doc` 這兩個指令仍會讀取。
 - **讀不到的檔案**（EACCES、EPERM、超過單一 buffer 上限等）以 `unreadable:<大小>:<mtimeMs>` 當 digest，`lstat` 也失敗時用 `unreadable:<錯誤碼>`：仍算變更，而且不會讓整個檢查失敗而放行。這類檔案沒有內容副本，內容改了但大小與 mtime 都沒變時看不出來。
 - **兩個指紋**：檢查指紋只算程式變更，改文件不會讓檢查失效；review 指紋涵蓋程式與文件。指紋一律由 runtime 依目前工作樹重算，不接受外部輸入。
-- **基準遺失**：CLI、Stop 或壓縮對話時的 SessionStart（`source: compact`）首次建立狀態或重建損壞的狀態時，若已有程式變更，將相關路徑列為待核對。無法判定這些修改是否屬於本次工作，先保留現況作為暫時基準，繼續追蹤後續變更。Stop 會擋下並提示核對範圍，可用 `pause` 暫停，連續擋下上限照常適用。下一次正常 SessionStart 提醒核對範圍後解除此限制，後續未通過的變更仍須完成檢查。
+- **基準遺失**：CLI、Stop 或壓縮對話時的 SessionStart（`source: compact`）首次建立狀態或重建損壞的狀態時，若已有程式變更，將相關路徑列為待核對。無法判定這些修改是否屬於本次工作，先保留現況作為暫時基準，繼續追蹤後續變更。Stop 會擋下並提示核對範圍，必要時以 `pause` 暫停並向使用者說明無法驗證的部分，連續擋下上限照常適用。只有文件變更時不擋。下一次正常 SessionStart 提醒核對範圍後解除此限制，壓縮對話不會解除，後續未通過的變更仍須完成檢查。
 - **基準只在條件 A 放行時推進**，所以同一個 session 之後只改文件或純問答的回合不會被上一輪的程式變更誤擋。新 session 遇到未通過的變更時沿用舊基準，暫停或中斷留下的修改不會變成新基準。
 - **HEAD 移動**（commit、切換分支、pull）時以新 HEAD 與目前工作樹重建基準，清除舊的審查與最後檢查紀錄。仍有待審程式或待核對路徑時保留修改者名單。若 Shell 執行前記錄了逐檔摘要，僅對仍在追蹤且內容有變的程式檔補記該次 Shell 的修改者。只判斷目前 dirty、基準當下 dirty，或出現在 review 或自審紀錄中的路徑：切換分支或 pull 帶進來的檔案不會被當成 agent 的變更。舊基準下的改動已全部通過時，目前的工作樹整個成為新起點。沒有通過時，逐一看目前 dirty 的路徑：內容和舊基準記錄的相同，代表 HEAD 移動前就存在（例如使用者原有的修改），納入新基準；不同，代表是舊基準之後才改的（包括 commit 之後、hook 還沒察覺 HEAD 移動前的修改），不納入新基準，以 HEAD 為比對點繼續追蹤。已被 commit、不再 dirty 的未通過變更不再追蹤，下一次結束附一次通知；代價是 agent 改過、還沒有任何 review 或自審紀錄就被使用者 commit 的檔案不會出現在通知中，也分不出是不是 pull 帶進來的。使用者在 HEAD 移動後自己改的檔案也會被當成要 review 的變更；上一輪已通過的檔案與之後的新修改同時存在時，已通過的檔案會一起重審。
 - **final-check 的指紋**在計畫的指令執行前後各算一次（程式與文件都比對，執行前後的工作樹相同才記錄），兩者相同才記錄結果。formatter 這類改檔指令第一次會被判定為「執行期間程式被改寫」而不記錄，重跑一次（已無可改）就會穩定；review 紀錄綁在被改寫前的內容：可以自審且改寫只動空白、換行、引號或 import 排序時以 `--skip-reason` 記錄，改到邏輯（例如 `lint --fix`）時先對改寫做 delta review，拒絕訊息會附上這兩種處理方式；testing skill 要求這類 formatter 在送 review 前就先執行。例外是每次執行都會改寫的未忽略產出檔（coverage、junit 報告、log 等）：重跑永遠不穩定，所以不記錄時輸出會列出前後 digest 不同的路徑（跳脫方式與 hook 輸出相同），提示加進 `.gitignore` 或告知使用者。
-- **review 的範圍**：`--prepare` 記下當時的完整指紋（程式＋文件），`--result` 只在目前的完整指紋與它相同時接受，所以 `pass` 只能涵蓋 reviewer 看過的內容；`--prepare` 之後再改，或基準在那之後重建（HEAD 移動、條件 A 放行、新 session 重建），都要重新 `--prepare`；基準重建的情況以不同的拒絕訊息說明。指紋一律由 runtime 計算，不接受外部傳入。`--skip-reason` 不需要 `--prepare`。
+- **review 的範圍**：`--prepare` 記下當時的完整指紋（程式＋文件），`--result` 只在目前的完整指紋與它相同時接受，所以 `pass` 只能涵蓋 reviewer 看過的內容；`--prepare` 之後再改，或基準在那之後重建（HEAD 移動、條件 A 放行、新 session 重建），都要重新 `--prepare`；基準重建的情況以不同的拒絕訊息說明，重新 `--prepare` 時也不沿用重建前的 brief 與判斷，即使待審內容相同，另一個角色仍要再準備一次。指紋一律由 runtime 計算，不接受外部傳入。`--skip-reason` 不需要 `--prepare`。
 - **不可略過的審查**涵蓋整批程式變更，含 `docs/` 下的程式。依路徑判定，包含 SQL、`migrate/`、`migration(s)/`、`config(s)/`、`settings/`、CI 設定、YAML、TOML、INI、CONF、CFG、properties，以及 `.env`、`.npmrc` 等 rc 檔、Dockerfile、`package.json`、`vercel.json`、`app.json`、`firebase.json`、Terraform 的 `.tf`／`.tfvars`、config、settings、appsettings、tsconfig、jsconfig 等常見設定檔名。只因目錄或檔名符合的 UI 檔（`UI_FILE_EXT`，例如 `settings/page.tsx`、`theme-settings.tsx`）與測試（`isTestSource`：`_test.go`、`.test.`／`.spec.` 的 JS／TS）不算，但檔名含 `.config.` 的仍算（例如 `sanity.config.tsx`、`webpack.config.test.js`）；`_test.rb`、`_test.py` 也可能是 migration 的檔名，所以照樣算。整批變更含這些檔案，或上次 review 之後把它們還原時，`review-mark` 拒絕自審，唯一例外是上次 review 之後只改了文件或測試（`program_unchanged`）。測試檔依常見命名與目錄辨識（`src/test-plan.ts` 的 `isTestFile`），測試目錄內的設定檔仍算必須審查。`final-check` 和 `stop-check` 也不接受沒有這項標記的舊紀錄，後續只改文件亦同。晚於派審的舊版略過紀錄結束該次等待，重新派審後才能再等待。
 - **review 的輸入與資安判斷**：reviewer 只看系統產生的 brief（需求與規格、範圍與改動檔案、全部相關文件、檢查表、回報格式），主 agent 不能加入自己的實作說明；系統不讀 reviewer 回報的 findings，也不檢查它有沒有看完，只讀回報告的最後一行判斷。規格原文是主 agent 用 `--spec` 提供的，系統不驗證它是不是使用者的原文。brief 中的檔名與上一輪 summary 一律跳脫控制字元與換行，檔名無法插入偽造的段落。brief 沒有所在目錄，檢查表中的相對連結以 `review-checklists.md` 的所在目錄解析成完整路徑。判斷綁定當下的 prepare：存在 `prepared.roles` 裡，`--prepare` 之後的程式有任何變動就要重新 prepare；資安邊界判斷「是」之後一定要有 security review，後續只看 delta 的 code review 回報「否」不會取消。Claude 上 hook 讀到的判斷優先；hook 沒讀到時（包含 Codex 與 Antigravity 沒有 hook）仍接受主 agent 的 `--security-boundary`，系統無法驗證，兩者衝突時以 hook 讀到的為準。security 的結果和 code 一樣只能記在 prepare 當時的程式上，修正後由誰審查見 [review](../../.agents/skills/workflow/review.md#修正後的審查)，brief 帶該角色上一輪 `fail` 的 summary。舊版狀態檔中 security 紀錄的 `code_fingerprint` 欄位不再讀取。
-- **規格改變就全部重審**（`specBody`、`currentReviews`）：比對的正文不含 `## UI 驗證紀錄` 到下一個同級或更高層標題之前的內容，程式碼區塊裡的 `#` 不算標題，換行格式與行尾、結尾空白也不算改變。沒有關閉的程式碼區塊當成一般文字，避免蓋住後面的段落。正文改變後，舊的 brief 失效。只有目前規格下的紀錄能作為審查通過、沿用、差異比對與上一輪 `fail` 摘要的依據。同一基準下是否需要 security review、最後一次 security review 的結果與未通過的版本數仍跨規格判斷。最近一次 security review 未通過時，換規格也不能自審產品程式的修改。先準備 code，仍需資安審查時再準備 security。目前規格下尚未做過 security review 時，不提示沿用 code review。輸出與 brief 標明 `spec_changed: true`，直到該角色回報為止。沒有 `changes` 的狀態檔視為規格沒有改變過。準備途中中斷時，用同一份規格重送就能接續，不會多算一次改變。
+- **規格改變就全部重審**（`specBody`、`currentReviews`）：比對的正文不含 `## UI 驗證紀錄` 到下一個同級或更高層標題之前的內容，程式碼區塊裡的 `#` 不算標題，換行格式與行尾、結尾空白也不算改變。更新 UI 驗證紀錄時仍要重送完整的 `--spec`，brief 才會帶最新內容。沒有關閉的程式碼區塊當成一般文字，避免蓋住後面的段落。正文改變後，舊的 brief 失效。只有目前規格下的紀錄能作為審查通過、沿用、差異比對與上一輪 `fail` 摘要的依據。同一基準下是否需要 security review、最後一次 security review 的結果與未通過的版本數仍跨規格判斷。最近一次 security review 未通過時，換規格也不能自審產品程式的修改。先準備 code，仍需資安審查時再準備 security。目前規格下尚未做過 security review 時，不提示沿用 code review。輸出與 brief 標明 `spec_changed: true`，直到該角色回報為止。沒有 `changes` 的狀態檔視為規格沒有改變過。準備途中中斷時，用同一份規格重送就能接續，不會多算一次改變。
 - 目前規格下，同一個指紋、同一角色有多筆 review 紀錄時以最後一筆為準，之後記的 `fail` 會蓋過先前的 `pass`。每份 brief 每個角色只記錄一次，要再記錄得重新 `--prepare`。
 - 工作樹沿用一筆 `stop_blocks`。同一對話的缺項與原因相同就跨回合累計，換 `turn_id`、`stop_hook_active: false` 或單純編輯檔案都不重設。缺少對話識別碼時仍依 `turn_id` 與 `stop_hook_active` 區分回合。換對話或缺項改變時從 1 開始，通過、暫停放行、等待審查或重建基準會清除計數。第 5 次擋下時以人工處理指示取代補救指令，列出問題並要求停止自動重試。下一次 Stop 仍是同一問題時，允許結束回合回報並清除計數，保留基準與未通過的紀錄。後續結束會再次檢查。
 - **多次未通過就停**（`failedVersions`、`redesignDue`）：以同一個基準、上次 `--reconfirmed` 之後記為 `fail` 的版本計數。版本是完整指紋加上當時的規格版次，同一版本的 code 與 security 都沒過算一次。滿 3 個版本起，目前這一版未通過時的 `--result`，以及指令失敗或因停止修補被拒絕的 `final-check`，都附上歷次摘要，`next` 提示先判斷是否同一起因，不阻擋送審。`stop-check` 的擋下文字會重複出現，不附摘要。滿 5 個版本時，`--prepare` 與改了產品程式的 `--skip-reason` 都拒絕，`stop-check` 與 `final-check` 的補救改成暫停並詢問使用者。已派出的 reviewer 仍可回報，提示會先要求等它。自審能補齊所有審查時才列出自審指令。滿 3 個版本後，`--prepare --spec <寫入決定的規格> --reconfirmed "<使用者的決定>"` 會重新計數，規格正文要和目前的不同。
@@ -154,21 +167,16 @@ runtime 只做能機械判定的事：以工作樹為單位保存基準快照與
 - 補救指令在 hook 的 state root 不是 CLI 預設值時，會自動帶上 `--state-root`。
 - 讀不到、版本不符或 `unconfirmed_paths` 格式錯誤的狀態檔以目前工作樹建立新基準，並留下一則通知在下一次結束時顯示；`stop-check` 自身出錯時放行並以 `systemMessage` 說明原因，不讓 agent 卡在結束迴圈。
 - **狀態檔鎖**是 `.lock` 目錄加 `owner` 紀錄（token、pid、hostname；Linux 另記 `/proc/<pid>/stat` 的程序啟動時間、boot id 與 `/proc/self/ns/pid` 的 pid namespace）。同一台機器上擁有者 pid 已不存在，或在 Linux 上 pid 雖存在但已是 zombie（`/proc/<pid>/stat` 狀態 `Z`／`X`）、啟動時間或 boot id 不同（pid 已被重用）時立即回收；紀錄的 pid namespace 與目前不同（或目前讀不到）時 pid 在本處沒有意義，改依存在時間判定，超過 5 分鐘才回收；其他平台只看 pid 是否存在；沒有 owner 紀錄超過 3 秒視為遺留；其他機器的鎖超過 5 分鐘才回收；pid 仍存在的鎖不因時間回收。回收前先以 `mkdir <鎖>.reclaim` 取得回收互斥，在互斥內重新判定一次再移走鎖，互斥已被某個等待者持有時其他等待者不會移走鎖；回收互斥內寫有建立者的 token，只有建立者自己移除它，超過 2 秒視為遺留，判定遺留後刪除前再核對 token，不同就不刪（核對與刪除之間仍有極短的空檔，無法完全排除）。Windows 上刪除中的鎖目錄（仍有其他程序開著裡面的檔案）會讓建立同名目錄或寫入 owner 紀錄回傳 EPERM、EACCES 或 EBUSY，這時當成鎖正在交接、照樣等待；其他平台這些錯誤代表權限問題，立即失敗。建好目錄卻寫不進 owner 紀錄時先移除自己建的目錄再重試，不留下沒有 owner 的鎖。hook（`session-start`、`stop-check`）最多等 5 秒，CLI 最多等 30 秒。`stop-check` 等不到時擋下並說明狀態檔被占用，不交給平台逾時決定；狀態檔被占用時用 `.busy` 另計次，更新與清除沿用 `withFileLock`，同樣在第 5 次要求轉人工處理。占用中取消或交接時先將次數歸零，恢復一般檢查時清除 `.busy` 並中斷原有的連續計數。計數檔清理失敗時仍依工作樹狀態判斷，並暫存該筆占用時間 `busy_seen_at`，避免重複重設或再次占用時接續舊次數。若主鎖逾時又無法記錄次數，依 hook 出錯的規則結束回合，保留未完成狀態。CLI 等不到時回報錯誤。
-- Codex 解析 Stop 輸出時拒絕未知欄位，`stop-check` 只輸出 `decision`、`reason` 與 `systemMessage`；Antigravity 以 `{"decision":"continue"}` 擋下、`{"decision":"stop"}` 放行，取消、錯誤與預算耗盡一律放行並重設連續擋下計數。Antigravity 的 Stop 輸出沒有已知可在放行時帶訊息的欄位，所以放行時不消耗通知；暫停理由、人工交接摘要與 HEAD 移動等通知保留在狀態檔，於下一次 Antigravity `session-start` 或下一次擋下時顯示。
+- Antigravity 的 Stop 放行時無法帶訊息（[各平台的 Stop 輸出](platform-hooks.md#invariants-and-gotchas)），所以放行時不消耗通知；暫停理由、人工交接摘要與 HEAD 移動等通知保留在狀態檔，於下一次 Antigravity `session-start` 或下一次擋下時顯示。
 - hook 輸出中的檔名、紀錄標題與暫停理由會跳脫控制字元與換行（例如 `\n`、U+2028、C1 控制字元），補救指令中加引號的參數也一樣，無法偽造新的指示行。
 - 內容副本超過 8 MiB 的檔案只保留雜湊，`--prepare` 的比對點顯示 `unavailable`。基準時乾淨的檔案，`--prepare` 先以 `git cat-file --batch-check` 取大小、再以一次 `--batch` 只讀不超過上限的 blob，從基準 commit（與當下 HEAD 相同，HEAD 移動時基準已重建）取出內容存成副本，讓沒有 git 的 reviewer 用 Read 比對；超過 8 MiB 的顯示 `unavailable`；submodule、git 失敗或路徑含換行（不能送進 batch）取不到時比對點維持 `HEAD`（與 `unavailable` 相同，都表示無從比對，reviewer 讀目前的檔案）。只有 `--prepare` 與 HEAD 移動時的基準比對執行 git cat-file，其餘 hook 不執行。副本保存的是使用者 dirty 檔案與 review 當下的原始內容（可能含尚未提交的敏感資料），存在 state root 下，檔案權限跟隨建立當下的 umask，不另外收緊。
 - 當工作樹根目錄與 `managed-runtime.json` 記錄的安裝來源一致時，使用該專案 `.agents/skills/workflow/` 的兩份檢查表。其他專案使用 `~/.agents/skills/workflow/`。目錄含空白時另列唯讀指令可用的家目錄或專案相對路徑。產生 brief 時，檢查表中的 `./`、`../` 連結依檢查表目錄轉為絕對路徑，保留章節錨點。這些路徑和 `risk_checklist` 在 Windows 也使用正斜線。
 - **final-check 的指令**：由 agent 以 `--command` 給出，可以重複，依序執行；runtime 不偵測建置工具，也不讀專案內的設定檔（舊版的 `.agent-workflow.json` 會被忽略）。指令以使用者的權限、透過平台 shell 執行（Windows 是 `cmd.exe /d /s /c`），執行前一律把完整計畫印出；這只讓計畫看得見，不是沙箱。CI 檔（`.github/workflows/`、`.gitlab-ci.yml` 等，清單在 `src/test-plan.ts`）只列進輸出的 `ci_only_files`。
 - **scratch**：`final-check` 每個指令建立 UUID 目錄並把 `TEMP`、`TMP`、`TMPDIR` 指向其中的 `temp/`；supervisor 與實際指令的 PID 都登記在擁有者紀錄。指令留在呼叫端的 process group（不另建 group），平台以 process group 終止工具呼叫（逾時或取消）時，計畫的指令與它們的子孫會跟著結束，`final-check` 不會留下紀錄，`stop-check` 照常要求重跑；沒有逾時的終端機手動執行時要自行 Ctrl+C。指令結束即刪除；程序已不存在的 `run` 目錄由下一次 `final-check` 補清，仍有存活程序或啟動狀態不明的目錄保留。v7 留下的 `task`／`session` 目錄只讀取、不回收。從 state root 到 scratch 目錄的任何一層是連結時拒絕操作（`src/path-guard.ts`，安裝器共用同一個檢查）；資料內的連結只移除連結本身。
-- **記憶**：`memory-context` 只注入其他平台的原生記憶，目前平台由平台自己載入。來源與格式寫在 `src/native-memory.ts` 開頭：Claude 讀 `projects/<slug>/memory`（專案）與 `agent-memory/*/MEMORY.md`（通用）；Codex 讀 `memories` 與 `memories_v2` 的 `memory_summary.md`（通用）與 `MEMORY.md` 分塊（`applies_to: cwd=` 指向本 repo 的是專案，注入時只帶 `## User preferences` 與 `## Reusable knowledge`（`excerpt`），兩段都沒有時帶全文；其他專案只取 `## User preferences`，只供 `--query` 查詢，不自動注入）；Gemini 讀 `~/.gemini/antigravity/knowledge` 與 `~/.gemini/GEMINI.md` 的 `## Gemini Added Memories`（通用），不讀 `brain/`。各平台入口檔的受管區塊與超過 256 KiB 的檔案不讀。記憶原樣讀取，不過濾內容；秘密不寫入記憶的規則由 learn skill 在寫入端負責。注入時標題、內容與索引行的路徑中的換行與控制字元一律換成空白，檔名無法偽造新的一行。
-- hook 注入分兩層，上限以字元計：全文最多 5 筆、1,200 字元，通用記憶一律入選，專案記憶要命中訊息的關鍵字（session 開始時沒有訊息，全部入選），相關度優先、同分取較新。標題索引最多 10 筆、300 字元。首次注入可列出未命中的記憶，後續只列出相關且未能帶出全文的記憶。高頻停用詞、Git 用語、應答詞與純數字不算關鍵字，超過三分之一（至少兩筆）的專案記憶都有的字詞（例如專案名稱）也不算。訊息沒有其他字詞時（例如「commit 並 push」「更新 MR 說明」）不注入。`--query` 要求每個關鍵字都命中，回傳全文，不受兩層上限限制。同一個 session 內，已帶出全文的記憶兩層都不再出現；只列在索引的記憶不再重複列入索引，但之後變相關時仍會以全文帶出；context 壓縮後重新計算。
-- `project-doc Check` 驗證 frontmatter、`covers`（有卡片就要非空，`architecture`／`glossary` 除外），有 `doc_type` 時再驗證它與各類型的必要區塊，以及 `architecture`／`glossary` 只有一份；輸出 `[{ path, issues, warnings }]`，缺 `description` 只進 `warnings`、不影響結束碼，所以原本通過的文件不會因為缺 `description` 變成不通過。結束 hook 不執行 Check，格式只在手動執行時驗證。`Lookup` 不回傳 `status: historical` 的文件，輸出三種狀態：`docs`（`covers` 命中的文件，有沒有 `doc_type` 都算；每筆有 `path`、`description`、`covers`、`matched_by`，有 `doc_type` 才有該欄位，缺 `description` 時以文件的第一個 code fence 外的 `# ` 標題代替並標 `description_missing: true`）、`related_unindexed`、`uncovered`。`related_unindexed`（最多 5 筆，超過時 `related_unindexed_truncated` 為省略筆數）：掃描 `docs/` 底下所有 `.md` 與 repo 內任何位置的 `README.md`／`readme.md`（略過 `.git`、`node_modules`、`vendor`、`dist`、`build` 等目錄、有卡片的文件、frontmatter 標記 `status: historical` 的文件（沒有卡片也算）與超過 256 KiB 的檔案），以本次路徑的完整路徑、所在目錄路徑、目錄名稱（長度小於 4 或 `src`、`lib`、`internal`、`cmd`、`test`、`docs` 等通用名稱不用，名稱以單字邊界、不分大小寫比對）找出命中的那一行；完整路徑命中排在目錄路徑之前、再排在名稱之前。走訪的目錄項目超過 20,000 個就停止（先走 `docs/` 再走其餘部分），輸出加 `related_unindexed_incomplete: true`。目錄路徑輸入（結尾 `/` 或實際是目錄）當成目錄本身，連到目錄的連結視為檔案、不跟進，根目錄檔案不作為比對 key；`title` 取第一個 code fence 外的 `# ` 標題並截到 120 字元；比對每個層級（完整路徑、目錄路徑、名稱）合成一條 alternation regex，每個檔案最多 3 條 regex；輸入路徑超過 200 個時只取前 200 個，並輸出 `related_unindexed_incomplete: true`；`--prepare` 在釋放狀態鎖之後才執行這個搜尋。brief 列全部相關文件，編輯提示列該 session 尚未收到的文件，筆數不設上限（`docs` 在前、再補 `related_unindexed`，每筆一行；後者只列路徑與標記；brief 再扣掉已列在範圍的檔案）。`Lookup` 指令本身的 `related_unindexed` 仍只留前 5 筆；`related_unindexed` 不放進 `stop-check` 的擋下訊息；`Stale` 只比較提交時間。
-- **文件索引**：`project-doc --action Index` 讀取 `docs/` 底下所有有卡片的文件（不含 `architecture` 文件本身與 `status: historical`），依 repo 相對路徑排序，每份一行 `- [標題](相對 architecture 文件的連結)：description（covers: 路徑, ...）`（沒有 `description` 用標題代替；連結中的空白、括號、`%`、`<`、`>` 以 `%XX` 跳脫），寫進 `architecture` 文件中 `<!-- agent-workflow:doc-index:start -->` 與 `<!-- agent-workflow:doc-index:end -->` 包住的區塊，區塊外的內容不動、重複執行不產生差異。沒有區塊時加在 `## Documents` 區塊的結尾（索引屬於這一節，且不碰既有內容），沒有該區塊則在文件末端新增 `## Documents`；沒有任何卡片也沒有區塊時不寫。標記沒有成對、重複或順序顛倒時拒絕（結束碼 1），不猜要取代哪一段。有多份 `architecture` 文件時拒絕；沒有時只輸出索引並提示建立。寫入前檢查檔案在 repo 內且路徑上沒有符號連結（`src/path-guard.ts` 的 `linkedWithin`），`--dry-run` 只輸出。輸出 `{ architecture, written, changed, index }`。索引行中 description、標題與 covers 的換行壓成空白，`<`、`>` 轉成 `&lt;`、`&gt;`（description 裡的結束標記無法提前關閉區塊），`[`、`]` 加反斜線（無法夾帶連結）。`--dry-run` 只要出現就是 dry-run，不看值，`--dry-run=false` 也不寫入。
 
 ## Unverified
 
 - 各平台 hook payload 的實際欄位（Codex 的 `turn_id`、`stop_hook_active`，Antigravity 的 `terminationReason`、`workspacePaths`）以平台文件與原始碼建構測試 payload，未在每個平台的每個版本實機確認。
-- 原生記憶的目錄與檔案格式依目前版本查證；平台改版後可能需要調整讀取規則。
 - Claude 上 runtime 確認有派出 reviewer，不確認它看了什麼。Codex 與 Antigravity 沒有派工紀錄，結果標為「未驗證」。runtime 也無法區分刻意編造的暫停、自審或沿用理由，不驗證 `--spec` 的內容是不是使用者的原文，更不讀 reviewer 回報了哪些 finding：`pass` 只代表主 agent 宣告這一輪沒有要修的 finding。hook 沒讀回判斷時採用主 agent 的 `--security-boundary` 或 `--code-review`，系統無法驗證那是不是 reviewer 的原話。
 - Claude 的 `background_tasks` 依官方 hooks 文件建構測試 payload；`type`、`command` 欄位另以 Claude Code 2.1.354 執行檔內的欄位說明核對，未擷取實際 payload。`SubagentStop`、`SubagentHandback` 與背景派工的 `tool_response` 欄位另以 Claude Code 2.1.356 的 `claude -p` 實際 payload 核對，未在 desktop app 擷取。
 - session 的工作目錄不在 git 工作樹內時沒有強制點：`session-start` 不建立基準，`stop-check` 直接放行。

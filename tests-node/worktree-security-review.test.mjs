@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { blocked, MODULE_DOC, sandbox } from "./helpers/worktree.mjs";
@@ -33,6 +33,19 @@ test("the Claude flow end to end: the hook reads the code reviewer's reply, a ye
   assert.equal(no.cli(["review-mark", "--result", "pass", "--summary", "ok"]).status, 0);
   assert.equal(no.pass().status, 0);
   assert.equal(blocked(no.stop()), false);
+});
+
+test("a judgement the hook has read outlives another prepare of the same change", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  assert.equal(box.prepare().status, 0);
+  const brief = box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: "x" } }).hookSpecificOutput.updatedInput.prompt;
+  box.hook("security-boundary", { hook_event_name: "PostToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: brief }, tool_response: { content: [{ type: "text", text: "PASS\n資安邊界：是，改動權限檢查" }] } });
+  assert.equal(box.prepare(["--brief-output", "file"]).status, 0);
+  const recorded = box.cli(["review-mark", "--result", "pass", "--summary", "ok"]);
+  assert.equal(recorded.status, 0, "neither the dispatch nor the judgement has to be repeated");
+  assert.equal(recorded.json.security_boundary, "yes");
 });
 
 test("a code review that judges the change to touch the security boundary requires a security review before the stop", (t) => {
@@ -152,6 +165,37 @@ const firstRound = (t) => {
   const security = (result) => box.cli(["review-mark", "--result", result, "--role", "security", "--summary", "[High] 資安結論"]);
   return { ...box, code, security };
 };
+
+test("a security brief from before the baseline was rebuilt does not come back when only the code review is prepared again", (t) => {
+  const box = sandbox(t);
+  box.start();
+  box.write("src/app.js", "export const value = 2;\n");
+  const dispatch = (type) => box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: type, prompt: "x" } }).hookSpecificOutput;
+  const prepared = () => JSON.parse(readFileSync(box.stateFile(), "utf8")).prepared;
+  assert.equal(box.prepare().status, 0);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(dispatch("security-reviewer").permissionDecision, "allow");
+  const before = prepared().fingerprint;
+  box.write("src/unrelated.js", "export const other = 1;\n");
+  box.git("add", "src/unrelated.js");
+  box.git("commit", "-q", "-m", "unrelated");
+  assert.match(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"]).json.errors[0], /baseline was rebuilt/);
+  assert.equal(box.prepare().status, 0);
+  assert.equal(prepared().fingerprint, before, "the change under review is the same one");
+  const refused = dispatch("security-reviewer");
+  assert.equal(refused.permissionDecision, "deny");
+  assert.match(refused.permissionDecisionReason, /還沒有 security 的 brief/);
+  assert.match(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"]).json.errors[0], /沒有 security 的 brief/);
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--summary", "ok", "--security-boundary", "yes"]).status, 0);
+  const held = box.stop();
+  assert.equal(held.decision, "block", JSON.stringify(held));
+  assert.match(held.reason, /--prepare --role security/);
+  assert.equal(box.prepare(["--role", "security"]).status, 0);
+  assert.equal(dispatch("security-reviewer").permissionDecision, "allow");
+  assert.equal(box.cli(["review-mark", "--result", "pass", "--role", "security", "--summary", "ok"]).status, 0);
+  assert.equal(box.pass().status, 0);
+  assert.equal(blocked(box.stop()), false);
+});
 
 test("the first version can go to both reviewers at once, and both have to pass, in either order", (t) => {
   for (const order of [["code", "security"], ["security", "code"]]) for (const boundary of ["yes", "no"]) {

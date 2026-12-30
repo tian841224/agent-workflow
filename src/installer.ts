@@ -475,11 +475,18 @@ function hookArguments(command: string): string[] {
   return Array.from(command.matchAll(/"([^"]*)"|([^\s"]+)/g), (match) => match[1] ?? match[2]);
 }
 
+// The handler's argv, from `command` with an `args` list or from a command string; undefined when `args` is anything else.
+function handlerArguments(item: JsonObject): string[] | undefined {
+  if (typeof item.command !== "string") return undefined;
+  if (item.args === undefined) return hookArguments(item.command);
+  return Array.isArray(item.args) && item.args.every((value) => typeof value === "string") ? [item.command, ...item.args as string[]] : undefined;
+}
+
 function ownHookIdentity(item: Json, needle: string): string | undefined {
   if (!item || typeof item !== "object" || Array.isArray(item)) return undefined;
   if (typeof item.prompt === "string" && item.prompt.toLowerCase().includes(OWN_HOOK_MARKER)) return "prompt";
-  if (typeof item.command !== "string") return undefined;
-  const args = hookArguments(item.command.replaceAll("\\", "/").toLowerCase());
+  const args = handlerArguments(item)?.map((value) => value.replaceAll("\\", "/").toLowerCase());
+  if (!args) return undefined;
   const runner = args[0]?.split("/").at(-1);
   if (!runner) return undefined;
   const [, file, action] = args;

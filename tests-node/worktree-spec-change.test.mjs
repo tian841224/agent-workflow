@@ -274,8 +274,9 @@ test("the kept spec is used until --spec names it again, whatever happens to the
   assert.deepEqual(marked(ok(prepare(box, file))), [true, true]);
 });
 
-test("once a spec is kept, the hints name --spec only for a changed one", (t) => {
+test("once a spec is kept, the hints name --spec only for a changed one or a new UI verification record", (t) => {
   const box = started(t);
+  assert.match(box.cli(["review-mark", "--prepare"]).json.errors[0], /規格有改或更新 UI 驗證紀錄才重送/);
   const dispatch = () => box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: "x" } }).hookSpecificOutput.permissionDecisionReason;
   assert.match(dispatch(), /--prepare --spec </);
   assert.match(box.stop().reason, /--prepare --spec </);
@@ -285,6 +286,6 @@ test("once a spec is kept, the hints name --spec only for a changed one", (t) =>
   box.write("src/app.js", "export const value = 3;\n");
   for (const [name, text] of [["dispatch", dispatch()], ["stop", box.stop().reason], ["final check", box.pass().stdout]]) {
     assert.doesNotMatch(text, /--prepare --spec/, name);
-    assert.match(text, /--prepare（規格有改才加 --spec/, name);
+    assert.match(text, /--prepare（規格有改才加 --spec <完整規格>，更新 UI 驗證紀錄也算）/, name);
   }
 });

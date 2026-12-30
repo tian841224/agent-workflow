@@ -63,7 +63,7 @@ flowchart TD
 
 ## 安裝方式
 
-需要 **Node.js 22 以上、npm、Git**，以及要使用的 Claude Code、Codex 或 Antigravity。
+需要 **Node.js 22 以上、npm、Git**（`git` 要在系統 PATH），以及要使用的 Claude Code（2.1.139 以上）、Codex 或 Antigravity。
 
 ```powershell
 git clone https://github.com/tian841224/agent-workflow.git

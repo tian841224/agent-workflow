@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" review-guard --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "review-guard", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 15
           }
         ]
@@ -18,7 +19,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" security-boundary --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "security-boundary", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 15
           }
         ]
@@ -28,7 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" lookup-context --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "lookup-context", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 15
           }
         ]
@@ -39,7 +42,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" session-start --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "session-start", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 15
           }
         ]
@@ -50,7 +54,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" stop-check --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "stop-check", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 30
           }
         ]
@@ -62,7 +67,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" security-boundary --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "security-boundary", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 15
           }
         ]
@@ -73,7 +79,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{NODE_EXE}}\" \"{{RUNTIME_DIR}}\\agent-workflow-hook.mjs\" prompt-context --platform Claude --state-root \"{{STATE_ROOT}}\"",
+            "command": "{{NODE_EXE}}",
+            "args": ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", "prompt-context", "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
             "timeout": 15
           }
         ]

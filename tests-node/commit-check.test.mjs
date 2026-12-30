@@ -213,6 +213,45 @@ test("a commit in a directory only the shell can work out, or outside any worktr
   ]) assert.deepEqual(committing(box, command, { tool: "PowerShell" }), {}, command);
 });
 
+// A hook started without a shell has only what the platform's own process has: on Windows often no HOME, and a PWD that is
+// missing or still names the directory that process was started in.
+test("$HOME and $PWD are read as the shell will read them, whatever the environment of the hook holds", (t) => {
+  const box = changed(t), other = sandbox(t);
+  other.start();
+  const home = join(realpathSync.native(box.base), "home");
+  if (process.platform === "win32") { delete box.env.HOME; box.env.USERPROFILE = home; } else box.env.HOME = home;
+  for (const stale of [undefined, slashed(other.repo)]) {
+    if (stale) box.env.PWD = stale; else delete box.env.PWD;
+    for (const [command, tool] of [
+      ['cd "$HOME/../repo" && git commit -m x'], ["git -C ${HOME}/../repo commit -m x"], ['Set-Location "$home/../repo"; git commit -m x', "PowerShell"],
+      ['git -C "$PWD" commit -m x'], ['cd src && git -C "$PWD/.." commit -m x'], ["git -C $pwd commit -m x", "PowerShell"]
+    ]) assert.equal(held(committing(box, command, { tool })), true, `${command} (PWD ${stale})`);
+  }
+  box.env.PWD = slashed(box.repo);
+  for (const command of [
+    `cd "${slashed(other.repo)}" && git -C "$PWD" commit -m x`, `PWD="${slashed(other.repo)}"; git -C "$PWD" commit -m x`, `HOME="${slashed(other.base)}"; cd "$HOME/repo" && git commit -m x`,
+    'cd "$(mktemp -d)" && git -C "$PWD" commit -m x'
+  ]) assert.equal(held(committing(box, command)), false, command);
+});
+
+test("PowerShell variables set in the command are read back in any case, and $env:HOME is not $HOME", (t) => {
+  const box = changed(t), other = sandbox(t);
+  other.start();
+  const mine = slashed(box.repo), home = slashed(box.base), elsewhere = slashed(other.base);
+  for (const [command, expected] of [
+    [`$env:HOME = '${home}'; Set-Location "$env:HOME/repo"; git commit -m x`, true], [`$env:HOME='${home}'; git -C "\${Env:Home}/repo" commit -m x`, true],
+    [`$Repo = '${mine}'; git -C $repo commit -m x`, true], [`$pwd = '${mine}'; git -C $PWD commit -m x`, true],
+    [`$env:HOME = '${elsewhere}'; Set-Location "$env:HOME/repo"; git commit -m x`, false], [`$env:Target = '${mine}'; git -C $target commit -m x`, false]
+  ]) assert.equal(held(committing(box, command, { tool: "PowerShell", cwd: other.repo })), expected, command);
+});
+
+test("a HOME the environment does hold is the one that counts", (t) => {
+  const box = changed(t);
+  box.env.HOME = join(realpathSync.native(box.base), "elsewhere", "home");
+  assert.equal(held(committing(box, 'cd "$HOME/../../repo" && git commit -m x')), true);
+  assert.equal(held(committing(box, 'cd "$HOME/../repo" && git commit -m x')), false);
+});
+
 test("a directory left again does not decide which worktree is judged", (t) => {
   const box = changed(t);
   const outside = box.base.replaceAll("\\", "/");

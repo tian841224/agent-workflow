@@ -123,6 +123,16 @@ test("--reconfirmed is refused before the third failed version and without a cha
   assert.equal(ok(record(box, "fail", "code", "[High] 同一版")).json.failed_rounds.length, 4, "the count went on");
 });
 
+test("a spec sent again with only its UI record updated keeps the count of failed versions", (t) => {
+  const { box } = failed(t, 2);
+  edit(box, 3);
+  const again = ok(prepare(box, `${SPEC}\n\n## UI 驗證紀錄\n首頁正常`));
+  assert.equal(again.json.spec_changed, undefined);
+  assert.equal(again.json.scope, "delta");
+  const third = ok(record(box, "fail", "code", "[High] 起因 3")).json;
+  assert.deepEqual(third.failed_rounds.map((item) => item.summary), ["[High] 起因 1", "[High] 起因 2", "[High] 起因 3"]);
+});
+
 test("a reviewer still at work is heard before the stop, and its result is recorded after the fifth failed version", (t) => {
   const { box } = failed(t, 4, "yes");
   edit(box, 5);

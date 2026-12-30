@@ -558,7 +558,7 @@ export function shellSnapshot(repo: string, state: WorktreeState) {
 
 // How to prepare the next review. The spec is kept once given, so it is named again only when its content changed.
 export function prepareHint(root: string, state: WorktreeState | undefined): string {
-  return state?.review_spec ? `${remedyCommand(root, "review-mark", "--prepare")}（規格有改才加 --spec <完整規格>）` : remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>");
+  return state?.review_spec ? `${remedyCommand(root, "review-mark", "--prepare")}（規格有改才加 --spec <完整規格>，更新 UI 驗證紀錄也算）` : remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>");
 }
 
 // Whether the last answer of either reviewer on this version is a fail.

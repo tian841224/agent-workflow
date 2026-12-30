@@ -171,6 +171,35 @@ test("Lookup ranks a directory-name hit in a README after a directory-path hit, 
   ]);
 });
 
+test("Lookup skips the documents of another Claude worktree, told by its .git file, and nothing else that looks like one", () => {
+  const mention = (title) => `# ${title}\n\ninternal/party/service.go\n`;
+  const root = fixture("unindexed-claude-worktrees", {
+    "internal/party/service.go": "package party\n",
+    ".claude/README.md": mention("Settings"),
+    ".claude/worktrees/feature/.git": "gitdir: /repo/.git/worktrees/feature\n",
+    ".claude/worktrees/feature/README.md": mention("Other branch"),
+    ".claude/worktrees/feature/pkg/README.md": mention("Other branch package"),
+    ".claude/worktrees/notes/README.md": mention("Notes"),
+    ".claude/worktrees/clone/.git/HEAD": "ref: refs/heads/main\n",
+    ".claude/worktrees/clone/README.md": mention("Clone"),
+    "tools/worktrees/feature/.git": "gitdir: /repo/.git/worktrees/feature\n",
+    "tools/worktrees/feature/README.md": mention("Tool")
+  });
+  const found = (at) => lookup(at, "internal/party/service.go").related_unindexed.map((doc) => doc.path).sort();
+  assert.deepEqual(found(root), [".claude/README.md", ".claude/worktrees/clone/README.md", ".claude/worktrees/notes/README.md", "tools/worktrees/feature/README.md"]);
+  assert.deepEqual(found(join(root, ".claude", "worktrees", "feature")), ["README.md", "pkg/README.md"], "a worktree still finds its own documents");
+});
+
+test("Lookup searches a directory whose .git is a link, which is not how a worktree is marked", { skip: process.platform === "win32" }, () => {
+  const root = fixture("unindexed-git-link", {
+    "internal/party/service.go": "package party\n",
+    "marker": "gitdir: /repo/.git/worktrees/feature\n",
+    ".claude/worktrees/linked/README.md": "# Linked\n\ninternal/party/service.go\n"
+  });
+  symlinkSync(join(root, "marker"), join(root, ".claude", "worktrees", "linked", ".git"));
+  assert.deepEqual(lookup(root, "internal/party/service.go").related_unindexed.map((doc) => doc.path), [".claude/worktrees/linked/README.md"]);
+});
+
 test("Lookup ignores generic directory names", () => {
   const root = fixture("unindexed-generic", { "README.md": "# Project\n\nsource lives in src and lib; internal and cmd and test.\n" });
   assert.deepEqual(lookup(root, "src/a.go,lib/b.go,internal/c.go,cmd/d.go,test/e.go").related_unindexed, []);

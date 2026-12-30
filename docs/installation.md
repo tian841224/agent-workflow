@@ -15,8 +15,8 @@ covers:
 ### 需求
 
 - Node.js **22 以上**與 npm。
-- Git：結束 hook 以 git 比對工作樹，不在 git 工作樹內的目錄不做檢查。
-- 已安裝要使用的 Claude Code、Codex 或 Antigravity。
+- Git，而且 `git` 要在系統 PATH：結束 hook 以 git 比對工作樹，不在 git 工作樹內的目錄不做檢查。找不到 `git` 時也視為不在工作樹內，檢查會略過而沒有提示，所以 Windows 安裝 Git 時不要選只在 Git Bash 使用。
+- 已安裝要使用的 Claude Code（**2.1.139 以上**）、Codex 或 Antigravity。較舊的 Claude Code 不支援 hook 的 `args`，hook 不會正常執行。
 
 ### 安裝步驟
 
@@ -56,6 +56,8 @@ covers:
 | Antigravity | `~/.gemini/GEMINI.md`（引用 `~/.agents/AGENTS.md`） | `~/.gemini/config/skills` | `config/hooks.json` |
 
 三個平台都註冊 `session-start`（含用詞清單，Antigravity 另含跨平台記憶）與 `stop-check`，Claude Code 與 Codex 另在 `UserPromptSubmit` 註冊 `prompt-context`（合併跨平台記憶與 commit／PR 規範）等 hook，事件對應見 [platform hooks](modules/platform-hooks.md)。**Codex 的 hooks 新增或變更後，要在 Codex 執行 `/hooks` 重新核准**，否則這些 hooks（含結束檢查）不會執行；install 與 verify 都會提醒。
+
+Claude Code 的 `PreToolUse` hook 無法啟動、失敗或逾時時，畫面會顯示失敗提示，工具照常執行。這時沒有 commit 前檢查，派 reviewer 時也不會換入系統產生的 brief。安裝器寫入的 reviewer 定義檔仍限制唯讀，保留自己的同名定義檔時，工具範圍依該檔。
 
 Claude Code 與 Codex 另安裝唯讀的 `code-reviewer`、`security-reviewer` 定義到各自的 `agents/`；派工時機與模型級別由 [AGENTS.md](../AGENTS.md) 的「Subagent」段落決定。各平台入口檔只有受管區塊由安裝器管理，區塊外的內容各自保留。
 
@@ -101,6 +103,7 @@ node dist/agent-workflow.mjs install --skills model-upgrade,project-planning
 - 重跑 `npm run setup`（或 `agent-workflow repair`）即更新；`retired_skills` 列出的舊技能與舊版 hooks 會一併移除，使用者改過的檔案保留。
 - 從舊版升級時，舊的 task 資料夾與共用記憶原樣保留、不再讀取，可以自行刪除。
 - `agent-workflow uninstall` 移除未被修改的共用與平台入口受管區塊、平台連結、hooks 與 runtime，保留共用技能實體、工作樹狀態、審查紀錄與備份。
+- 改裝回舊版前，先用目前的版本執行 `agent-workflow uninstall`。舊版安裝器不認得以 `args` 啟動的 Claude Code hook，直接覆蓋安裝會重複註冊。
 - 加上 `--dry-run` 只列出會做的事，不寫入。
 
 ## 選用的上游整合

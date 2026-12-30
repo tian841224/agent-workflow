@@ -81,19 +81,19 @@ Node.js 22 以上是唯一 runtime（`package.json` 的 `engines.node`），沒�
 
 `final-check` 執行 agent 以 `--command` 給的指令，以使用者的權限執行；要跑哪些指令需要讀懂這次的修改與專案（CI 設定、README、`Makefile`），所以交給 agent 判斷，不由 runtime 依建置工具偵測，也不讀框架專屬的設定檔。runtime 負責實際執行、判定結果並綁定程式碼指紋；犧牲的是指令由 agent 決定，系統不檢查選的範圍是否正確，也不檢查是否涵蓋全部的整合測試，漏掉時要靠結束回報列出的指令與 PR 的 CI 發現。執行前先印出完整計畫，這讓計畫看得見，不是沙箱。
 
-`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊：相對基準改過程式時，檢查是否已完成審查與驗證、已暫停或正在等待審查、背景 subagent 與背景 `final-check`。缺項時列出補救指令。同一對話在同一工作樹因同一問題連續被擋 5 次，改請 agent 回報問題並轉人工處理。允許結束回合交接，工作仍未完成。hook 自身出錯時放行，Claude Code 與 Codex 顯示原因，Antigravity 的放行回覆無法附帶訊息。放行條件與各平台差異見 [workflow runtime](modules/workflow-runtime.md)。
+`stop-check` 是唯一會擋下 agent 結束的 hook，三個平台都註冊。相對基準改過程式而缺少審查、最後檢查或有效暫停時擋下，並列出補救指令。同一問題連續被擋 5 次時改轉人工處理，允許結束回合交接，工作仍未完成。hook 自身出錯時放行。放行條件見 [workflow runtime](modules/workflow-runtime.md)，各平台差異見 [platform hooks](modules/platform-hooks.md)。
 
-commit 前檢查補上 `stop-check` 看不到的缺口：commit 之後基準以新的 HEAD 重建，沒審過的修改不再被追蹤，也無法補審。它防的是漏做，不是刻意繞過：腳本或其他程式間接執行的 `git commit`、同一個指令先改檔再 commit、沒有狀態檔的工作樹、以別名或連結指到的目錄、要由 shell 執行後才知道的目錄，以及合併、rebase、cherry-pick 產生的內容都不檢查。它只看工作是否完成，不判斷使用者是否授權 commit。使用者自己執行的 commit 不經過 hook。無法判斷時放行並當場顯示原因。
+commit 前檢查補上 `stop-check` 看不到的缺口：commit 之後基準以新的 HEAD 重建，沒審過的修改不再被追蹤，也無法補審。它防的是漏做，不是刻意繞過，辨識不到的寫法見 [platform hooks](modules/platform-hooks.md)。它只看工作是否完成，不判斷使用者是否授權 commit。使用者自己執行的 commit 不經過 hook。無法判斷時放行並當場顯示原因。
 
-`review-guard` 在 Claude 與 Codex 擋下 reviewer subagent 的非唯讀工具呼叫（讓 reviewer 唯讀）、編輯目標明確指向同一儲存庫其他工作樹的操作，以及未完成的 `git commit`，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief；`security-boundary` 與 `review-guard` 讀回 reviewer 報告最後一行的判斷；`lookup-context`（Codex 由 `review-guard` 兼任）依實際編輯的程式路徑提示同一對話尚未顯示的相關文件，不擋編輯。其餘 hook 只注入 context，不阻擋操作：`session-start` 建立或沿用工作樹基準，並一併注入臺灣用詞清單（Antigravity 另併入其他平台的原生記憶）；`prompt-context`（Claude 與 Codex 的 `UserPromptSubmit`）在單一行程中依訊息注入相關原生記憶，區分 Git 提及與操作需求。用詞清單與記憶均於壓縮後重新注入，不重複帶出已注入的項目；語言核心規則常駐 `AGENTS.md`，不由 hook 重複注入。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
+`review-guard`（Claude 與 Codex）另外擋下 reviewer subagent 的非唯讀工具呼叫，以及編輯目標明確指向同一儲存庫其他工作樹的操作，並在 Claude 把派 reviewer 的 prompt 換成系統產生的 brief。其餘 hook 只記錄狀態、讀回報告或注入 context，不阻擋操作。各 hook 的事件、matcher 與 payload 查證見 [platform hooks](modules/platform-hooks.md)。
 
-平台模板的 `PreToolUse` 只註冊 `review-guard`，不註冊 Git guard；`PostToolUse` 只有 Claude 註冊 `security-boundary` 與 `lookup-context`，`SubagentStop` 也只有 Claude 對兩種 reviewer 註冊 `security-boundary`。Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
+不註冊 Git guard hook：Git 操作授權由 [AGENTS.md](../AGENTS.md) 的規則管理，平台放行不代表使用者授權。Claude 另由 installer 把破壞性 Git 指令寫進 `permissions.ask`，讓平台跳出確認。平台權限由平台管理；agent 行為規則不是 shell sandbox。安裝與舊 hook 清理契約見 [platform hooks](modules/platform-hooks.md)。
 
 ## 文件路由
 
 文件只摘要並指向 authority，不複製 workflow 規則或 contract。
 
-`project-doc Lookup` 依文件卡片（frontmatter 的 `description` 與 `covers`）找出涵蓋本次路徑的文件，`project-doc Index` 由卡片產生本文件下方的索引區塊；review brief 與編輯時的提示附帶相關文件供查閱。查找相關文件時略過 `.worktrees/` 下的其他工作樹。`stop-check` 不查詢文件。不要求回填，結束時也不檢查專案文件的格式；`project-doc --action Check` 供手動確認。輸出欄位與上限見 [workflow runtime](modules/workflow-runtime.md)，文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
+`project-doc Lookup` 依文件卡片（frontmatter 的 `description` 與 `covers`）找出涵蓋本次路徑的文件，`project-doc Index` 由卡片產生本文件下方的索引區塊；review brief 與編輯時的提示附帶相關文件供查閱。查找相關文件時略過 `.worktrees/` 與 `.claude/worktrees/` 下的其他工作樹。`stop-check` 不查詢文件。不要求回填，結束時也不檢查專案文件的格式；`project-doc --action Check` 供手動確認。輸出欄位與上限見 [project doc runtime](modules/project-doc-runtime.md)，文件類型與區塊依 [project-docs](../.agents/skills/project-docs/SKILL.md)。
 
 修改 agents、skills、hooks 或 workflow contract 前，先讀本文件，再依目標路徑讀取其 owner 文件。
 
@@ -124,7 +124,7 @@ Repo 內技能的必裝與平台範圍契約見 [managed skill installation](mod
 
 記憶一律寫進各平台自己的原生記憶，專案決策與業務規則寫進專案 `docs/`；`~/.agent-workflow` 不保存記憶。`memory-context` 只讀取，把其他平台的原生記憶注入目前平台：自己平台的記憶由平台原生載入，不重複注入。
 
-自動注入有總量上限，分全文與標題索引兩層；同一 session 已注入的記憶不重複，索引裡的項目需要全文時以 `memory-context --query` 主動查詢。詞彙比對不宣稱語意搜尋，也沒有持久索引。上限、來源路徑與規則見 [workflow runtime](modules/workflow-runtime.md)。
+自動注入有總量上限，分全文與標題索引兩層；同一 session 已注入的記憶不重複，索引裡的項目需要全文時以 `memory-context --query` 主動查詢。詞彙比對不宣稱語意搜尋，也沒有持久索引。上限、來源路徑與規則見 [native memory](modules/native-memory.md)。
 
 ## 模組文件索引
 
@@ -134,10 +134,12 @@ Repo 內技能的必裝與平台範圍契約見 [managed skill installation](mod
 - [產品開發流程](flows/project-lifecycle.md)：從產品討論、跨 repo 規格與排程到任務接手、設計驗收及合併對帳（covers: .agents/skills/project-planning/, .agents/skills/project-bootstrap/, .agents/skills/knowledge-management/, .agents/skills/project-management/, .agents/skills/design-management/, .agents/skills/task-execution/, .agents/skills/project-docs/）
 - [安裝與維護](installation.md)：各平台的安裝、更新與移除步驟，以及選裝技能與 MCP 設定（covers: src/installer.ts, src/installer-mcp.ts, adapters/managed-manifest.json）
 - [Managed skill installation](modules/managed-skill-installation.md)：技能與入口檔的安裝、升級、驗證與解除安裝；改 installer 或 managed manifest 前先讀（covers: adapters/managed-manifest.json, adapters/codex/, src/installer.ts, src/installer-mcp.ts, tests-node/installer.test.mjs, tests-node/installer-mcp.test.mjs, tests-node/cli-install.test.mjs, tests-node/skills.test.mjs, tests-node/claude-delegation.test.mjs, tests-node/reviewer-agents.test.mjs, tests-node/antigravity-delegation.test.mjs, tests-node/entrypoint-content.test.mjs, tests-node/platform-isolation.test.mjs, README.md）
+- [Native memory](modules/native-memory.md)：其他平台原生記憶的讀取來源、選取上限與注入規則；改 memory-context 或記憶注入前先讀（covers: src/memory.ts, src/native-memory.ts, tests-node/memory.test.mjs）
 - [Platform hooks](modules/platform-hooks.md)：各平台 hook 的註冊、安裝與清理、Claude 的 permissions.ask；改 adapters 或 hook 模板前先讀（covers: adapters/claude/, adapters/codex/, adapters/antigravity/, src/commit-context.ts, src/locale-hooks.ts, src/review-guard.ts, tests-node/adapters/, tests-node/commit-check.test.mjs, tests-node/commit-context.test.mjs, tests-node/locale-hooks.test.mjs, tests-node/review-guard.test.mjs, tests-node/review-brief.test.mjs, tests-node/tool-paths.test.mjs）
+- [Project doc runtime](modules/project-doc-runtime.md)：專案文件的 Lookup、Check、Stale 與 Index 的輸出欄位、搜尋範圍與上限；改 project-doc 或文件搜尋前先讀（covers: src/project-doc.ts, src/doc-index.ts, tests-node/project-doc.test.mjs）
 - [程式測試](modules/testing.md)：測試範圍、執行入口與 CI；改測試或 CI 設定前先讀（covers: tests-node/, scripts/run-tests.mjs, package.json, .github/workflows/ci.yml）
 - [Upstream integrations](modules/upstream-integrations.md)：選用上游框架的安裝整合；改 upstream manifest 或 --integration 前先讀（covers: adapters/upstream-manifest.json, src/installer.ts, src/cli.ts）
-- [Workflow runtime](modules/workflow-runtime.md)：工作樹狀態、final-check、review-mark、pause、session-start、stop-check、scratch、記憶與專案文件的 Lookup、檢查與索引；改 runtime 程式與其測試前先讀（covers: src/cli.ts, src/hook-entry.ts, src/worktree-state.ts, src/worktree-commands.ts, src/review-brief.ts, src/worktree-hooks.ts, src/scratch.ts, src/test-plan.ts, src/usage.ts, tests-node/test-plan.test.mjs, src/path-guard.ts, src/core.ts, src/memory.ts, src/native-memory.ts, src/project-doc.ts, src/doc-index.ts, src/contract-lint.ts, tests-node/worktree-baseline.test.mjs, tests-node/worktree-lock.test.mjs, tests-node/worktree-review.test.mjs, tests-node/worktree-failed-rounds.test.mjs, tests-node/worktree-spec-change.test.mjs, tests-node/worktree-security-review.test.mjs, tests-node/worktree-sessions.test.mjs, tests-node/worktree-stop.test.mjs, tests-node/tool-paths.test.mjs, tests-node/helpers/worktree.mjs, tests-node/review-brief.test.mjs, tests-node/review-history.test.mjs, tests-node/memory.test.mjs, tests-node/scratch.test.mjs, tests-node/project-doc.test.mjs, tests-node/cli-contract.test.mjs）
+- [Workflow runtime](modules/workflow-runtime.md)：工作樹狀態、final-check、review-mark、pause、session-start、stop-check、scratch 與 contract-lint；改 runtime 程式與其測試前先讀（covers: src/cli.ts, src/hook-entry.ts, src/worktree-state.ts, src/worktree-commands.ts, src/review-brief.ts, src/worktree-hooks.ts, src/scratch.ts, src/test-plan.ts, src/usage.ts, tests-node/test-plan.test.mjs, src/path-guard.ts, src/core.ts, src/contract-lint.ts, tests-node/worktree-baseline.test.mjs, tests-node/worktree-lock.test.mjs, tests-node/worktree-review.test.mjs, tests-node/worktree-failed-rounds.test.mjs, tests-node/worktree-spec-change.test.mjs, tests-node/worktree-security-review.test.mjs, tests-node/worktree-sessions.test.mjs, tests-node/worktree-stop.test.mjs, tests-node/tool-paths.test.mjs, tests-node/helpers/worktree.mjs, tests-node/review-brief.test.mjs, tests-node/review-history.test.mjs, tests-node/scratch.test.mjs, tests-node/cli-contract.test.mjs）
 <!-- agent-workflow:doc-index:end -->
 
 ## 使用文件索引
