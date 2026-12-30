@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { commandLines as commands } from "../helpers/hooks.mjs";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
-const commands = (groups = []) => groups.flatMap((group) => group.hooks ? group.hooks : [group]).map((handler) => handler.command);
 const claude = read("adapters/claude/settings.hooks.json").hooks;
 const codex = read("adapters/codex/hooks.json").hooks;
 const antigravity = read("adapters/antigravity/hooks.json");
@@ -19,9 +19,9 @@ test("Claude and Codex register exactly the v8 hooks on SessionStart, Stop, User
   }
 });
 
-// Claude has no negative matcher that is certain to be supported, so the guard runs for every tool and
-// answers silently for anything that is not a reviewer subagent; Codex narrows it to the tools the
-// guard can judge.
+// On Claude any tool call that is not a reviewer's first settles what the last shell command changed, so the guard
+// runs for every tool: past a narrower matcher, a later edit by someone else would be put down to the session that
+// ran that command. Codex narrows it to the tools the guard can judge.
 test("PreToolUse registers only review-guard, with the matcher each platform needs", () => {
   for (const [platform, hooks, matcher] of [["Claude", claude, "*"], ["Codex", codex, "Bash|apply_patch|mcp__.*|spawn_agent"]]) {
     assert.equal(hooks.PreToolUse.length, 1, platform);
@@ -29,6 +29,23 @@ test("PreToolUse registers only review-guard, with the matcher each platform nee
     assert.equal(hooks.PreToolUse[0].hooks.length, 1, platform);
     assert.match(commands(hooks.PreToolUse)[0], new RegExp(`agent-workflow-hook\\.mjs" review-guard --platform ${platform} --state-root `), platform);
     assert.equal(hooks.PreToolUse[0].hooks[0].timeout, 15, platform);
+  }
+});
+
+// Started without a shell: each argument reaches Node as written, and no shell has to be found first. A hook that cannot
+// start leaves the tool call alone, because the guard's matcher covers the tools a repair needs.
+test("Claude starts every hook directly, one argument per item, and sets no onFailure policy", () => {
+  const handlers = Object.entries(claude).flatMap(([event, groups]) => groups.flatMap((group) => group.hooks.map((handler) => [event, handler])));
+  assert.deepEqual(handlers.map(([event, handler]) => [event, handler.args?.[1]]), [
+    ["PreToolUse", "review-guard"], ["PostToolUse", "security-boundary"], ["PostToolUse", "lookup-context"],
+    ["SessionStart", "session-start"], ["Stop", "stop-check"], ["SubagentStop", "security-boundary"], ["UserPromptSubmit", "prompt-context"]
+  ]);
+  for (const [event, handler] of handlers) {
+    assert.deepEqual(handler, {
+      type: "command", command: "{{NODE_EXE}}",
+      args: ["{{RUNTIME_DIR}}\\agent-workflow-hook.mjs", handler.args[1], "--platform", "Claude", "--state-root", "{{STATE_ROOT}}"],
+      timeout: event === "Stop" ? 30 : 15
+    }, event);
   }
 });
 

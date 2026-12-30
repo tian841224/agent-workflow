@@ -268,7 +268,7 @@ test("a state file written by an earlier version, with fields of the removed mec
   const held = box.stop();
   assert.equal(held.decision, "block");
   assert.match(held.reason, /- 檢查：目前的程式碼沒有通過的 final-check 紀錄/);
-  assert.match(held.reason, /補救：agent-workflow review-mark --prepare（規格有改才加 --spec <完整規格>）/);
+  assert.match(held.reason, /補救：agent-workflow review-mark --prepare（規格有改才加 --spec <完整規格>，更新 UI 驗證紀錄也算）/);
   const dispatch = box.hook("review-guard", { hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "code-reviewer", prompt: "x" } });
   assert.equal(dispatch.hookSpecificOutput.permissionDecision, "deny", "an old-shape brief is not handed to a reviewer");
   assert.match(dispatch.hookSpecificOutput.permissionDecisionReason, /--prepare/);

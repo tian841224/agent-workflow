@@ -4,6 +4,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, r
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
+import { commandLine, commandLines } from "./helpers/hooks.mjs";
 import { fixtureTemp } from "./helpers/temp.mjs";
 
 // Install always writes canonical skills under the user's home regardless of the --*-target flags,
@@ -1402,14 +1403,14 @@ test("repeated repairs do not duplicate a platform's own managed hooks (Windows 
   assert.equal(run(["repair", "--non-interactive", "--state-root", state, ...targets]).status, 0);
   const hooks = JSON.parse(readFileSync(join(claudeTarget, "settings.json"), "utf8")).hooks;
   assert.doesNotMatch(JSON.stringify(hooks.PreToolUse || []), /git-guard/);
-  assert.equal((JSON.stringify(hooks.PreToolUse || []).match(/review-guard --platform Claude/g) || []).length, 1, "review-guard PreToolUse hook must not duplicate across repairs");
-  assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/security-boundary --platform Claude/g) || []).length, 1, "security-boundary PostToolUse hook must not duplicate across repairs");
-  assert.equal((JSON.stringify(hooks.SubagentStop || []).match(/security-boundary --platform Claude/g) || []).length, 1, "security-boundary SubagentStop hook must not duplicate across repairs");
-  assert.equal((JSON.stringify(hooks.PostToolUse || []).match(/lookup-context --platform Claude/g) || []).length, 1, "lookup-context PostToolUse hook must not duplicate across repairs");
+  assert.equal(commandLines(hooks.PreToolUse).filter((line) => /review-guard --platform Claude/.test(line)).length, 1, "review-guard PreToolUse hook must not duplicate across repairs");
+  assert.equal(commandLines(hooks.PostToolUse).filter((line) => /security-boundary --platform Claude/.test(line)).length, 1, "security-boundary PostToolUse hook must not duplicate across repairs");
+  assert.equal(commandLines(hooks.SubagentStop).filter((line) => /security-boundary --platform Claude/.test(line)).length, 1, "security-boundary SubagentStop hook must not duplicate across repairs");
+  assert.equal(commandLines(hooks.PostToolUse).filter((line) => /lookup-context --platform Claude/.test(line)).length, 1, "lookup-context PostToolUse hook must not duplicate across repairs");
   assert.doesNotMatch(JSON.stringify(hooks), /review-capture/);
   assert.ok(existsSync(join(isolatedHome(root).HOME, ".agents", "skills", "workflow", "review-checklists.md")), "the checklist file review-mark --prepare reads is installed");
   const prompt = JSON.stringify(hooks.UserPromptSubmit);
-  assert.equal((prompt.match(/prompt-context --platform Claude/g) || []).length, 1);
+  assert.equal(commandLines(hooks.UserPromptSubmit).filter((line) => /prompt-context --platform Claude/.test(line)).length, 1);
   assert.doesNotMatch(prompt, /locale-context|memory-context|commit-context/);
 });
 
@@ -1455,9 +1456,11 @@ test("v8 hooks install once per platform across repairs, an upgrade removes the 
     assert.equal(repaired.status, 0, repaired.stderr);
     assert.deepEqual(JSON.parse(repaired.stdout).notices, [], "an unchanged Codex hook file needs no new approval");
   }
-  assert.deepEqual(count(/session-start --platform/g), [1, 1, 1]);
-  assert.deepEqual(count(/stop-check --platform/g), [1, 1, 1]);
-  assert.deepEqual(count(/prompt-context --platform/g), [1, 1, 0]);
+  const handlersIn = (value) => !value || typeof value !== "object" ? [] : value.type === "command" ? [value] : Object.values(value).flatMap(handlersIn);
+  const registered = (pattern) => files.map((file) => handlersIn(JSON.parse(readFileSync(file, "utf8"))).filter((handler) => pattern.test(commandLine(handler))).length);
+  assert.deepEqual(registered(/session-start --platform/), [1, 1, 1]);
+  assert.deepEqual(registered(/stop-check --platform/), [1, 1, 1]);
+  assert.deepEqual(registered(/prompt-context --platform/), [1, 1, 0]);
   assert.deepEqual(count(/locale-context|memory-context|commit-context/g), [0, 0, 0]);
   assert.deepEqual(count(/session-cleanup|task-reminder|edit-reminder|--auto/g), [0, 0, 0]);
   assert.deepEqual(count(/user-prompt-hook|user's own stop hook/g), [1, 1, 1]);
@@ -1495,8 +1498,8 @@ test("repair removes the review-capture registration of the coverage era and reg
   const hooks = JSON.parse(settings).hooks;
   assert.doesNotMatch(settings, /review-capture/, "the old registration is gone");
   assert.deepEqual(hooks.PostToolUse.map((group) => group.matcher), ["Bash", "Agent|Task", "Edit|Write|MultiEdit|NotebookEdit"], "the user's hook keeps its place and the new ones follow");
-  assert.match(hooks.PostToolUse[1].hooks[0].command, /agent-workflow-hook\.mjs"? security-boundary --platform Claude/);
-  assert.match(hooks.PostToolUse[2].hooks[0].command, /agent-workflow-hook\.mjs"? lookup-context --platform Claude/);
+  assert.match(commandLine(hooks.PostToolUse[1].hooks[0]), /agent-workflow-hook\.mjs"? security-boundary --platform Claude/);
+  assert.match(commandLine(hooks.PostToolUse[2].hooks[0]), /agent-workflow-hook\.mjs"? lookup-context --platform Claude/);
   assert.equal(hooks.PostToolUse[0].hooks[0].command, "user-post-hook");
   assert.equal(run("repair").status, 0);
   assert.equal(JSON.parse(readFileSync(join(claudeTarget, "settings.json"), "utf8")).hooks.PostToolUse.length, 3, "a second repair adds nothing");
@@ -1511,20 +1514,101 @@ test("repair removes the review-capture registration of the coverage era and reg
   assert.match(left, /user-post-hook/);
 });
 
-test("installed hook commands run through a POSIX shell", { skip: process.platform === "win32" }, () => {
+test("installed Antigravity hook commands run through a POSIX shell", { skip: process.platform === "win32" }, () => {
   const root = fixtureTemp("agent-workflow-hook-shell-");
   const state = join(root, "state");
   const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
   assert.equal(spawnSync(process.execPath, ["dist/agent-workflow.mjs", "install", "--non-interactive", "--state-root", state, ...targets], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) }).status, 0);
-  const claude = JSON.parse(readFileSync(join(root, "claude", "settings.json"), "utf8")).hooks;
   const antigravity = JSON.parse(readFileSync(join(root, "gemini", "config", "hooks.json"), "utf8"));
-  const commands = [claude.SessionStart[0].hooks[0].command, claude.Stop[0].hooks[0].command, claude.UserPromptSubmit[0].hooks[0].command, antigravity["agent-workflow-session-start"].SessionStart[0].command];
-  for (const command of commands) {
-    assert.doesNotMatch(command, /runtime\\/, command);
-    const result = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: JSON.stringify({ cwd: root, session_id: "shell", hook_event_name: "UserPromptSubmit", terminationReason: "NO_TOOL_CALL" }), env: isolatedHome(root) });
-    assert.equal(result.status, 0, `${command}\n${result.stderr}`);
-    assert.equal(result.stderr, "", command);
+  const command = antigravity["agent-workflow-session-start"].SessionStart[0].command;
+  assert.doesNotMatch(command, /runtime\\/, command);
+  const result = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: JSON.stringify({ cwd: root, session_id: "shell", hook_event_name: "UserPromptSubmit", terminationReason: "NO_TOOL_CALL" }), env: isolatedHome(root) });
+  assert.equal(result.status, 0, `${command}\n${result.stderr}`);
+  assert.equal(result.stderr, "", command);
+});
+
+test("installed Claude hooks start without a shell from paths that hold spaces", () => {
+  const root = join(fixtureTemp("agent-workflow-hook-direct-"), "Jane Doe");
+  const state = join(root, "work state");
+  const targets = ["--claude-target", join(root, "claude"), "--codex-target", join(root, "codex"), "--antigravity-target", join(root, "gemini")];
+  const installed = spawnSync(process.execPath, ["dist/agent-workflow.mjs", "install", "--non-interactive", "--state-root", state, ...targets], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
+  assert.equal(installed.status, 0, installed.stderr);
+  const hooks = JSON.parse(readFileSync(join(root, "claude", "settings.json"), "utf8")).hooks;
+  const outputs = {};
+  for (const [event, groups] of Object.entries(hooks)) for (const { command, args } of groups.flatMap((group) => group.hooks)) {
+    assert.deepEqual(args, [join(state, "runtime", "agent-workflow-hook.mjs"), args[1], "--platform", "Claude", "--state-root", state], event);
+    const result = spawnSync(command, args, { encoding: "utf8", input: JSON.stringify({ cwd: root, session_id: "direct", hook_event_name: event, source: "startup" }), env: isolatedHome(root) });
+    assert.equal(result.status, 0, `${event}: ${result.error ?? result.stderr}`);
+    assert.equal(result.stderr, "", event);
+    outputs[args[1]] = result.stdout;
   }
+  assert.deepEqual(Object.keys(outputs).sort(), ["lookup-context", "prompt-context", "review-guard", "security-boundary", "session-start", "stop-check"]);
+  assert.match(JSON.parse(outputs["session-start"]).hookSpecificOutput.additionalContext, /用詞清單/);
+});
+
+test("repair turns the string form of Claude's hooks into the direct form once, and never takes a user's hook for its own", () => {
+  const root = fixtureTemp("agent-workflow-hook-forms-");
+  const state = join(root, "state");
+  const path = join(root, "claude", "settings.json");
+  const run = (action) => spawnSync(process.execPath, ["dist/agent-workflow.mjs", action, "--non-interactive", "--target-agent", "Claude", "--state-root", state, "--claude-target", join(root, "claude")], { cwd: process.cwd(), encoding: "utf8", env: isolatedHome(root) });
+  const bundle = join(state, "runtime", "agent-workflow-hook.mjs");
+  const text = (action) => ({ type: "command", command: `"C:\\Program Files\\nodejs\\node.exe" "${bundle}" ${action} --platform Claude --state-root "${state}"`, timeout: 15 });
+  const direct = (action) => ({ type: "command", command: "C:\\Program Files\\nodejs\\node.exe", args: [bundle, action, "--platform", "Claude", "--state-root", state], timeout: 15 });
+  // Each looks like a managed hook in one respect only.
+  const users = [
+    { type: "command", command: process.execPath, args: [join(root, "mine.mjs"), "stop-check"] },
+    { type: "command", command: process.execPath, args: [join(root, "mine.mjs"), bundle, "stop-check"] },
+    { type: "command", command: "python", args: [bundle, "stop-check"] },
+    { type: "command", command: process.execPath, args: [bundle, "my-own-action"] },
+    { type: "command", command: process.execPath, args: `${bundle} stop-check` },
+    { type: "command", command: process.execPath, args: [bundle, "stop-check", 5] },
+    { type: "command", command: process.execPath, args: { 0: bundle, 1: "stop-check" } },
+    { type: "command", command: "last user hook" }
+  ];
+  mkdirSync(join(root, "claude"), { recursive: true });
+  writeFileSync(path, JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: "*", hooks: [text("review-guard")] }],
+    PostToolUse: [{ matcher: "Agent|Task", hooks: [text("security-boundary")] }, { matcher: "Edit|Write|MultiEdit|NotebookEdit", hooks: [text("lookup-context")] }],
+    SessionStart: [{ hooks: [text("session-start")] }],
+    Stop: [{ hooks: [users[0], text("stop-check"), ...users.slice(1, 4)] }, { hooks: [direct("stop-check"), ...users.slice(4)] }],
+    SubagentStop: [{ matcher: "code-reviewer|security-reviewer", hooks: [text("security-boundary")] }],
+    UserPromptSubmit: [{ hooks: [text("prompt-context")] }]
+  } }));
+  const repaired = run("repair");
+  assert.equal(repaired.status, 0, repaired.stderr);
+  const body = readFileSync(path, "utf8");
+  const hooks = JSON.parse(body).hooks;
+  const mine = (groups) => groups.flatMap((group) => group.hooks).filter((hook) => !users.some((user) => JSON.stringify(user) === JSON.stringify(hook)));
+  assert.deepEqual(Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, mine(groups).map((hook) => [hook.command, hook.args[1]])])), {
+    PreToolUse: [[process.execPath, "review-guard"]],
+    PostToolUse: [[process.execPath, "security-boundary"], [process.execPath, "lookup-context"]],
+    SessionStart: [[process.execPath, "session-start"]],
+    Stop: [[process.execPath, "stop-check"]],
+    SubagentStop: [[process.execPath, "security-boundary"]],
+    UserPromptSubmit: [[process.execPath, "prompt-context"]]
+  });
+  const kept = (value) => value.hooks.Stop.flatMap((group) => group.hooks).filter((hook) => !mine([{ hooks: [hook] }]).length);
+  assert.deepEqual(kept({ hooks }), users, "every user hook stays, in the order it had");
+  assert.equal(run("repair").status, 0);
+  assert.equal(readFileSync(path, "utf8"), body, "a second repair changes nothing");
+  assert.equal(run("verify").status, 0, "a user's hook that names the bundle is not reported");
+  for (const change of [(args) => args.slice(0, 4), (args) => args.with(3, "Codex"), (args) => args.toSpliced(1, 1)]) {
+    const broken = JSON.parse(body);
+    const guard = broken.hooks.PreToolUse[0].hooks[0];
+    guard.args = change(guard.args);
+    writeFileSync(path, JSON.stringify(broken));
+    const checked = run("verify");
+    assert.equal(checked.status, 1, checked.stdout);
+    assert.ok(JSON.parse(checked.stdout).errors.some((error) => error.includes("(PreToolUse)")), checked.stdout);
+  }
+  // What an uninstall meets on a machine that was never repaired: both forms side by side.
+  const mixed = JSON.parse(body);
+  mixed.hooks.Stop.push({ hooks: [text("stop-check")] });
+  writeFileSync(path, JSON.stringify(mixed));
+  assert.equal(run("uninstall").status, 0);
+  const left = JSON.parse(readFileSync(path, "utf8"));
+  assert.deepEqual(kept(left), users);
+  assert.deepEqual(Object.values(left.hooks).flat().flatMap((group) => group.hooks), users, "nothing managed is left behind");
 });
 
 test("repair removes retired Git guards on all platforms while preserving mixed user hooks", () => {
@@ -1585,7 +1669,7 @@ test("install keeps clean-comments out of runtime hooks while retaining locale l
   const stop = JSON.stringify(hooks.Stop || []);
   const preToolUse = JSON.stringify(hooks.PreToolUse || []);
   assert.doesNotMatch(stop, /locale-lint/, "no after-reply lint is installed");
-  assert.equal((JSON.stringify(hooks.UserPromptSubmit || []).match(/prompt-context --platform Claude/g) || []).length, 1, "prompt-context UserPromptSubmit hook must not duplicate across repairs");
+  assert.equal(commandLines(hooks.UserPromptSubmit).filter((line) => /prompt-context --platform Claude/.test(line)).length, 1, "prompt-context UserPromptSubmit hook must not duplicate across repairs");
   assert.doesNotMatch(stop, /\[agent-workflow managed: clean-comments\]|clean-comments\/SKILL\.md|\"type\":\"agent\"/);
   assert.doesNotMatch(preToolUse, /\[agent-workflow managed: clean-comments\]|clean-comments\/SKILL\.md|Edit\|Write/, "clean-comments must not run on every Edit/Write");
 });
@@ -1602,9 +1686,10 @@ test("repair preserves a platform's own Stop hook beside the single stop-check",
   settings.hooks.Stop = [...(settings.hooks.Stop || []), { hooks: [{ type: "agent", prompt: "user's own stop hook" }] }];
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
   assert.equal(run(["repair", "--non-interactive", "--state-root", state, ...targets]).status, 0);
-  const stopHooks = JSON.stringify(JSON.parse(readFileSync(settingsPath, "utf8")).hooks.Stop);
+  const stopGroups = JSON.parse(readFileSync(settingsPath, "utf8")).hooks.Stop;
+  const stopHooks = JSON.stringify(stopGroups);
   assert.match(stopHooks, /user's own stop hook/);
-  assert.equal((stopHooks.match(/stop-check --platform Claude/g) || []).length, 1);
+  assert.equal(commandLines(stopGroups).filter((line) => /stop-check --platform Claude/.test(line)).length, 1);
   assert.doesNotMatch(stopHooks, /locale-lint/, "no after-reply lint is installed");
 });
 

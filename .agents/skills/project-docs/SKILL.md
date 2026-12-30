@@ -39,6 +39,8 @@ agent-workflow project-doc --action Lookup --repo-root <repo-root> --paths '<本
 | 命中，但入口、流程骨架、業務規則、共用狀態、契約或假設不符 | 原地更新受影響區塊 |
 | `uncovered` | 符合跨模組流程、公開契約、共用狀態、重要入口、決策或難恢復脈絡才新建；單純 bug fix、簡單 CRUD 或實作細節不建 |
 
+公開行為、選項、預設值、錯誤結果或流程改變時，用新舊名稱、選項名或行為關鍵字搜尋 `docs/` 與 README，同步 Lookup 沒列出、仍有效的其他敘述。同範圍已有有效的搜尋結果就沿用。
+
 要新建或大幅改寫文件時，只讀 [doc-types.md](references/doc-types.md) 的路由、卡片、檢查與索引、建立與關聯細節，另讀目標類型的章節。新增、刪除卡片或改了 `description`／`covers` 後執行 `agent-workflow project-doc --action Index`。
 
 ### 已關聯產品的本地商業規則

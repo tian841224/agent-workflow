@@ -14,7 +14,7 @@ UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 內容
 
 ## 每一輪
 
-1. 準備 `agent-workflow review-mark --prepare --spec "<完整規格或檔案路徑>"`，依下一步選擇輸出方式。相同基準下僅第一次或規格改變時帶 `--spec`，內容是目前完整的規格與例子，直接給文字或可讀的檔案，不能只給路徑與章節。長文或只在對話中的規格存成工作樹外的檔案，更新後重新傳入。不附使用者原話，也不寫本輪修了什麼。輸出有 `next` 時，先核對它列出的產品檔是否在規格的 Scope 內，再派 reviewer。
+1. 準備 `agent-workflow review-mark --prepare --spec "<完整規格或檔案路徑>"`，依下一步選擇輸出方式。相同基準下，第一次、規格改變或更新 UI 驗證紀錄時帶 `--spec`，內容是目前完整的規格與例子，直接給文字或可讀的檔案，不能只給路徑與章節。只更新 UI 驗證紀錄不算規格改變，也不因此另外重新準備。長文或只在對話中的規格存成工作樹外的檔案，更新後重新傳入。不附使用者原話，也不寫本輪修了什麼。輸出有 `next` 時，先核對它列出的產品檔是否在規格的 Scope 內，再派 reviewer。
 2. 派 reviewer：
    - **Claude Code**：確認派工 hook 啟用時加 `--brief-output hook`，以 `code-reviewer` 派工。hook 會換入全文，但不會清除 `resume`，派工時省略該欄位。背景執行時可先結束回合等通知，不宣告完成。
    - **Codex、Antigravity**：可讀本機檔案時加 `--brief-output file`。只交付 `briefs` 中的角色、識別碼和路徑，要求唯讀、核對首行並讀完該檔。Codex 用指定 reviewer 類型，Antigravity 用一般 subagent。無法讀取、識別不符或額外往返不划算時，重新準備並改用預設全文。
@@ -25,7 +25,7 @@ UI 變更由主 agent 在送審前用瀏覽器實際操作。在 `--spec` 內容
    |---|---|
    | Critical、High | 修正；要保留不修須經使用者同意 |
    | Medium | 預設修正；不修時寫明理由 |
-   | Low | 這一輪有要修正的 Critical～Medium 時一併修正，否則不處理，也不影響通過 |
+   | Low | 這一輪有要修正的 Critical～Medium，而且一併修不會增加必要的審查角色時才一併修正（例如只剩純文件或測試要改時，不修會動到產品程式的 Low）。其餘不處理，也不影響通過 |
    | Suggestion | 不修，也不影響通過；列在結束回報，由使用者決定 |
 
    記 `pass` 時，在 `--summary` 列出每條不修的 finding 與等級，Critical～Medium 另寫明理由。最後再核對一次 reviewer 缺乏脈絡而判斷不了的部分：與既有慣例是否一致、是否和既有功能重複或互相覆蓋。
@@ -51,7 +51,7 @@ reviewer 依 [判準](review-checklists.md#舊問題) 標出的舊問題不影�
 
 | 未通過版本數 | 做法 |
 |---|---|
-| 1、2 | 依 [多次修正收斂](../diagnosing-bugs/convergence.md) 判斷關係後修正 |
+| 1、2 | 首次修正依 [diagnosing-bugs](../diagnosing-bugs/SKILL.md#做法) 查同一起因的路徑後修正。同一任務已有修正紀錄時，先依 [多次修正收斂](../diagnosing-bugs/convergence.md) 判斷與前次的關係 |
 | 3、4 | 對照輸出附上的歷次摘要判斷起因。任一起因累計出現在 3 個版本就停止修補並暫停，即使修正仍在已確認的範圍內。否則簡述為何未達門檻，繼續修正 |
 | 5 以上 | 不論起因都停止修補並暫停，程式會拒絕送審 |
 
@@ -76,14 +76,14 @@ reviewer 依 [判準](review-checklists.md#舊問題) 標出的舊問題不影�
 
 ## 修正後的審查
 
-review 或 `final-check` 未通過時，輸出的 `next` 依目前的紀錄列出可用的審查方式與指令，修正後取第一個符合的。是否碰到資安邊界依 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 的觸及點判斷。
+review 或 `final-check` 未通過時，輸出的 `next` 依目前的紀錄列出可用的審查方式與指令，以它為準，修正後依實際改動取第一個符合的。`next` 的 `--prepare` 沒寫輸出方式時，依 [每一輪](#每一輪) 第 2 步加上。是否碰到資安邊界依 [code 檢查表](review-checklists.md#code-reviewer-檢查表) 的觸及點判斷。
 
 規格有改變時，用 `--prepare --spec` 先準備 code，依[資安 review](#資安-review) 判定需要時再準備 security，各自重審全部修改。下面沿用與自審的做法只適用規格沒變時。
 
-取第一個符合的：
+所有必要審查都通過後只改純文件：沿用通過紀錄。
 
-- 所有必要審查都通過後只改純文件：沿用通過紀錄。
-- 未通過後只剩純文件或測試要改，而且依 [多次未通過](#多次未通過) 不必先詢問：直接修正，以下一項的指令記錄自審。還缺的必要審查照樣補做。
+沒有 `next` 時，取第一個符合的：
+
 - 只改文件、測試、註解、文案或 log 文字：以 `agent-workflow review-mark --skip-reason "<自審結論與測試結果>"` 自審，被拒絕時依訊息改派 reviewer。
 - 其他：執行 `agent-workflow review-mark --prepare` 派 `code-reviewer`，記錄結果時會指出還缺的 security review。
 
@@ -95,4 +95,4 @@ review 或 `final-check` 未通過時，輸出的 `next` 依目前的紀錄列�
 
 尚未派 security reviewer 而需要資安審查時，在 code review 通過後、結束前完成。
 
-步驟同 [每一輪](#每一輪)：`--prepare` 與 `--result` 都加 `--role security`，派 `security-reviewer`，不加 `--security-boundary`。
+步驟同 [每一輪](#每一輪)：`--prepare` 與 `--result` 都加 `--role security`，派 `security-reviewer`，不加 `--security-boundary`。以 `--carry-code` 準備，而 hook 沒有讀到判斷（或使用 Codex、Antigravity）時，照 reviewer 回報的最後一行加 `--code-review yes|no`。

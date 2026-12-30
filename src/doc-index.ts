@@ -168,6 +168,13 @@ const UNINDEXED_VISIT_LIMIT = 20000;
 // Request paths turned into keys; more than this and the rest are not matched (the result says so).
 export const UNINDEXED_PATH_LIMIT = 200;
 
+// Claude Code keeps the worktrees of other branches in .claude/worktrees/<name>, each marked by a .git file. The mark is
+// only looked at, never followed or read; without it the directory is searched like any other.
+function isClaudeWorktree(root: string, directory: string, name: string): boolean {
+  if (resolve(directory) !== resolve(root, ".claude", "worktrees")) return false;
+  try { return lstatSync(join(directory, name, ".git")).isFile(); } catch { return false; }
+}
+
 const isUnindexedCandidate = (name: string, next: string, base: string): boolean => name.endsWith(".md") && (isWithin(next, base) || name.toLowerCase() === "readme.md");
 
 // The doc root is walked first so a stop part-way still covers docs/; the rest of the repository
@@ -180,7 +187,7 @@ function unindexedCandidates(root: string, docRoot: string, visitLimit: number, 
     try { entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)); } catch { return; }
     for (const entry of entries) {
       const next = join(directory, entry.name);
-      if (entry.isDirectory() && (UNINDEXED_SKIPPED_DIRECTORIES.has(entry.name) || (directory !== base && resolve(next) === resolve(base)))) continue;
+      if (entry.isDirectory() && (UNINDEXED_SKIPPED_DIRECTORIES.has(entry.name) || (directory !== base && resolve(next) === resolve(base)) || isClaudeWorktree(root, directory, entry.name))) continue;
       if (incomplete) return;
       if (++visited > visitLimit) { incomplete = true; return; }
       if (entry.isDirectory()) { walk(next); continue; }

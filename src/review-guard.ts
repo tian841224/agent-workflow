@@ -329,7 +329,7 @@ function alreadyEditor(state: WorktreeState | undefined, session: string | undef
   return state.editor_sessions.includes(session);
 }
 
-// Runs before every non-reviewer tool call (Codex: shell calls): settles the previous shell command's probe
+// Runs before every non-reviewer tool call (Codex: the tools its matcher names): settles the previous shell command's probe
 // and, for a shell call by a session not yet recorded as an editor, arms a new one. Only an existing state
 // is touched, and a failure here never holds the tool call.
 function trackShellEdits(payload: JsonObject, root: string): string | undefined {
@@ -400,10 +400,19 @@ const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--na
 function commitDirectories(command: string, powershell: boolean, start: string): string[] {
   if (!/\bcommit\b/.test(command)) return [];
   const variables = new Map<string, string | undefined>();
+  let directory: string | undefined = start;
+  // Claude starts the hook without a shell, so nothing has set the two variables a shell always has: HOME can be missing and
+  // PWD can name the directory Claude Code was started in.
+  const inherited = (name: string): string | undefined => {
+    const shellName = powershell ? name.toUpperCase() : name;
+    return shellName === "PWD" ? directory : shellName === "HOME" ? process.env.HOME || homedir() : process.env[name];
+  };
+  // PowerShell reads names in any case, and its `$env:NAME` is another variable than `$NAME`.
+  const key = (name: string): string => powershell ? name.toLowerCase() : name;
   const expand = (text: string): string | undefined => {
     let known = true;
-    const filled = text.replace(/\$(?:\{(?:env:)?(\w+)\}|(?:env:)?(\w+))/gi, (_, braced?: string, plain?: string) => {
-      const name = (braced ?? plain)!, value = variables.has(name) ? variables.get(name) : process.env[name];
+    const filled = text.replace(/\$(?:\{((?:env:)?\w+)\}|((?:env:)?\w+))/gi, (_, braced?: string, plain?: string) => {
+      const name = (braced ?? plain)!, value = variables.has(key(name)) ? variables.get(key(name)) : inherited(name.replace(/^env:/i, ""));
       known &&= value !== undefined;
       return value ?? "";
     });
@@ -416,7 +425,6 @@ function commitDirectories(command: string, powershell: boolean, start: string):
     return local === undefined || (directory === undefined && !isAbsolute(local)) ? undefined : resolve(directory ?? "", local);
   };
   const found: string[] = [];
-  let directory: string | undefined = start;
   const entered: (string | undefined)[] = [], pushed: (string | undefined)[] = [];
   for (const words of simpleCommands(command, powershell)) {
     // What a subshell changes ends with it.
@@ -427,8 +435,8 @@ function commitDirectories(command: string, powershell: boolean, start: string):
     const [first, ...args] = at < 0 ? [] : words.slice(words[at].startsWith("$") && words[at + 1] === "=" ? at + 2 : at);
     const assigned = at < 0 ? words : first === "export" ? args : words[at].startsWith("$") ? [words.join(" ").slice(1)] : [];
     for (const word of assigned) {
-      const [, variable, value] = /^(\w+)\s*=\s*(.*)$/s.exec(word) ?? [];
-      if (variable) variables.set(variable, value ? expand(value) : undefined);
+      const [, variable, value] = /^((?:env:)?\w+)\s*=\s*(.*)$/is.exec(word) ?? [];
+      if (variable) variables.set(key(variable), value ? expand(value) : undefined);
     }
     const name = first?.split(/[\\/]/).at(-1)!.toLowerCase().replace(/\.exe$/, "");
     if (name && PUSH_DIRECTORY.has(name)) pushed.push(directory);
