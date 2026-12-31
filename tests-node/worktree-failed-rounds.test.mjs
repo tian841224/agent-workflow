@@ -17,8 +17,8 @@ const started = (t) => { const box = sandbox(t); box.start(); edit(box, 0); ok(p
 const fail = (box, n, boundary) => { edit(box, n); ok(prepare(box)); return ok(record(box, "fail", "code", `[High] 起因 ${n}`, boundary)).json; };
 const failed = (t, count, boundary) => { const box = started(t); let last; for (let n = 1; n <= count; n += 1) last = fail(box, n, boundary); return { box, last }; };
 const STOP = /停止修補/;
-// The question to the user stands alone and names what each option costs and touches.
-const ASKED = /單獨詢問使用者[^。]*共同原因[^。]*代價[^。]*範圍[^。]*拆成另一個 PR/;
+// The question to the user stands alone, tells how it came to this, and offers replacing the design next to what each option costs and touches.
+const ASKED = /單獨詢問使用者[^。]*前因後果[^。]*根本原因[^。]*代價[^。]*範圍[^。]*換掉出問題的設計[^。]*拆成另一個 PR/;
 const SELF = /只剩[^；。]*文件或測試[^；。]*--skip-reason/;
 
 test("the first two failed versions name the ways to review a fix, the third adds every summary and asks for a judgement, and none blocks the next review", (t) => {
@@ -33,7 +33,7 @@ test("the first two failed versions name the ways to review a fix, the third add
   assert.equal(new Set(third.failed_rounds.map((item) => item.version)).size, 3);
   assert.match(third.next, /3 個版本未通過.*同一起因.*3 個版本.*pause.*詢問使用者/);
   assert.match(third.next, ASKED);
-  assert.match(third.next, /--prepare --spec <[^>]+> --reconfirmed/);
+  assert.match(third.next, /換掉設計[^；]*縮小範圍後不再包含[^；]*--prepare --spec <[^>]+> --reconfirmed[^；]*；沿用現有設計[^。]*縮小範圍後仍保留[^。]*--prepare --spec <[^>]+>，次數照舊累計/);
   assert.match(third.next, /只改文件、測試、註解、文案或 log 文字：自審後執行.*--skip-reason/);
   assert.match(third.next, /執行 agent-workflow review-mark --prepare[^；]*派 code-reviewer/, "a fix can still be sent on");
   assert.doesNotMatch(third.next, STOP);
@@ -93,11 +93,11 @@ test("the same code failing under a changed spec is another version, and one fai
 });
 
 test("--reconfirmed with a changed spec starts the count over from the third failed version on, and reviews the whole change", (t) => {
-  for (const count of [3, 5]) {
+  for (const [count, decision] of [[3, "換掉出問題的設計"], [5, "照原方案繼續"]]) {
     const { box } = failed(t, count);
     box.write("src/other.js", "export const other = 1;\n");
-    const decided = `${SPEC}\n使用者決定：照原方案繼續`;
-    const next = ok(prepare(box, decided, "--reconfirmed", "照原方案繼續"), `${count} versions`);
+    const decided = `${SPEC}\n使用者決定：${decision}`;
+    const next = ok(prepare(box, decided, "--reconfirmed", decision), `${count} versions`);
     assert.equal(next.json.spec_changed, true);
     assert.equal(next.json.scope, "full");
     assert.deepEqual(box.filesOf(next).map((file) => file.path), ["src/app.js", "src/other.js"]);
@@ -109,11 +109,18 @@ test("--reconfirmed with a changed spec starts the count over from the third fai
   }
 });
 
+test("a changed spec without --reconfirmed keeps the count, so settling the behaviour alone does not restart it", (t) => {
+  const { box } = failed(t, 3);
+  ok(prepare(box, `${SPEC}\n使用者決定：管理員也能改`));
+  const fourth = ok(record(box, "fail", "code", "[High] 起因 4")).json;
+  assert.deepEqual(fourth.failed_rounds.map((item) => item.summary), ["[High] 起因 1", "[High] 起因 2", "[High] 起因 3", "[High] 起因 4"]);
+});
+
 test("--reconfirmed is refused before the third failed version and without a changed spec, and changes nothing", (t) => {
   const { box } = failed(t, 2);
   refused(prepare(box, "管理員也能改", "--reconfirmed", "同意"), /3 個版本.*拿掉/);
   fail(box, 3);
-  for (const spec of [SPEC, `${SPEC}  \r\n`, `${SPEC}\n\n## UI 驗證紀錄\n正常`]) refused(prepare(box, spec, "--reconfirmed", "同意"), /規格.*相同/, spec);
+  for (const spec of [SPEC, `${SPEC}  \r\n`, `${SPEC}\n\n## UI 驗證紀錄\n正常`]) refused(prepare(box, spec, "--reconfirmed", "同意"), /規格相同.*未滿 5 個版本而沿用現有設計.*拿掉/, spec);
   refused(prepare(box, undefined, "--reconfirmed", "同意"), /--spec/);
   refused(prepare(box, "管理員也能改", "--reconfirmed", " "), /--reconfirmed/);
   const kept = ok(prepare(box));

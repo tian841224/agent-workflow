@@ -9,7 +9,7 @@ import { BriefContext, ScopeFile, buildRoleRun, countLevels, namesOpenLevel, rea
 import { ciOnlyFiles } from "./test-plan.js";
 import { USAGE_CARRY, USAGE_CARRY_RESULT, USAGE_FAIL, USAGE_FAIL_SECURITY, USAGE_FINAL, USAGE_PREPARE, USAGE_RECONFIRMED, USAGE_RESULT, USAGE_SKIP } from "./usage.js";
 import {
-  Change, DELETED, Evaluation, WorktreeState, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, captureBlobs, carryCodeBlock, changedSinceReview, classify, codeSettlement, currentReviews, displayText, evaluate, failedAt, failedRounds, failedVersions, FailedRound, fixSteps, newlyReviewed, passedOver, prepareHint, programUnchanged, protectedPath, REMIND_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, specBody, specUnreviewed, withSelfReview, workflowDirectory, withWorktreeState, worktreeKey, worktreeRoot
+  Change, DELETED, Evaluation, WorktreeState, MAX_FAILED_ROUNDS, PRIOR_SECURITY_REVIEW, ReviewEntry, ReviewEvidence, ReviewResult, ReviewRole, SecurityAnswer, baselineCopies, blobDirectory, blobPath, awaitingReview, captureBlobs, carryCodeBlock, changedSinceReview, classify, codeSettlement, currentReviews, displayText, evaluate, failedAt, failedRounds, failedVersions, FailedRound, fixSteps, newlyReviewed, passedOver, prepareHint, programUnchanged, protectedPath, REMIND_ROUNDS, redesignDue, redesignNotice, relatedDocs, remedyCommand, reviewsOf, securitySettled, specBody, specUnreviewed, withSelfReview, workflowDirectory, withWorktreeState, worktreeKey, worktreeRoot
 } from "./worktree-state.js";
 
 type Options = Map<string, OptionValue>;
@@ -329,7 +329,7 @@ function prepareReview(values: Options, root: string, cwd: string, repo: string,
     const evaluation = evaluate(root, repo, state);
     if (reconfirmed === undefined && redesignDue(state)) return `review-mark --prepare: ${redesignNotice(root, state, evaluation.reviewFingerprint)}`;
     if (reconfirmed !== undefined && failedVersions(state) < REMIND_ROUNDS) return `review-mark --reconfirmed: 上次重新確認之後還沒有 ${REMIND_ROUNDS} 個版本未通過，不需要；拿掉這個選項再執行`;
-    if (reconfirmed !== undefined && !changed) return "review-mark --reconfirmed: --spec 和目前的規格相同（UI 驗證紀錄與行尾空白不算）；把使用者的決定寫入規格再送審，維持原方案也一樣";
+    if (reconfirmed !== undefined && !changed) return `review-mark --reconfirmed: --spec 和目前的規格相同（UI 驗證紀錄與行尾空白不算）；把使用者的決定寫入規格再送審。未滿 ${MAX_FAILED_ROUNDS} 個版本而沿用現有設計時，拿掉這個選項`;
     if (role === "security" && changed) return `review-mark --prepare --role security: --spec 和目前的規格不同。規格改變後全部重審，先以 ${remedyCommand(root, "review-mark", "--prepare --spec <規格檔或文字>")} 準備 code review，再執行不帶 --spec 的 --prepare --role security；原規格與審查紀錄不變`;
     const refusal = role === "security" ? securityPrepareRefusal(root, state, evaluation, carry !== undefined) : undefined;
     if (refusal) return refusal;

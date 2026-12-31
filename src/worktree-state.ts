@@ -371,7 +371,7 @@ export function newlyReviewed(state: WorktreeState, evaluation: Pick<Evaluation,
 }
 
 const pauseCommand = (root: string): string => remedyCommand(root, "pause", '--reason "<共同原因與待決定的方案>"');
-const ASK_USER = "單獨詢問使用者，寫明共同原因、建議，以及各選項的代價與會改到的範圍（選項包含縮小範圍與拆成另一個 PR）";
+const ASK_USER = "依 workflow review 的「停修報告」單獨詢問使用者，寫明前因後果、根本原因、建議，以及各選項的代價與會改到的範圍（選項包含換掉出問題的設計、沿用現有設計、縮小範圍與拆成另一個 PR）";
 const reconfirmCommand = (root: string): string => remedyCommand(root, "review-mark", '--prepare --spec <寫入決定的完整規格> --reconfirmed "<使用者的決定>"');
 
 // What is left to do once patching has to stop. A reviewer still at work on this version is heard first.
@@ -588,7 +588,7 @@ function selfReviewCloses(state: WorktreeState): boolean {
 export function fixSteps(root: string, state: WorktreeState, evaluation: Pick<Evaluation, "requiredReviewPath" | "reviewFingerprint" | "code" | "docs">): string {
   if (redesignDue(state)) return redesignNotice(root, state, evaluation.reviewFingerprint);
   const failed = failedVersions(state);
-  const reminder = failed < REMIND_ROUNDS ? "" : `review 已有 ${failed} 個版本未通過，先依歷次摘要判斷起因。還要改產品程式，而同一起因累計出現在 ${REMIND_ROUNDS} 個版本時，先執行 ${pauseCommand(root)}，再${ASK_USER}。把決定寫入規格後執行 ${reconfirmCommand(root)}。未達門檻就說明理由後繼續。`;
+  const reminder = failed < REMIND_ROUNDS ? "" : `review 已有 ${failed} 個版本未通過，先依歷次摘要判斷起因。還要改產品程式，而同一起因累計出現在 ${REMIND_ROUNDS} 個版本時，先執行 ${pauseCommand(root)}，再${ASK_USER}。把決定寫入規格後，換掉設計，或把問題移出這個 PR（包含縮小範圍後不再包含它）時執行 ${reconfirmCommand(root)}；沿用現有設計（包含縮小範圍後仍保留它），或只確認產品行為時執行 ${remedyCommand(root, "review-mark", "--prepare --spec <寫入決定的完整規格>")}，次數照舊累計。未達門檻就說明理由後繼續。`;
   const mark = (rest: string): string => remedyCommand(root, "review-mark", rest);
   const selfReview = (unchanged: boolean): boolean => { const recorded = withSelfReview(state, "", unchanged); return !passedOver(state, recorded, "") && !!codeSettlement(recorded, ""); };
   const security = currentReviews(state, "security").at(-1);
